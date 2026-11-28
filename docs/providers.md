@@ -40,7 +40,7 @@ src/providers/
 ## What keeps it so
 
 - `tests/unit/providers/boundaries.test.ts` reads the code: the name of a provider (and of its client) appears only in its folder, in the registry and the names of its kind, and in `src/config/env.ts` (the names of its settings). A few words that mean something else are listed with the reason (`googlemail.com` is the mail domain of Gmail). A file of the app that names a provider fails it.
-- `tests/integration/providers/<kind>.contract.test.ts` is the contract of a kind, written once: every provider of the registry goes through the same tests, made to answer by its entry in `tests/helpers/providers.ts` (its mock, or the real service when a run takes it, `npm test -- service:<name>`). The contract of the models runs against the mock only, a real one is paid for every request.
+- `tests/integration/providers/<kind>.contract.test.ts` is the contract of a kind, written once: every provider of the registry goes through the same tests, made to answer by its entry in `tests/helpers/providers.ts` (its mock, or the real service when a run takes it, `npm test -- service:<name>`). The contract of the models runs against the mock only, a real one costs money on every request.
 
 ## How to add a provider
 
