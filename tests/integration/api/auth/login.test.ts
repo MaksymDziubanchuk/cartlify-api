@@ -282,7 +282,7 @@ describe('POST /api/auth/login', () => {
     );
 
     const logs = await asAdmin((tx) =>
-      tx.loginLog.findMany({
+      tx.accountLog.findMany({
         where: { userId: user.id },
         select: { ipAddress: true, userAgent: true, event: true },
       }),
@@ -293,13 +293,38 @@ describe('POST /api/auth/login', () => {
     ]);
   });
 
-  it('writes nothing to the login log for a failed login', async () => {
+  // a wrong password is a line of the account (the transaction of the login rolls back, the line
+  // is written after it), and opens no session
+  it('writes a failed login of an account to its account log, and no login', async () => {
     const user = await newUser();
 
-    await logIn(app, csrf, { email: user.email, password: 'wrong-password' });
+    const res = await logIn(app, csrf, { email: user.email, password: 'wrong-password' });
 
-    const count = await asAdmin((tx) => tx.loginLog.count({ where: { userId: user.id } }));
-    expect(count).toBe(0);
+    expect(res.statusCode).toBe(401);
+    const logs = await asAdmin((tx) =>
+      tx.accountLog.findMany({ where: { userId: user.id }, select: { event: true, email: true } }),
+    );
+    expect(logs).toEqual([{ event: 'login.failed_password', email: user.email }]);
+  });
+
+  // an email no account has: the count of the hour goes up, the email is kept nowhere
+  it('counts a failed login on an unknown email without the email', async () => {
+    const email = `nobody-${Date.now()}@shop.example.com`;
+
+    const res = await logIn(app, csrf, { email, password: 'wrong-password' });
+
+    expect(res.statusCode).toBe(401);
+    const named = await asAdmin((tx) => tx.accountLog.count({ where: { email } }));
+    const hour = await asAdmin((tx) =>
+      tx.accountLog.findMany({
+        where: { event: 'login.failed_unknown', userId: null },
+        orderBy: { id: 'desc' },
+        take: 1,
+        select: { email: true, ipAddress: true, count: true },
+      }),
+    );
+    expect(named).toBe(0);
+    expect(hour).toEqual([{ email: null, ipAddress: null, count: expect.any(Number) }]);
   });
 
   it('moves the favorites of the guest to the account and ends the guest cookie', async () => {

@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 
-import { LOGIN_EVENTS } from '@config/journalEvents.js';
+import { ACCOUNT_EVENTS } from '@config/journalEvents.js';
 import { HIDDEN_ID, hiddenAccount, hiddenText } from '@helpers/rootHidden.js';
 
 import {
@@ -17,20 +17,21 @@ import {
 } from './helpers/journal.helper.js';
 
 import type {
-  AdminLoginLogItemDto,
-  AdminLoginLogQueryDto,
-  GetAdminLoginLogResponseDto,
+  AdminAccountLogItemDto,
+  AdminAccountLogQueryDto,
+  GetAdminAccountLogResponseDto,
 } from 'types/dto/admin.dto.js';
 import type { UserId } from 'types/ids.js';
 import type { Role } from 'types/user.js';
 
-// the log of logins for admin and root (GET /api/admin/login-log): who came in, how (a password or
-// a provider), from which address and browser. A person reads their own logins in their sessions
-// and in their export; this is the journal of the shop. An admin sees the same lines as root with
-// the same filters, and not who root is: in the logins of root the account, the email, the address
-// and the browser are hidden (the role stays)
+// the account log for admin and root (GET /api/admin/account-log): what happened to the access of an
+// account (a login and how, a failed one, a logout, the sessions, the password, the second step),
+// from which address and browser; the failed logins of an hour on unknown emails are one line
+// without an account. A person reads their own lines in their export; this is the journal of the
+// shop. An admin sees the same lines as root with the same filters, and not who root is: in the
+// lines of root the account, the email, the address and the browser are hidden (the role stays)
 
-export type LoginLogArgs = JournalArgs & {
+export type AccountLogArgs = JournalArgs & {
   // the values of the filters of the other columns, by their names
   filterValues: Record<string, unknown>;
   userId?: number | undefined;
@@ -42,20 +43,22 @@ export type LoginLogArgs = JournalArgs & {
 type LoginRow = {
   id: number;
   createdAt: Date;
-  userId: number;
-  email: string;
-  role: Role;
+  userId: number | null;
+  email: string | null;
+  role: Role | null;
   ipAddress: string | null;
   userAgent: string | null;
   event: string;
+  count: number;
+  meta: Record<string, unknown>[] | null;
   userName: string | null;
-  userRoleNow: Role;
-  userDeleted: boolean;
+  userRoleNow: Role | null;
+  userDeleted: boolean | null;
 };
 
 const col = (column: string) => Prisma.raw(`l."${column}"`);
 
-const LOGIN_SORTS = {
+const ACCOUNT_SORTS = {
   id: { sql: Prisma.sql`l.id`, kind: 'number' },
   createdAt: { sql: col('createdAt'), kind: 'date' },
   userId: { sql: col('userId'), kind: 'number' },
@@ -64,18 +67,20 @@ const LOGIN_SORTS = {
   ipAddress: { sql: col('ipAddress'), kind: 'text' },
   userAgent: { sql: col('userAgent'), kind: 'text' },
   event: { sql: col('event'), kind: 'text' },
+  count: { sql: col('count'), kind: 'number' },
 } as const;
 
-type LoginItem = Partial<AdminLoginLogItemDto> & Record<string, unknown>;
+type LoginItem = Partial<AdminAccountLogItemDto> & Record<string, unknown>;
 
-const LOGIN_DEF: JournalDef<LoginRow, LoginItem> = {
-  fileName: 'login-log',
+const ACCOUNT_DEF: JournalDef<LoginRow, LoginItem> = {
+  fileName: 'account-log',
   // a line whose account is root's: an admin does not see its address and browser
   rootLine: Prisma.sql`(l.role = 'ROOT'::cartlify."Role" OR u.role = 'ROOT'::cartlify."Role")`,
-  from: Prisma.sql`cartlify.login_logs AS l JOIN cartlify.users AS u ON u.id = l."userId"`,
+  from: Prisma.sql`cartlify.account_log AS l LEFT JOIN cartlify.users AS u ON u.id = l."userId"`,
   select: Prisma.sql`
     l.id, l."createdAt", l."userId", l.email, l.role::text AS role, l."ipAddress", l."userAgent",
-    l.event, u.name AS "userName", u.role AS "userRoleNow", (u."deletedAt" IS NOT NULL) AS "userDeleted"`,
+    l.event, l.count, l.meta, u.name AS "userName", u.role AS "userRoleNow",
+    CASE WHEN u.id IS NULL THEN NULL ELSE (u."deletedAt" IS NOT NULL) END AS "userDeleted"`,
   createdAt: col('createdAt'),
   event: col('event'),
   columns: [
@@ -88,33 +93,43 @@ const LOGIN_DEF: JournalDef<LoginRow, LoginItem> = {
     'ipAddress',
     'userAgent',
     'event',
+    'count',
+    'meta',
   ],
-  sorts: LOGIN_SORTS,
-  events: LOGIN_EVENTS,
-  reason: 'ADMIN_LOGIN_LOG_UNEXPECTED',
+  sorts: ACCOUNT_SORTS,
+  events: ACCOUNT_EVENTS,
+  reason: 'ADMIN_ACCOUNT_LOG_UNEXPECTED',
   itemOf: (row, viewer) => {
     // root, whoever it is now: an admin sees the role and nothing else
     const hide = viewer !== 'ROOT' && (row.role === 'ROOT' || row.userRoleNow === 'ROOT');
+    // the count of the failed logins on unknown emails names no account
+    const account = row.userId === null || row.userRoleNow === null ? null : row.userRoleNow;
 
     return {
       id: row.id,
       createdAt: row.createdAt.toISOString(),
-      userId: hide ? HIDDEN_ID : (row.userId as UserId),
-      user: hide
-        ? { ...hiddenAccount(row.userName, row.email), deleted: row.userDeleted }
-        : {
-            id: row.userId as UserId,
-            name: row.userName,
-            // the email of a deleted account is the one it was given when it was deleted
-            email: row.email,
-            role: row.userRoleNow,
-            deleted: row.userDeleted,
-          },
+      userId: row.userId === null ? null : hide ? HIDDEN_ID : (row.userId as UserId),
+      user:
+        account === null
+          ? null
+          : hide
+            ? { ...hiddenAccount(row.userName, row.email ?? ''), deleted: row.userDeleted === true }
+            : {
+                id: row.userId as UserId,
+                name: row.userName,
+                // the email of a deleted account is the one it was given when it was deleted
+                email: row.email,
+                role: account,
+                deleted: row.userDeleted === true,
+              },
       email: hide ? hiddenText(row.email) : row.email,
       role: row.role,
       ipAddress: hide ? hiddenText(row.ipAddress) : row.ipAddress,
       userAgent: hide ? hiddenText(row.userAgent) : row.userAgent,
       event: row.event,
+      count: row.count,
+      // the changes of a line of root (a browser forgotten, a session) are root's
+      meta: hide && row.meta !== null ? [] : row.meta,
     } as LoginItem;
   },
   csv: {
@@ -125,16 +140,19 @@ const LOGIN_DEF: JournalDef<LoginRow, LoginItem> = {
       {
         header: 'userName',
         kind: 'text',
-        value: (row) => (row.user as { name: string | null }).name,
+        value: (row) => (row.user as { name: string | null } | null)?.name ?? null,
       },
       {
         header: 'userDeleted',
         kind: 'text',
-        value: (row) => String((row.user as { deleted: boolean }).deleted),
+        value: (row) => {
+          const user = row.user as { deleted: boolean } | null;
+          return user ? String(user.deleted) : null;
+        },
       },
     ],
     email: [{ header: 'email', kind: 'text', value: (row) => row.email as string | null }],
-    role: [{ header: 'role', kind: 'text', value: (row) => row.role as string }],
+    role: [{ header: 'role', kind: 'text', value: (row) => row.role as string | null }],
     ipAddress: [
       { header: 'ipAddress', kind: 'text', value: (row) => row.ipAddress as string | null },
     ],
@@ -142,19 +160,27 @@ const LOGIN_DEF: JournalDef<LoginRow, LoginItem> = {
       { header: 'userAgent', kind: 'text', value: (row) => row.userAgent as string | null },
     ],
     event: [{ header: 'event', kind: 'text', value: (row) => row.event as string }],
+    count: [{ header: 'count', kind: 'number', value: (row) => row.count as number }],
+    meta: [
+      {
+        header: 'meta',
+        kind: 'text',
+        value: (row) => (row.meta === null ? null : JSON.stringify(row.meta)),
+      },
+    ],
   },
 };
 
-export function loginLogArgsOf(
-  query: AdminLoginLogQueryDto,
+export function accountLogArgsOf(
+  query: AdminAccountLogQueryDto,
   actor: { id: UserId; role: Role },
-): LoginLogArgs {
+): AccountLogArgs {
   return {
-    ...journalArgsOf(LOGIN_DEF, query as JournalQuery, actor),
+    ...journalArgsOf(ACCOUNT_DEF, query as JournalQuery, actor),
     userId: query.userId,
     roles: query.roles ? ([...new Set(query.roles.split(','))] as Role[]) : undefined,
     email: query.email?.trim() || undefined,
-    filterValues: filterValuesOf(LOGIN_FILTERS, query as Record<string, unknown>),
+    filterValues: filterValuesOf(ACCOUNT_FILTERS, query as Record<string, unknown>),
   };
 }
 
@@ -162,30 +188,30 @@ export function loginLogArgsOf(
 const likePattern = (text: string) => `%${text.replace(/[\\%_]/g, '\\$&')}%`;
 
 // the filters of the other columns, each by the name of its parameter
-export const LOGIN_FILTERS: Record<string, ColumnFilter> = {
+export const ACCOUNT_FILTERS: Record<string, ColumnFilter> = {
   ip: { kind: 'text', sql: Prisma.sql`l."ipAddress"`, rootHidden: true },
   userAgent: { kind: 'contains', sql: Prisma.sql`l."userAgent"`, rootHidden: true },
 };
 
-function filtersOf(args: LoginLogArgs): Prisma.Sql[] {
+function filtersOf(args: AccountLogArgs): Prisma.Sql[] {
   const parts: Prisma.Sql[] = [];
   if (args.userId !== undefined) parts.push(Prisma.sql`l."userId" = ${args.userId}`);
   if (args.roles) parts.push(Prisma.sql`l.role = ANY(${args.roles}::cartlify."Role"[])`);
   if (args.email !== undefined) parts.push(Prisma.sql`l.email ILIKE ${likePattern(args.email)}`);
 
-  parts.push(...columnFiltersSql(LOGIN_DEF, LOGIN_FILTERS, args.filterValues, args.actorRole));
+  parts.push(...columnFiltersSql(ACCOUNT_DEF, ACCOUNT_FILTERS, args.filterValues, args.actorRole));
   // a filter of a person picks none of the lines of root for an admin (journal.helper.ts)
   parts.push(
     ...rootNotPickedSql(
       args.actorRole,
       args.userId !== undefined || args.roles !== undefined || args.email !== undefined,
-      LOGIN_DEF.rootLine!,
+      ACCOUNT_DEF.rootLine!,
     ),
   );
   return parts;
 }
 
-export const listLoginLog = (args: LoginLogArgs) =>
-  listJournal(LOGIN_DEF, args, filtersOf(args)) as Promise<GetAdminLoginLogResponseDto>;
+export const listAccountLog = (args: AccountLogArgs) =>
+  listJournal(ACCOUNT_DEF, args, filtersOf(args)) as Promise<GetAdminAccountLogResponseDto>;
 
-export const loginLogCsv = (args: LoginLogArgs) => journalCsv(LOGIN_DEF, args, filtersOf(args));
+export const accountLogCsv = (args: AccountLogArgs) => journalCsv(ACCOUNT_DEF, args, filtersOf(args));

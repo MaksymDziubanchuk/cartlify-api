@@ -165,7 +165,7 @@ describe('GET /api/auth/google/callback', () => {
     const user = await userByEmail(claims.email);
 
     const logs = await asAdmin((tx) =>
-      tx.loginLog.findMany({ where: { userId: user!.id }, select: { event: true } }),
+      tx.accountLog.findMany({ where: { userId: user!.id }, select: { event: true } }),
     );
     expect(logs).toEqual([{ event: 'login.google' }]);
   });

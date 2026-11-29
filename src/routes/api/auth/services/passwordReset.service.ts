@@ -20,6 +20,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { PasswordForgotDto, PasswordResetDto } from 'types/dto/auth.dto.js';
 import type { MessageResponseDto } from 'types/common.js';
 import type { Role } from 'types/user.js';
+import { insertAccountLog } from './helpers/accountLog.helper.js';
 
 // password reset request flow
 // create reset token row
@@ -99,6 +100,7 @@ export async function passwordForgot(
 
       // the sessions stay: anyone can ask for a link for any email, they end only when
       // the password is really reset (passwordReset below)
+      await insertAccountLog(tx, { userId: u.id, event: 'password.reset_request' });
 
       // schedule email send
       sendJob = {
@@ -200,6 +202,7 @@ export async function passwordReset({
       // revoke active refresh tokens: the old cookie of a phone is then a plain refusal, the
       // session opened after the reset goes on
       await closeAllSessions(tx, { userId, at: now });
+      await insertAccountLog(tx, { userId, event: 'password.reset' });
 
       // the other links of the account end with this one
       await tx.userToken.updateMany({

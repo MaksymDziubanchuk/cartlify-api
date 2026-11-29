@@ -9,6 +9,7 @@ import { verifyRefreshToken } from '@utils/jwt.js';
 import type { Tx } from './helpers/tokenRotation.helper.js';
 
 import type { SessionItemDto, SessionsResponseDto } from 'types/dto/auth.dto.js';
+import { insertAccountLog } from './helpers/accountLog.helper.js';
 
 type SessionsActorDto = { userId: number; role: Role; refreshToken?: string };
 
@@ -109,6 +110,7 @@ export async function closeSession({
         data: { usedAt: now, revokedAt: now },
       });
       if (closed.count === 0) throw new NotFoundError('SESSION_NOT_FOUND');
+      await insertAccountLog(tx, { userId, event: 'session.close' });
 
       return { current: sessionId === current };
     });

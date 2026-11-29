@@ -172,7 +172,7 @@ describe('GET /api/auth/github/callback', () => {
     const user = await userByEmail(gh.email);
 
     const logs = await asAdmin((tx) =>
-      tx.loginLog.findMany({ where: { userId: user!.id }, select: { event: true } }),
+      tx.accountLog.findMany({ where: { userId: user!.id }, select: { event: true } }),
     );
     expect(logs).toEqual([{ event: 'login.github' }]);
   });
