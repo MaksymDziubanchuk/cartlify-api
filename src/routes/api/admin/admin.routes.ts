@@ -10,6 +10,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/stats',
     {
+      config: { personalData: { kind: 'none', why: 'counts and sums of the shop' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getStatsSchema,
     },
@@ -19,6 +20,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/reports/accounting',
     {
+      config: { personalData: { kind: 'none', why: 'sums of the shop' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getAccountingReportSchema,
     },
@@ -28,6 +30,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/reports/accounting/products',
     {
+      config: { personalData: { kind: 'none', why: 'sums of the products' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getAccountingProductsSchema,
     },
@@ -37,6 +40,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/reports/accounting/variants',
     {
+      config: { personalData: { kind: 'none', why: 'sums of the variants' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getAccountingVariantsSchema,
     },
@@ -46,6 +50,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/reports/accounting/categories',
     {
+      config: { personalData: { kind: 'none', why: 'sums of the categories' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getAccountingCategoriesSchema,
     },
@@ -55,6 +60,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/reports/accounting/timeline',
     {
+      config: { personalData: { kind: 'none', why: 'sums of the periods' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getAccountingTimelineSchema,
     },
@@ -65,6 +71,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/reports/vat',
     {
+      config: { personalData: { kind: 'none', why: 'sums of the tax' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getVatReportSchema,
     },
@@ -74,6 +81,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/stock/batches',
     {
+      config: { personalData: { kind: 'none', why: 'the stock and its batches' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getStockBatchesSchema,
     },
@@ -83,6 +91,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/stock/movements',
     {
+      config: { personalData: { kind: 'none', why: 'the stock and its batches' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getStockMovementsSchema,
     },
@@ -92,6 +101,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/audit-log',
     {
+      config: { personalData: { kind: 'list', place: 'admin_log' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getAuditLogSchema,
     },
@@ -101,6 +111,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/stock-log',
     {
+      config: { personalData: { kind: 'list', place: 'stock_log' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getStockLogSchema,
     },
@@ -110,6 +121,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/money-log',
     {
+      config: { personalData: { kind: 'list', place: 'money_log' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getMoneyLogSchema,
     },
@@ -120,6 +132,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/stock-log/groups',
     {
+      config: { personalData: { kind: 'list', place: 'stock_log_groups' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getStockLogGroupsSchema,
     },
@@ -129,6 +142,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/money-log/groups',
     {
+      config: { personalData: { kind: 'list', place: 'money_log_groups' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getMoneyLogGroupsSchema,
     },
@@ -138,6 +152,9 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/price-log',
     {
+      config: {
+        personalData: { kind: 'none', why: 'the prices and who of the staff changed them' },
+      },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getPriceLogSchema,
     },
@@ -145,17 +162,29 @@ export default async function adminRouter(app: FastifyInstance) {
   );
 
   app.get(
-    '/login-log',
+    '/account-log',
     {
+      config: { personalData: { kind: 'list', place: 'account_log' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
-      schema: adminSchema.getLoginLogSchema,
+      schema: adminSchema.getAccountLogSchema,
     },
-    adminController.getLoginLog,
+    adminController.getAccountLog,
+  );
+
+  app.get(
+    '/system-log',
+    {
+      config: { personalData: { kind: 'none', why: 'what the automation did, no person' } },
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      schema: adminSchema.getSystemLogSchema,
+    },
+    adminController.getSystemLog,
   );
 
   app.get(
     '/consent-log',
     {
+      config: { personalData: { kind: 'list', place: 'consent_log' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getConsentLogSchema,
     },
@@ -165,6 +194,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/log-events',
     {
+      config: { personalData: { kind: 'none', why: 'the names of the events' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getLogEventsSchema,
     },
@@ -174,6 +204,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/alerts',
     {
+      config: { personalData: { kind: 'list', place: 'alerts' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getAlertsSchema,
     },
@@ -183,6 +214,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/alerts/subscriptions',
     {
+      config: { personalData: { kind: 'none', why: 'the own settings of the alerts' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getAlertSubscriptionsSchema,
     },
@@ -238,6 +270,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/alerts/dismissals',
     {
+      config: { personalData: { kind: 'none', why: 'the own dismissals of the alerts' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminSchema.getAlertDismissalsSchema,
     },
@@ -266,6 +299,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/shop-settings',
     {
+      config: { personalData: { kind: 'none', why: 'the settings of the shop' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminShopSettingsSchemas.getShopSettingsValuesSchema,
     },
@@ -274,6 +308,7 @@ export default async function adminRouter(app: FastifyInstance) {
   app.get(
     '/shop-settings/missing',
     {
+      config: { personalData: { kind: 'none', why: 'the settings of the shop' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: adminShopSettingsSchemas.getShopSettingsMissingFieldsSchema,
     },

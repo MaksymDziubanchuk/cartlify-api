@@ -1,10 +1,12 @@
 import {
   AUDIT_EVENTS,
   CONSENT_EVENTS,
-  LOGIN_EVENTS,
+  ACCOUNT_EVENTS,
   MONEY_LOG_EVENTS,
   PRICE_LOG_EVENTS,
   STOCK_LOG_EVENTS,
+  SYSTEM_EVENTS,
+  SYSTEM_SOURCES,
 } from '@config/journalEvents.js';
 import { PAYMENT_PROVIDER_NAMES } from '@providers/payments/names.js';
 import { MAX_ID } from '@schemas/idPathParam.js';
@@ -600,6 +602,7 @@ const RETURN_KIND_NAMES = [
   'damaged',
   'goodwill',
   'shop_cancel',
+  'not_delivered',
   'other',
 ] as const;
 
@@ -2340,7 +2343,74 @@ const adminMoneyLogPageSchema = journalPageSchema(
   'A line of the money log: one part of one movement of money.',
 );
 
-// the log of logins
+// the system log
+const SYSTEM_LOG_COLUMNS = [
+  'id',
+  'createdAt',
+  'source',
+  'entityType',
+  'entityId',
+  'action',
+  'event',
+  'meta',
+  'outcome',
+  'errorCode',
+  'count',
+] as const;
+const SYSTEM_LOG_SORTS = [
+  'id',
+  'createdAt',
+  'source',
+  'entityType',
+  'entityId',
+  'action',
+  'event',
+  'outcome',
+  'errorCode',
+  'count',
+] as const;
+const SYSTEM_OUTCOMES = ['done', 'failed', 'rejected'] as const;
+
+const adminSystemLogQuerySchema = {
+  $id: 'adminSystemLogQuerySchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    source: {
+      type: 'string',
+      enum: [...SYSTEM_SOURCES],
+      description: 'Only the lines of this automation (a webhook, a worker, a task).',
+    },
+    entityType: {
+      type: 'string',
+      enum: [
+        'order',
+        'payment',
+        'tax_document',
+        'newsletter_campaign',
+        'newsletter_subscriber',
+        'task',
+        'other',
+      ],
+      description: 'Only the lines about this kind of thing.',
+    },
+    entityId: { ...positiveIntegerSchema, description: 'Only the lines about this thing.' },
+    outcome: {
+      type: 'string',
+      enum: [...SYSTEM_OUTCOMES],
+      description: 'Only the lines done, failed, or of the requests from outside refused.',
+    },
+    errorCode: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 100,
+      description: 'Only the lines with this code of a failure or a refusal.',
+    },
+    ...journalQueryFields(SYSTEM_LOG_SORTS, SYSTEM_LOG_COLUMNS, SYSTEM_EVENTS),
+  },
+} as const;
+
+// the account log
 const LOGIN_LOG_COLUMNS = [
   'id',
   'createdAt',
@@ -2351,6 +2421,8 @@ const LOGIN_LOG_COLUMNS = [
   'ipAddress',
   'userAgent',
   'event',
+  'count',
+  'meta',
 ] as const;
 const LOGIN_LOG_SORTS = [
   'id',
@@ -2361,30 +2433,31 @@ const LOGIN_LOG_SORTS = [
   'ipAddress',
   'userAgent',
   'event',
+  'count',
 ] as const;
 
-const adminLoginLogQuerySchema = {
-  $id: 'adminLoginLogQuerySchema',
+const adminAccountLogQuerySchema = {
+  $id: 'adminAccountLogQuerySchema',
   type: 'object',
   additionalProperties: false,
   properties: {
     userId: {
       ...positiveIntegerSchema,
-      description: 'Only the logins of this account.',
+      description: 'Only the lines of this account.',
     },
     roles: {
       type: 'string',
       pattern: '^(USER|ADMIN|ROOT)(,(USER|ADMIN|ROOT))*$',
-      description: 'Only the logins of accounts with these roles, through commas.',
+      description: 'Only the lines of accounts with these roles, through commas.',
     },
     email: {
       type: 'string',
       minLength: 1,
       maxLength: 100,
-      description: 'A part of the email of the login, whatever the case.',
+      description: 'A part of the email of the line, whatever the case.',
     },
     ...logRequestFilters,
-    ...journalQueryFields(LOGIN_LOG_SORTS, LOGIN_LOG_COLUMNS, LOGIN_EVENTS),
+    ...journalQueryFields(LOGIN_LOG_SORTS, LOGIN_LOG_COLUMNS, ACCOUNT_EVENTS),
   },
 } as const;
 
@@ -2601,24 +2674,83 @@ const adminMoneyLogGroupsResponseSchema = groupsPageSchema(
   'A group of the lines of the money log.',
 );
 
-const adminLoginLogResponseSchema = journalPageSchema(
-  'adminLoginLogResponseSchema',
+const adminSystemLogResponseSchema = journalPageSchema(
+  'adminSystemLogResponseSchema',
   {
     id: { type: 'integer' },
     createdAt: dateTimeSchema,
-    userId: { type: ['integer', 'null'] },
-    user: logUserSchema,
+    source: {
+      type: 'string',
+      enum: [...SYSTEM_SOURCES],
+      description: 'What did it: a webhook of a provider, a worker, a task.',
+    },
+    entityType: { type: 'string', description: 'The kind of thing the line is about.' },
+    entityId: { type: ['integer', 'null'], description: 'The thing; none for a run of a task.' },
+    action: { type: 'string', description: 'What was done, the action of the line.' },
+    event: logEventSchema(SYSTEM_EVENTS, 'What happened, finer than the action.'),
+    meta: {
+      type: ['array', 'null'],
+      description: 'What changed and why, a list of { field, old, new }; none for a refusal.',
+      items: { type: 'object', additionalProperties: true },
+    },
+    outcome: {
+      type: 'string',
+      enum: [...SYSTEM_OUTCOMES],
+      description:
+        'done; failed: the work did not happen (errorCode says why); rejected: a request from ' +
+        'outside refused, counted on one line an hour.',
+    },
+    errorCode: { type: ['string', 'null'], description: 'The code of a failure or a refusal.' },
+    count: {
+      type: 'integer',
+      description: 'How many times: 1, more only on a line of the refused requests of an hour.',
+    },
+  },
+  'A line of the system log.',
+);
+
+const adminAccountLogResponseSchema = journalPageSchema(
+  'adminAccountLogResponseSchema',
+  {
+    id: { type: 'integer' },
+    createdAt: dateTimeSchema,
+    userId: {
+      type: ['integer', 'null'],
+      description: 'The account; none for the count of the failed logins on unknown emails.',
+    },
+    user: { ...logUserSchema, type: ['object', 'null'] },
     email: {
       type: ['string', 'null'],
       description:
-        'The email the person came in with; the word hidden for an admin where it is root.',
+        'The email of the account then; the word hidden for an admin where it is root; none for ' +
+        'the count of the failed logins on unknown emails.',
     },
-    role: { type: 'string', enum: ['USER', 'ADMIN', 'ROOT'], description: 'The role it had then.' },
+    role: {
+      type: ['string', 'null'],
+      enum: ['USER', 'ADMIN', 'ROOT', null],
+      description: 'The role it had then.',
+    },
     ipAddress: logIpSchema,
     userAgent: logUserAgentSchema,
-    event: logEventSchema(LOGIN_EVENTS, 'How the person came in: a password or a provider.'),
+    event: logEventSchema(
+      ACCOUNT_EVENTS,
+      'What happened: a login and how, a failed one (login.failed_unknown counts those of an hour ' +
+        'on unknown emails), a logout, a session closed, the password changed or reset, the ' +
+        'second step of the login.',
+    ),
+    count: {
+      type: 'integer',
+      description: 'How many times: 1, more only on the count of the failed logins of an hour.',
+    },
+    meta: {
+      type: ['array', 'null'],
+      description:
+        'What changed, a list of { field, old, new } (the second step: the codes left, the ' +
+        'browser forgotten); none for most lines.',
+      items: { type: 'object', additionalProperties: true },
+    },
   },
-  'A login.',
+  'A line of the account log.',
 );
 
 // the log of consents
@@ -2702,12 +2834,21 @@ const adminLogEventsResponseSchema = {
   properties: {
     auditLog: { type: 'array', items: { type: 'string', enum: [...AUDIT_EVENTS] } },
     priceLog: { type: 'array', items: { type: 'string', enum: [...PRICE_LOG_EVENTS] } },
-    loginLog: { type: 'array', items: { type: 'string', enum: [...LOGIN_EVENTS] } },
+    accountLog: { type: 'array', items: { type: 'string', enum: [...ACCOUNT_EVENTS] } },
     consentLog: { type: 'array', items: { type: 'string', enum: [...CONSENT_EVENTS] } },
     stockLog: { type: 'array', items: { type: 'string', enum: [...STOCK_LOG_EVENTS] } },
     moneyLog: { type: 'array', items: { type: 'string', enum: [...MONEY_LOG_EVENTS] } },
+    systemLog: { type: 'array', items: { type: 'string', enum: [...SYSTEM_EVENTS] } },
   },
-  required: ['auditLog', 'priceLog', 'loginLog', 'consentLog', 'stockLog', 'moneyLog'],
+  required: [
+    'auditLog',
+    'priceLog',
+    'accountLog',
+    'consentLog',
+    'stockLog',
+    'moneyLog',
+    'systemLog',
+  ],
 } as const;
 
 // the alerts of an admin
@@ -3124,8 +3265,10 @@ export const adminDtoSchemas = [
   adminStockLogGroupsResponseSchema,
   adminMoneyLogGroupsQuerySchema,
   adminMoneyLogGroupsResponseSchema,
-  adminLoginLogQuerySchema,
-  adminLoginLogResponseSchema,
+  adminAccountLogQuerySchema,
+  adminAccountLogResponseSchema,
+  adminSystemLogQuerySchema,
+  adminSystemLogResponseSchema,
   adminConsentLogQuerySchema,
   adminConsentLogResponseSchema,
   adminLogEventsResponseSchema,

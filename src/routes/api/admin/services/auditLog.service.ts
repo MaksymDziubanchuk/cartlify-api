@@ -85,7 +85,7 @@ const AUDIT_DEF: JournalDef<AuditRow, AuditItem> = {
   rootLine: Prisma.sql`(l."actorRole" = 'ROOT'::cartlify."Role" OR a.role = 'ROOT'::cartlify."Role")`,
   from: Prisma.sql`cartlify.admin_audit_log AS l
     JOIN cartlify.users AS a ON a.id = l."actorId"
-    LEFT JOIN cartlify.users AS t ON l."entityType" = 'user'::cartlify."AdminAuditEntityType" AND t.id = l."entityId"`,
+    LEFT JOIN cartlify.users AS t ON l."entityType" = 'user'::cartlify."AuditEntityType" AND t.id = l."entityId"`,
   select: Prisma.sql`
     l.id, l."createdAt", l."actorId", l."actorRole", l.action::text AS action, l.event,
     l."entityType"::text AS "entityType", l."entityId", l.ip, l."userAgent", l.meta,
@@ -203,11 +203,11 @@ function filtersOf(args: AuditLogArgs): Prisma.Sql[] {
     parts.push(Prisma.sql`l."actorRole" = ${args.filterActorRole}::cartlify."Role"`);
   }
   if (args.entityType !== undefined) {
-    parts.push(Prisma.sql`l."entityType" = ${args.entityType}::cartlify."AdminAuditEntityType"`);
+    parts.push(Prisma.sql`l."entityType" = ${args.entityType}::cartlify."AuditEntityType"`);
   }
   if (args.entityId !== undefined) parts.push(Prisma.sql`l."entityId" = ${args.entityId}`);
   if (args.actions) {
-    parts.push(Prisma.sql`l.action = ANY(${args.actions}::cartlify."AdminAuditAction"[])`);
+    parts.push(Prisma.sql`l.action = ANY(${args.actions}::cartlify."AuditAction"[])`);
   }
   // the changes of a line are a list of { field, old, new }
   if (args.field !== undefined) {

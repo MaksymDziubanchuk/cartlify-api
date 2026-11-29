@@ -240,10 +240,10 @@ describe('what an admin learns of the shop', () => {
     // the login of the admin goes through its second step, the line is written when the session opens
     await signIn(app, csrf, admin);
     const events = (await j.get(admin, '/api/admin/log-events')).json();
-    expect(events.loginLog).toContain('login.password');
+    expect(events.accountLog).toContain('login.password');
     const logins = await j.get(
       admin,
-      `/api/admin/login-log?email=${encodeURIComponent(admin.email)}&events=login.password`,
+      `/api/admin/account-log?email=${encodeURIComponent(admin.email)}&events=login.password`,
     );
     expect(logins.json().items).toEqual([
       expect.objectContaining({ userId: admin.id, event: 'login.password' }),

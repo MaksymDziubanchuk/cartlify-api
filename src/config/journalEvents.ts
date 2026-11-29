@@ -1,7 +1,7 @@
 import { IDENTITY_PROVIDER_NAMES } from '@providers/identity/names.js';
 
-// The events of the five journals: admin_audit_log, product_price_change_logs, login_logs,
-// legal_acceptances and stock_log. An event says what made the line, finer than an action or a
+// The events of the journals: admin_audit_log, system_log, product_price_change_logs, account_log,
+// legal_acceptances, stock_log and money_log. An event says what made the line, finer than an action or a
 // role: the route that wrote it, or the condition it was written under. Two lines of the same
 // action from two routes have two events. The database keeps the shape (domain.name, lower case,
 // db/06); this file is the list the app writes from and the journals can be filtered by. A line
@@ -157,15 +157,24 @@ export const AUDIT_EVENTS = [
   'user.export',
   'user.role_grant',
   'user.role_revoke',
-  // the second step of the login of an admin or root (the line is about the account): set up, moved
-  // to a new app, a login with a recovery code, a new set of recovery codes, a trusted browser
-  // forgotten, and the reset by root
-  'two_factor.enable',
-  'two_factor.replace',
-  'two_factor.recovery_login',
-  'two_factor.recovery_renew',
-  'two_factor.device_forget',
+  // the second step of the login of an admin reset by root (the line is about the account; what an
+  // account does to its own second step is in the account log)
   'two_factor.reset',
+  // root: the settings of the shop, its logo, a version of a legal document published, a country the
+  // shop sells to set or taken away, the classes of the products copied from one country to
+  // another, a tax group made, renamed or deleted
+  'shop_settings.update',
+  'shop_settings.logo',
+  'legal.document_publish',
+  'tax.country_set',
+  'tax.country_delete',
+  'tax.exceptions_copy',
+  'tax.group_create',
+  'tax.group_rename',
+  'tax.group_delete',
+  // a chat of the support closed by an admin or root, with how it ended (the line names the chat
+  // and its customer in the changes)
+  'chat.close',
   // the newsletters: root gave an admin the right to run them or took it away (the line is about the
   // account of the admin); a newsletter (a campaign) made, changed, deleted, copied, planned,
   // cancelled before it started, stopped while it went, and a test mail of it sent to an admin; a
@@ -202,7 +211,98 @@ export const PRICE_LOG_EVENTS = [
 export const LOGIN_EVENTS = [
   'login.password',
   ...IDENTITY_PROVIDER_NAMES.map((name) => `login.${name}` as const),
+] as const;
+
+// the account log: what happened to the access of an account
+export const ACCOUNT_EVENTS = [
+  ...LOGIN_EVENTS,
+  // a wrong password of an account; the failed logins of an hour on emails no account has, counted
+  // on one line without the email
+  'login.failed_password',
+  'login.failed_unknown',
+  // the logout of this browser, a session closed from the list of the sessions, all the sessions
+  // closed by the account, and a renewed token that came back (a theft: all the sessions close)
+  'auth.logout',
+  'session.close',
+  'session.close_all',
+  'session.theft',
+  // the password changed, a link to reset it asked for, the password reset by the link
+  'password.change',
+  'password.reset_request',
+  'password.reset',
+  // the second step of the login of an admin or root: set up, moved to a new app, a login with a
+  // recovery code, a new set of recovery codes, a trusted browser forgotten, a wrong code
+  'two_factor.enable',
+  'two_factor.replace',
+  'two_factor.recovery_login',
+  'two_factor.recovery_renew',
+  'two_factor.device_forget',
+  'two_factor.failed_code',
   LEGACY_EVENT,
+] as const;
+
+// the system log: what did a thing by itself - the webhooks of the providers of the payments, of
+// the delivery and of the mail, the workers, the tasks run by a command
+export const SYSTEM_SOURCES = [
+  'payment.webhook',
+  'delivery.webhook',
+  'mail.webhook',
+  'worker.order_timeout',
+  'worker.money_refund',
+  'worker.parcel_void',
+  'worker.receipts',
+  'job.newsletter_run',
+  'job.journals_cleanup',
+  'worker.chat_auto_close',
+] as const;
+
+// what the automation did (the system log)
+export const SYSTEM_EVENTS = [
+  // a payment: taken for its order, or a late one the order could not take (its money goes back);
+  // the page of a waiting order closed without the money; a refund settled by what the provider
+  // says, a refund made by hand at the provider taken in, the number of the bank kept; a dispute of
+  // the bank followed, the draft of the evidence put; a warning of a fraud; a review of the provider
+  // opened or closed
+  'payment.order_paid',
+  'payment.late_payment',
+  'payment.page_closed',
+  'payment.refund_settled',
+  'payment.hand_refund',
+  'payment.bank_reference',
+  'payment.dispute_synced',
+  'payment.dispute_drafted',
+  'payment.fraud_warning',
+  'payment.review_opened',
+  'payment.review_closed',
+  // the reservation of a waiting order ran out: the order is a cart again
+  'order.reservation_expired',
+  // a statement of return the system made by itself: a parcel the carrier says the buyer refused,
+  // a dispute the bank decided for the buyer, the whole payment given back by hand at the
+  // provider; with the order it cancelled, when it did
+  'return.system_create',
+  // a transfer of the money of a statement the automation started by itself (after a dispute)
+  'return.refund',
+  // a parcel: its state from the delivery provider, a label the carrier never took voided
+  'parcel.state_change',
+  'parcel.void',
+  // a receipt of a tax document: sent, confirmed, refused, failed
+  'receipt.state_change',
+  // a batch of the events of the mails of the newsletters that changed something (the subscribers
+  // it stopped are in the journal of the subscriptions); a run of the newsletters
+  'newsletter.mail_events',
+  'newsletter.run',
+  // a run of the terms of the journals
+  'task.run',
+  // a chat of the support the customer gave no answer in: warned that it closes soon, then closed
+  'chat.close_warning',
+  'chat.auto_close',
+  // a request from outside refused: a wrong signature, an event of nothing of the shop
+  'webhook.signature_invalid',
+  'webhook.event_skipped',
+  // a failure of the automation: the work did not happen and goes again later, or gave up
+  'webhook.failed',
+  'worker.failed',
+  'task.failed',
 ] as const;
 
 export const CONSENT_EVENTS = [
@@ -266,6 +366,9 @@ export const MONEY_LOG_EVENTS = [
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 export type PriceLogEvent = (typeof PRICE_LOG_EVENTS)[number];
 export type LoginEvent = (typeof LOGIN_EVENTS)[number];
+export type AccountEvent = (typeof ACCOUNT_EVENTS)[number];
+export type SystemSource = (typeof SYSTEM_SOURCES)[number];
+export type SystemEvent = (typeof SYSTEM_EVENTS)[number];
 export type ConsentEvent = (typeof CONSENT_EVENTS)[number];
 export type StockLogEvent = (typeof STOCK_LOG_EVENTS)[number];
 

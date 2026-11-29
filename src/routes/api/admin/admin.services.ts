@@ -28,7 +28,8 @@ import {
   moneyLogCsv,
 } from './services/moneyLog.service.js';
 import { listPriceLog, priceLogCsv } from './services/priceLog.service.js';
-import { listLoginLog, loginLogCsv } from './services/loginLog.service.js';
+import { listAccountLog, accountLogCsv } from './services/accountLog.service.js';
+import { listSystemLog, systemLogCsv } from './services/systemLog.service.js';
 import { consentLogCsv, listConsentLog } from './services/consentLog.service.js';
 import { getLogEvents } from './services/logEvents.service.js';
 import {
@@ -381,8 +382,10 @@ export const adminServices = {
   moneyGroupsCsv,
   listPriceLog,
   priceLogCsv,
-  listLoginLog,
-  loginLogCsv,
+  listAccountLog,
+  accountLogCsv,
+  listSystemLog,
+  systemLogCsv,
   listConsentLog,
   consentLogCsv,
   getLogEvents,

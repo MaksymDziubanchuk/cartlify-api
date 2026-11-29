@@ -260,6 +260,7 @@ const getAccountingReportSchema = {
               damaged: nothingReturned,
               goodwill: nothingReturned,
               shop_cancel: nothingReturned,
+              not_delivered: nothingReturned,
               other: nothingReturned,
             },
           },
@@ -959,20 +960,44 @@ const getMoneyLogGroupsSchema = {
   response: groupsResponse('the money log', 'adminMoneyLogGroupsResponseSchema'),
 } satisfies FastifySchema;
 
-// Schema for the log of logins
-const getLoginLogSchema = {
-  operationId: 'getAdminLoginLog',
-  summary: 'Get the log of logins',
+// Schema for the system log
+const getSystemLogSchema = {
+  operationId: 'getAdminSystemLog',
+  summary: 'Get the system log',
   description:
-    'Who came in, with which role and how (`event`: a password, or an account at a provider), ' +
-    'from which address and browser. Filters: `userId`, `roles`, `email` (a part of it). A ' +
-    'person reads their own logins in their sessions and in their export. ' +
+    'What the automation of the app did by itself: the webhooks of the providers of the ' +
+    'payments, the delivery and the mail, the workers, the tasks (`source`). A line says what ' +
+    'happened to what and why (`meta`); a failure has `outcome` failed and its `errorCode`; ' +
+    'the requests from outside refused (a wrong signature, an event of nothing of the shop) are ' +
+    'counted on one line an hour (`outcome` rejected, `count`). An action of a person is a line ' +
+    'of the admin log, never of this one; the money and the stock keep their own journals. ' +
+    'Filters: `source`, `entityType`, `entityId`, `outcome`, `errorCode`. ' +
     JOURNAL_TEXT,
   querystring: {
-    $ref: 'adminLoginLogQuerySchema#',
+    $ref: 'adminSystemLogQuerySchema#',
+    examples: [{ source: 'worker.order_timeout', outcome: 'done', sortBy: 'createdAt' }],
+  },
+  response: journalResponse('the system log', 'adminSystemLogResponseSchema'),
+} satisfies FastifySchema;
+
+// Schema for the account log
+const getAccountLogSchema = {
+  operationId: 'getAdminAccountLog',
+  summary: 'Get the account log',
+  description:
+    'What happened to the access of an account, with which role and how: a login (`event`: a ' +
+    'password or an account at a provider) and a failed one, a logout, a session closed, every ' +
+    'session closed, a renewed token that came back, the password changed, a link to reset it ' +
+    'asked for and the password reset, the second step of the login set up, used or failed; from ' +
+    'which address and browser. The failed logins of an hour on emails no account has are one ' +
+    'line without an account (`login.failed_unknown`, `count`). Filters: `userId`, `roles`, ' +
+    '`email` (a part of it). A person reads their own lines in their export. ' +
+    JOURNAL_TEXT,
+  querystring: {
+    $ref: 'adminAccountLogQuerySchema#',
     examples: [{ roles: 'ADMIN,ROOT', events: 'login.password', sortBy: 'ipAddress' }],
   },
-  response: journalResponse('the log of logins', 'adminLoginLogResponseSchema'),
+  response: journalResponse('the account log', 'adminAccountLogResponseSchema'),
 } satisfies FastifySchema;
 
 // Schema for the log of consents
@@ -997,10 +1022,10 @@ const getLogEventsSchema = {
   operationId: 'getAdminLogEvents',
   summary: 'Get the events of the journals',
   description:
-    'The events every journal writes (the admin log, the log of prices, of logins, of consents, ' +
-    'the stock log and the money log): what the checkboxes of a page of a journal list. A line ' +
-    'from before the events has `legacy.unknown` (the stock log and the money log have none: ' +
-    'they began with their events).',
+    'The events every journal writes (the admin log, the log of prices, the account log, the log ' +
+    'of consents, the stock log, the money log and the system log): what the checkboxes of a ' +
+    'page of a journal list. A line from before the events has `legacy.unknown` (the stock log, ' +
+    'the money log and the system log have none: they began with their events).',
   response: {
     200: {
       description: 'The events of each journal.',
@@ -1439,7 +1464,8 @@ const taggedAdminSchema = withOpenApiTag(
     getStockLogGroupsSchema,
     getMoneyLogGroupsSchema,
     getPriceLogSchema,
-    getLoginLogSchema,
+    getAccountLogSchema,
+    getSystemLogSchema,
     getConsentLogSchema,
     getLogEventsSchema,
     getAlertsSchema,

@@ -279,6 +279,7 @@ export type AdminReturnKind =
   | 'damaged'
   | 'goodwill'
   | 'shop_cancel'
+  | 'not_delivered'
   | 'other';
 
 // the units, the money and the cost of the units that came back
@@ -885,8 +886,8 @@ export type AdminMoneyLogGroupDto = Record<string, string | number | null> & {
   amount: number;
 };
 
-// THE LOG OF LOGINS: who came in, how, from where
-export interface AdminLoginLogQueryDto extends AdminLogQueryDto, AdminLogRequestFiltersDto {
+// THE ACCOUNT LOG: what happened to the access of an account, how, from where
+export interface AdminAccountLogQueryDto extends AdminLogQueryDto, AdminLogRequestFiltersDto {
   userId?: number;
   // the roles of the accounts through commas
   roles?: string;
@@ -894,19 +895,47 @@ export interface AdminLoginLogQueryDto extends AdminLogQueryDto, AdminLogRequest
   email?: string;
 }
 
-export interface AdminLoginLogItemDto {
+export interface AdminAccountLogItemDto {
   id: number;
   createdAt: string;
+  // none for the line that counts the failed logins of an hour on unknown emails
   userId: UserId | null;
-  user: AdminLogAccountDto & { deleted: boolean };
+  user: (AdminLogAccountDto & { deleted: boolean }) | null;
   email: string | null;
-  role: Role;
+  role: Role | null;
   ipAddress: string | null;
   userAgent: string | null;
   event: string;
+  count: number;
+  meta: Record<string, unknown>[] | null;
 }
 
-export type GetAdminLoginLogResponseDto = AdminLogPageDto<AdminLoginLogItemDto>;
+export type GetAdminAccountLogResponseDto = AdminLogPageDto<AdminAccountLogItemDto>;
+
+// THE SYSTEM LOG: what the automation did by itself, why, what failed and what was refused
+export interface AdminSystemLogQueryDto extends AdminLogQueryDto {
+  source?: string;
+  entityType?: string;
+  entityId?: number;
+  outcome?: 'done' | 'failed' | 'rejected';
+  errorCode?: string;
+}
+
+export interface AdminSystemLogItemDto {
+  id: number;
+  createdAt: string;
+  source: string;
+  entityType: string;
+  entityId: number | null;
+  action: string;
+  event: string;
+  meta: Record<string, unknown>[] | null;
+  outcome: 'done' | 'failed' | 'rejected';
+  errorCode: string | null;
+  count: number;
+}
+
+export type GetAdminSystemLogResponseDto = AdminLogPageDto<AdminSystemLogItemDto>;
 
 // THE LOG OF CONSENTS: who agreed to which version, where
 export interface AdminConsentLogQueryDto extends AdminLogQueryDto, AdminLogRequestFiltersDto {
@@ -935,10 +964,11 @@ export type GetAdminConsentLogResponseDto = AdminLogPageDto<AdminConsentLogItemD
 export interface GetAdminLogEventsResponseDto {
   auditLog: string[];
   priceLog: string[];
-  loginLog: string[];
+  accountLog: string[];
   consentLog: string[];
   stockLog: string[];
   moneyLog: string[];
+  systemLog: string[];
 }
 
 // ALERTS: what waits for the work of an admin, each kind with how many there are

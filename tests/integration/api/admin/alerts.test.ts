@@ -272,8 +272,8 @@ async function logLine(
   return testTx(async (tx) => {
     await setUserContext(tx, { userId: actor.id, role: actor.role });
     await tx.$executeRaw`select cartlify.log_admin_action(
-      ${actor.id}::int, ${actor.role}::cartlify."Role", 'order'::cartlify."AdminAuditEntityType",
-      ${orderId}::int, 'OTHER'::cartlify."AdminAuditAction", ${event},
+      ${actor.id}::int, ${actor.role}::cartlify."Role", 'order'::cartlify."AuditEntityType",
+      ${orderId}::int, 'OTHER'::cartlify."AuditAction", ${event},
       ${JSON.stringify([{ field, new: { provider: 'stripe', paymentId: `pi_${orderId}` } }])}::jsonb)`;
     const [line] = await tx.$queryRaw<{ id: number }[]>`
       select id from cartlify.admin_audit_log
