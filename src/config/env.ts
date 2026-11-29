@@ -127,6 +127,12 @@ declare global {
       NEWSLETTER_RETRY_MINUTES?: string;
       NEWSLETTER_MAX_ATTEMPTS?: string;
 
+      JOURNAL_ADMIN_KEEP_DAYS?: string;
+      JOURNAL_ACCOUNT_KEEP_DAYS?: string;
+      JOURNAL_SYSTEM_KEEP_DAYS?: string;
+      JOURNAL_ACCESS_KEEP_DAYS?: string;
+      JOURNAL_PRICE_KEEP_DAYS?: string;
+
       TURNSTILE_SECRET_KEY: string;
 
       GOOGLE_CLIENT_ID: string;
@@ -225,6 +231,15 @@ function positiveInt(name: string, fallback: number, max?: number): number {
   }
 
   return value;
+}
+
+// the term of a journal in days (npm run journals:cleanup): a positive whole number up to 100 years,
+// or nothing, which keeps the journal for good. What each journal holds and what goes with its old
+// lines is in docs/journals.md; the money, the stock and the consents have no term
+function journalKeepDays(name: string): number | null {
+  const raw = process.env[name]?.trim();
+  if (!raw) return null;
+  return positiveInt(name, 1, 36500);
 }
 
 // fail fast on a setting of the newsletters or of the captcha that is missing; the tests take theirs
@@ -529,6 +544,13 @@ export default {
   // runtime mode and server bind
   NODE_ENV,
   PORT: positiveInt('PORT', 3000),
+
+  // the terms of the journals in days, none keeps a journal for good (journalKeepDays)
+  JOURNAL_ADMIN_KEEP_DAYS: journalKeepDays('JOURNAL_ADMIN_KEEP_DAYS'),
+  JOURNAL_ACCOUNT_KEEP_DAYS: journalKeepDays('JOURNAL_ACCOUNT_KEEP_DAYS'),
+  JOURNAL_SYSTEM_KEEP_DAYS: journalKeepDays('JOURNAL_SYSTEM_KEEP_DAYS'),
+  JOURNAL_ACCESS_KEEP_DAYS: journalKeepDays('JOURNAL_ACCESS_KEEP_DAYS'),
+  JOURNAL_PRICE_KEEP_DAYS: journalKeepDays('JOURNAL_PRICE_KEEP_DAYS'),
 
   // host bind and db url
   HOST: process.env.HOST ? process.env.HOST : '0.0.0.0',

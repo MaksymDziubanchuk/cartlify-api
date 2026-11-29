@@ -12,6 +12,7 @@
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
     "newsletter:run": "node dist/jobs/newsletterRun.js",
+    "journals:cleanup": "node dist/jobs/journalsCleanup.js",
     "build": "tsc -p tsconfig.json && tsc-alias -p tsconfig.json",
     "prisma:generate": "prisma generate",
     "postinstall": "prisma generate",
