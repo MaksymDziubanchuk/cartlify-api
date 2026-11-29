@@ -146,6 +146,7 @@ export default async function newslettersRouter(app: FastifyInstance) {
   app.get(
     '/me',
     {
+      config: { personalData: { kind: 'none', why: 'the own subscription' } },
       preHandler: [authGuard, requireRole(['USER', 'ADMIN', 'ROOT'])],
       schema: newslettersSchema.getProfileSchema,
     },
@@ -179,12 +180,20 @@ export default async function newslettersRouter(app: FastifyInstance) {
   // the subscribers: the numbers, the list, and the erasure of one on the word of the person
   app.get(
     '/subscribers/summary',
-    { preHandler: manager, schema: newslettersAdminSchema.getSubscribersSummarySchema },
+    {
+      config: { personalData: { kind: 'none', why: 'counts of the subscribers' } },
+      preHandler: manager,
+      schema: newslettersAdminSchema.getSubscribersSummarySchema,
+    },
     newslettersController.getSubscribersSummary,
   );
   app.get(
     '/subscribers',
-    { preHandler: manager, schema: newslettersAdminSchema.getSubscribersSchema },
+    {
+      config: { personalData: { kind: 'list', place: 'subscribers' } },
+      preHandler: manager,
+      schema: newslettersAdminSchema.getSubscribersSchema,
+    },
     newslettersController.getSubscribers,
   );
   app.delete(
@@ -199,7 +208,11 @@ export default async function newslettersRouter(app: FastifyInstance) {
   // the blocklist of the public form: an admin finds an address by typing it and reads no list
   app.get(
     '/blocklist',
-    { preHandler: manager, schema: newslettersAdminSchema.getBlocklistSchema },
+    {
+      config: { personalData: { kind: 'none', why: 'the addresses kept only as a keyed hash' } },
+      preHandler: manager,
+      schema: newslettersAdminSchema.getBlocklistSchema,
+    },
     newslettersController.getBlocklist,
   );
   app.post(
@@ -230,12 +243,17 @@ export default async function newslettersRouter(app: FastifyInstance) {
   );
   app.get(
     '/campaigns',
-    { preHandler: manager, schema: newslettersCampaignsRouteSchema.getCampaignsSchema },
+    {
+      config: { personalData: { kind: 'none', why: 'the newsletters' } },
+      preHandler: manager,
+      schema: newslettersCampaignsRouteSchema.getCampaignsSchema,
+    },
     newslettersController.getCampaigns,
   );
   app.get(
     '/campaigns/:campaignId',
     {
+      config: { personalData: { kind: 'none', why: 'a newsletter' } },
       preHandler: [...manager, validateId('campaignId')],
       schema: newslettersCampaignsRouteSchema.getCampaignSchema,
     },

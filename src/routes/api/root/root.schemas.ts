@@ -292,8 +292,74 @@ const deleteRootAdminTwoFactorSchema = {
   },
 } satisfies FastifySchema;
 
+// Schema for the access log
+const getRootAccessLogSchema = {
+  operationId: 'getRootAccessLog',
+  summary: 'Get the access log',
+  description:
+    'Who of the admins and root saw the data of which person, and where: one line a day for an ' +
+    'admin and a person (a card: the profile, an order, a statement, a chat, the account log of ' +
+    'them, each in `items` with its time) or for an admin, a list and its filter (the people of ' +
+    'every page seen in `personIds`, the text searched in `search`). `personId` finds a ' +
+    'person in their cards and in every list that showed them. People without an account are not ' +
+    'written. Only root reads it, the newest lines first.',
+  querystring: {
+    $ref: 'rootAccessLogQuerySchema#',
+    examples: [{ personId: 42, from: '2026-11-01', to: '2026-11-28', limit: 20 }],
+  },
+  response: {
+    200: {
+      description: 'The lines of the page.',
+      $ref: 'rootAccessLogResponseSchema#',
+      examples: [
+        {
+          items: [
+            {
+              id: 7,
+              day: '2026-11-28',
+              createdAt: '2026-11-28T09:15:00.000Z',
+              kind: 'card',
+              actor: { id: 2, name: 'Admin User', email: 'admin@example.com', role: 'ADMIN' },
+              person: { id: 42, name: 'Anna', email: 'anna@example.com' },
+              items: [
+                { place: 'profile', id: null, at: '2026-11-28T09:15:00.000' },
+                { place: 'order', id: 501, at: '2026-11-28T09:16:30.000' },
+              ],
+              place: null,
+              filter: null,
+              search: null,
+              personIds: [],
+            },
+          ],
+          limit: 20,
+          nextCursor: null,
+        },
+      ],
+    },
+    400: {
+      description:
+        'Invalid query: a wrong field (VALIDATION_ERROR), a period that ends before it starts ' +
+        '(INVALID_STATS_PERIOD), a cursor that is none (CURSOR_INVALID).',
+      $ref: 'errorResponseSchema#',
+    },
+    401: {
+      description: 'Authentication is required to read the access log.',
+      $ref: 'errorResponseSchema#',
+    },
+    403: {
+      description: 'Only root reads the access log (INSUFFICIENT_ROLE).',
+      $ref: 'errorResponseSchema#',
+    },
+    500: {
+      description: 'Unexpected server error while reading the access log.',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
 const taggedRootAdminsSchema = withOpenApiTag(
   {
+    getRootAccessLogSchema,
     getRootAdminsSchema,
     postRootAdminSchema,
     patchRootAdminSchema,

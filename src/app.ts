@@ -45,6 +45,7 @@ import { requestContext, requestContextOf } from '@helpers/requestContext.js';
 import { BadRequestError } from '@utils/errors.js';
 import openApiPlugin from './plugins/openapi.plugin.js';
 import csrfPlugin from './plugins/csrf.plugin.js';
+import personAccessPlugin from './plugins/personAccess.plugin.js';
 import notFoundHandler from '@middlewares/notFoundHandler.js';
 import { FORM_BODY_LIMIT_BYTES, MAX_UPLOAD_SIZE_BYTES } from '@config/limits.js';
 
@@ -115,6 +116,9 @@ app.register(fastifyCookie);
 
 // check the csrf token of requests that change data, needs the cookies parsed
 app.register(csrfPlugin);
+
+// the access log: what each route an admin or root reads shows of a person, written with its answer
+app.register(personAccessPlugin);
 
 app.register(multipart, {
   // file upload limits

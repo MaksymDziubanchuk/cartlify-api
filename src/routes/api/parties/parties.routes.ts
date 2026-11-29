@@ -19,6 +19,9 @@ export default async function partiesRouter(app: FastifyInstance) {
   app.get(
     '/',
     {
+      config: {
+        personalData: { kind: 'none', why: 'the manufacturers and the persons responsible' },
+      },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: partiesSchema.getPartiesSchema,
     },
@@ -27,6 +30,7 @@ export default async function partiesRouter(app: FastifyInstance) {
   app.get(
     '/:partyId',
     {
+      config: { personalData: { kind: 'none', why: 'a manufacturer or a person responsible' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('partyId')],
       schema: partiesSchema.getPartySchema,
     },

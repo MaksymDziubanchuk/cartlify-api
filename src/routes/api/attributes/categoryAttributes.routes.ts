@@ -12,7 +12,11 @@ export default async function categoryAttributesRouter(app: FastifyInstance) {
 
   app.get(
     '/:categoryId/attributes',
-    { preHandler, schema: schema.getCategoryAttributes },
+    {
+      config: { personalData: { kind: 'none', why: 'the characteristics of a category' } },
+      preHandler,
+      schema: schema.getCategoryAttributes,
+    },
     controller.getCategoryAttributes,
   );
   app.put(

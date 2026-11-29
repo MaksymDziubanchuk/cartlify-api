@@ -13,6 +13,7 @@ export default async function returnsRouter(app: FastifyInstance) {
   app.get(
     '/',
     {
+      config: { personalData: { kind: 'list', place: 'returns' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: returnsSchema.getReturnsSchema,
     },
@@ -29,6 +30,7 @@ export default async function returnsRouter(app: FastifyInstance) {
   app.get(
     '/:returnId',
     {
+      config: { personalData: { kind: 'card', place: 'return' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('returnId')],
       schema: returnsSchema.getReturnSchema,
     },

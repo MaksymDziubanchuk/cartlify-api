@@ -10,6 +10,7 @@ export default async function usersRouter(app: FastifyInstance) {
   app.get(
     '/',
     {
+      config: { personalData: { kind: 'list', place: 'users', itemsAreAccounts: true } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: usersSchema.getUsersSchema,
     },
@@ -18,6 +19,7 @@ export default async function usersRouter(app: FastifyInstance) {
   app.get(
     '/me',
     {
+      config: { personalData: { kind: 'none', why: 'the own account' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT', 'USER'])],
       schema: usersSchema.getMeSchema,
     },
@@ -26,6 +28,7 @@ export default async function usersRouter(app: FastifyInstance) {
   app.get(
     '/me/export',
     {
+      config: { personalData: { kind: 'none', why: 'the own data' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT', 'USER']), ...requestLimits.export],
       schema: usersSchema.getMeExportSchema,
     },
@@ -60,6 +63,7 @@ export default async function usersRouter(app: FastifyInstance) {
   app.get(
     '/:userId',
     {
+      config: { personalData: { kind: 'card', place: 'profile', personParam: 'userId' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT', 'USER']), validateId('userId')],
       schema: usersSchema.getUserByIdSchema,
     },
@@ -69,6 +73,7 @@ export default async function usersRouter(app: FastifyInstance) {
   app.get(
     '/:userId/export',
     {
+      config: { personalData: { kind: 'card', place: 'export', personParam: 'userId' } },
       preHandler: [authGuard, requireRole(['ROOT']), validateId('userId')],
       schema: usersSchema.getUserExportSchema,
     },

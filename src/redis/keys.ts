@@ -31,4 +31,7 @@ export const redisKeys = {
   taxParcelRefusalsPrefix: 'tax:parcel-refusals:',
   taxParcelRefusalsOn: 'tax:parcel-refusals:on',
   adminAlertSeenPrefix: 'admin:alerts:seen:',
+  // a card of a person an admin or root saw today (the access log has its line): the call to the
+  // database is spared until the end of the day
+  personAccessSeenPrefix: 'person-access:seen:',
 } as const;

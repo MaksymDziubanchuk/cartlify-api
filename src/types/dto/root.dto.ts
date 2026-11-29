@@ -73,3 +73,38 @@ export interface DeleteAdminDto {
 export interface DeleteAdminResponseDto {
   message: string;
 }
+
+// THE ACCESS LOG: who of the admins and root saw the data of which person, and where
+export interface GetAccessLogQueryDto {
+  // the person: their cards and every list whose pages showed them
+  personId?: number;
+  actorId?: number;
+  kind?: 'card' | 'list';
+  // the days, both taken in (yyyy-mm-dd)
+  from?: string;
+  to?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface AccessLogItemDto {
+  id: number;
+  day: string;
+  createdAt: string;
+  kind: 'card' | 'list';
+  actor: { id: UserId; name: string | null; email: string; role: string };
+  person: { id: UserId; name: string | null; email: string | null } | null;
+  // a card: what was seen, with the time of each
+  items: { place: string; id: number | null; at: string }[];
+  // a list: where, its filter, the text searched, the people of its pages
+  place: string | null;
+  filter: Record<string, unknown> | null;
+  search: string | null;
+  personIds: number[];
+}
+
+export interface GetAccessLogResponseDto {
+  items: AccessLogItemDto[];
+  limit: number;
+  nextCursor: string | null;
+}
