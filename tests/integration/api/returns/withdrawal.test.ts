@@ -185,8 +185,8 @@ describe('POST /api/orders/:orderId/withdrawal for a paid order that was not sen
     expect(notice.text).toContain(shopSettings().emailReplyTo);
     expect(own.some((mail) => mail.subject.includes('is closed'))).toBe(true);
 
-    // the log names the buyer for the statement; the money the system sent for it, in the name of
-    // the shop, is the money journal only
+    // the log names the buyer for the statement and for the money it sent at once: the request was
+    // the buyer's, the system only ran it
     const events = await asAdmin((tx) =>
       tx.adminAuditLog.findMany({
         where: { entityType: 'order', entityId: orderId },
@@ -194,7 +194,10 @@ describe('POST /api/orders/:orderId/withdrawal for a paid order that was not sen
         orderBy: { id: 'asc' },
       }),
     );
-    expect(events).toEqual([{ event: 'return.create', actorId: buyer.id, actorRole: 'USER' }]);
+    expect(events).toEqual([
+      { event: 'return.create', actorId: buyer.id, actorRole: 'USER' },
+      { event: 'return.refund', actorId: buyer.id, actorRole: 'USER' },
+    ]);
     const money = await asAdmin((tx) =>
       tx.moneyLog.findMany({
         where: { orderId, event: 'money.refund' },

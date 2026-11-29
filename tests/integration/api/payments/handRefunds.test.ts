@@ -715,6 +715,14 @@ describe('a refund made by hand while a statement whose money goes by itself wai
       expect(
         (await refundsOf(order.paymentId)).map((one) => one.amount).sort((a, b) => a - b),
       ).toEqual([500, 1500]);
+      // the money went for the decision of root: the line of its start is root's
+      const started = await asAdmin((tx) =>
+        tx.adminAuditLog.findMany({
+          where: { entityType: 'order', entityId: order.orderId, event: 'return.refund' },
+          select: { actorId: true, actorRole: true },
+        }),
+      );
+      expect(started).toEqual([{ actorId: root.id, actorRole: 'ROOT' }]);
     },
   );
 });

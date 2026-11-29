@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 
-import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
+import { writeAdminAuditLog, type AuditChange } from '@db/adminAudit.helper.js';
+import { writeSystemLog } from '@db/systemLog.helper.js';
 import { tx } from '@db/client.js';
 import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
@@ -21,6 +22,7 @@ import { getReturn } from './getReturn.service.js';
 import type { PaymentProviderName } from '@providers/payments/types.js';
 import type { ReturnMailLogger } from './helpers/sendReturnByShopEmail.helper.js';
 import type { RefundReturnDto, ReturnDto } from 'types/dto/returns.dto.js';
+import type { Role } from 'types/user.js';
 
 // an admin or a root gives the money of the rows of a statement back to the buyer (or the way back
 // left alone, by a transfer of its own), in three steps:
@@ -60,6 +62,13 @@ export async function refundReturn({
 type TransferArgs = {
   returnId: number;
   actor: RefundActor;
+  // a transfer the system makes (actor null) for the request of a person: the buyer whose statement
+  // sends its money at once, the admin or root whose decision lets the money go. The line is that
+  // person's, in the admin log; without one the automation that runs it writes the system log
+  startedBy?: { id: number; role: Role };
+  // the line of the step that started the transfer in the same transaction names it already (a
+  // statement the system made by itself): no second line
+  inLineOfCaller?: boolean;
   itemIds?: number[];
   reductions?: Array<{ itemId: number; amount: number; note?: string }>;
   returnShippingDeduction?: number;
@@ -69,9 +78,9 @@ type TransferLogger = ReturnMailLogger & { error: (obj: unknown, msg?: string) =
 
 // The three steps of a refund for the actor given: an admin or root, or the system for a buyer's own
 // withdrawal from a paid order (nobody is signed in who may give money back), for what is left of
-// an order after a dispute the bank decided, or for an order cancelled by the system. A transfer a
-// person starts is a line of the journal of the admins with the lines of the money journal it
-// wrote; the work of the system is in the money journal only
+// an order after a dispute the bank decided, or for an order cancelled by the system. The line of
+// the start belongs to whoever started it: a person (the actor, or the one the system works for) in
+// the admin log, the automation in the system log, each with the lines of the money journal it wrote
 export async function giveMoneyBack({
   log,
   ...args
@@ -92,7 +101,15 @@ export async function giveMoneyBack({
 // database are the caller's to answer (returnErrorOf)
 export async function beginReturnTransfer(
   db: Prisma.TransactionClient,
-  { returnId, actor, itemIds, reductions, returnShippingDeduction }: TransferArgs,
+  {
+    returnId,
+    actor,
+    itemIds,
+    reductions,
+    returnShippingDeduction,
+    startedBy,
+    inLineOfCaller,
+  }: TransferArgs,
 ): Promise<StartedRefund> {
   if (actor) await setUserContext(db, { userId: actor.id, role: actor.role });
   else await setAdminContext(db);
@@ -106,7 +123,32 @@ export async function beginReturnTransfer(
     ) as started
   `);
   const begun = row!.started;
-  if (!actor) return begun;
+
+  // the system works: the line of the person it works for, or of the automation that runs it
+  if (!actor) {
+    if (inLineOfCaller) return begun;
+    const changes = await refundChangesOf(db, begun);
+    if (startedBy) {
+      await writeAdminAuditLog(db, {
+        actorId: startedBy.id,
+        actorRole: startedBy.role,
+        entityType: 'order',
+        entityId: begun.orderId,
+        action: 'OTHER',
+        event: 'return.refund',
+        changes,
+      });
+    } else {
+      await writeSystemLog(db, {
+        entityType: 'order',
+        entityId: begun.orderId,
+        action: 'PAYMENT_CHANGE',
+        event: 'return.refund',
+        changes,
+      });
+    }
+    return begun;
+  }
 
   // a lowered sum is a decision of root: the journal keeps each row with its sums and reason
   for (const lowered of begun.lowered) {
@@ -136,31 +178,40 @@ export async function beginReturnTransfer(
     entityId: begun.orderId,
     action: 'OTHER',
     event: 'return.refund',
-    changes: [
-      { field: 'returnId', old: null, new: begun.returnId },
-      {
-        field: 'moneyLogIds',
-        old: null,
-        // a way back left alone names no row: its transfer is found by its key
-        new:
-          begun.itemIds.length > 0
-            ? await linesOfMovement(db, 'money.refund', begun.returnId, begun.itemIds[0]!)
-            : await linesOfTransfer(db, begun.key!),
-      },
-      {
-        field: 'refund',
-        old: null,
-        new: {
-          amount: begun.amount,
-          itemIds: begun.itemIds,
-          ...(Number(begun.deduction) > 0 ? { returnShippingDeduction: begun.deduction } : {}),
-          ...(Number(begun.covered) > 0 ? { covered: begun.covered } : {}),
-        },
-      },
-    ],
+    changes: await refundChangesOf(db, begun),
   });
 
   return begun;
+}
+
+// what a line of the start of a transfer says: the statement, the lines of the money journal it
+// wrote, the sum and the rows
+async function refundChangesOf(
+  db: Prisma.TransactionClient,
+  begun: StartedRefund,
+): Promise<AuditChange[]> {
+  return [
+    { field: 'returnId', old: null, new: begun.returnId },
+    {
+      field: 'moneyLogIds',
+      old: null,
+      // a way back left alone names no row: its transfer is found by its key
+      new:
+        begun.itemIds.length > 0
+          ? await linesOfMovement(db, 'money.refund', begun.returnId, begun.itemIds[0]!)
+          : await linesOfTransfer(db, begun.key!),
+    },
+    {
+      field: 'refund',
+      old: null,
+      new: {
+        amount: begun.amount,
+        itemIds: begun.itemIds,
+        ...(Number(begun.deduction) > 0 ? { returnShippingDeduction: begun.deduction } : {}),
+        ...(Number(begun.covered) > 0 ? { covered: begun.covered } : {}),
+      },
+    },
+  ];
 }
 
 // the other two steps, after the commit of the first: the provider is asked with the key, and its

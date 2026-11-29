@@ -157,7 +157,7 @@ export async function decideOrderHold(
   }
 
   // the statements of the order whose money goes by itself waited for the decision: they go on
-  await sendWaitingStatements(orderId, log);
+  await sendWaitingStatements(orderId, log, { id: Number(actorId), role: actorRole });
 
   return findById({ actorId, actorRole, orderId });
 }

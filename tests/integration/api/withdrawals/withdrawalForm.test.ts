@@ -264,15 +264,18 @@ describe('POST /api/withdrawals with the code of the order', () => {
     expect(notice.text).not.toContain('See your order');
     expect(own.some((mail) => mail.subject.includes('is closed'))).toBe(true);
 
-    // the log names the buyer of the order for the statement: nobody was signed in; the money the
-    // system sent for it is in the money journal only
+    // the log names the buyer of the order for the statement and for the money it sent at once:
+    // nobody was signed in, the request was the buyer's
     const events = await asAdmin((tx) =>
       tx.adminAuditLog.findMany({
         where: { entityType: 'order', entityId: orderId },
         select: { event: true, actorId: true, actorRole: true },
       }),
     );
-    expect(events).toEqual([{ event: 'return.create', actorId: buyer.id, actorRole: 'USER' }]);
+    expect(events).toEqual([
+      { event: 'return.create', actorId: buyer.id, actorRole: 'USER' },
+      { event: 'return.refund', actorId: buyer.id, actorRole: 'USER' },
+    ]);
     const money = await asAdmin((tx) =>
       tx.moneyLog.findMany({
         where: { orderId, event: 'money.refund' },

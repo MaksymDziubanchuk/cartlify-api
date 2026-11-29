@@ -58,7 +58,7 @@ export async function submitWithdrawalForm({
 }: WithdrawalFormDto): Promise<WithdrawalReceivedResponseDto> {
   const viaCode = isWithdrawalCode(orderId, code);
 
-  let made: { returnId: number; goodsBack: boolean; changed: number[] };
+  let made: { returnId: number; buyerId: number; goodsBack: boolean; changed: number[] };
   try {
     made = await tx(
       async (db) => {
@@ -109,7 +109,7 @@ export async function submitWithdrawalForm({
             { field: 'basis', old: null, new: 'withdrawal' },
             { field: 'source', old: null, new: viaCode ? 'form_code' : 'form_manual' },
             { field: 'items', old: null, new: units },
-            // the journal is never cleaned: the words of the buyer stay on the statement only
+            // the words of the buyer stay on the statement only
             ...(description ? [{ field: 'described', old: null, new: true }] : []),
             ...(changed.length ? [{ field: 'takenFrom', old: null, new: changed }] : []),
           ],
@@ -119,7 +119,12 @@ export async function submitWithdrawalForm({
           where: { returnId: row.id, goods: 'expected' },
         });
 
-        return { returnId: row.id, goodsBack: viaCode && waiting === 0, changed };
+        return {
+          returnId: row.id,
+          buyerId: order.userId,
+          goodsBack: viaCode && waiting === 0,
+          changed,
+        };
       },
       {
         maxRetries: 3,
@@ -151,7 +156,14 @@ export async function submitWithdrawalForm({
 
   if (made.goodsBack) {
     try {
-      await giveMoneyBack({ returnId: made.returnId, actor: null, log });
+      // the statement of the form sends the money: the line in the name of the buyer, as the
+      // statement's
+      await giveMoneyBack({
+        returnId: made.returnId,
+        actor: null,
+        startedBy: { id: made.buyerId, role: 'USER' },
+        log,
+      });
     } catch (err) {
       log.error({ ...failureOf(err), returnId: made.returnId }, 'return refund was not started');
     }
