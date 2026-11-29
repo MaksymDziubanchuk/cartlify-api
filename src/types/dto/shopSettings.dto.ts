@@ -21,6 +21,7 @@ export interface ShopSettingsValuesDto {
 
   reservationMinutes: number;
   paymentPageMinutes: number;
+  chatAutoCloseMinutes: number;
 
   reviewCheckEnabled: boolean;
   avatarRemovalsLimit: number;
@@ -90,6 +91,7 @@ export interface PutShopSettingsBodyDto {
   emailReplyTo: string;
   reservationMinutes: number;
   paymentPageMinutes: number;
+  chatAutoCloseMinutes: number;
   reviewCheckEnabled: boolean;
   avatarRemovalsLimit: number;
   reviewRemovalsLimit: number;

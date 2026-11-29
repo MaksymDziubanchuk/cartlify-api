@@ -147,7 +147,7 @@ const usersAdminProfileListsSchema = {
       required: ['id', 'reviewId', 'action', 'createdAt'],
     },
   },
-  loginLogs: {
+  accountLog: {
     type: 'array',
     description: 'Logins of the user in the period.',
     items: {
@@ -264,6 +264,30 @@ const usersUserResponseSchema = {
     reviews: {
       type: 'array',
       items: { $ref: 'usersUserReviewResponseSchema#' },
+    },
+    supportChats: {
+      type: 'array',
+      description:
+        'GET /api/users/me: the chats of the support of the account, the latest first. The id is ' +
+        'the number of the conversation; the messages are read with GET ' +
+        '/api/chat/threads/{threadId}/messages, the whole conversation is kept as a file with GET ' +
+        '/api/chat/threads/{threadId}/transcript. A closed chat takes no message: a new question ' +
+        'starts a new chat with the assistant.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          createdAt: { type: 'string', format: 'date-time' },
+          closedAt: {
+            type: 'string',
+            format: 'date-time',
+            nullable: true,
+            description: 'Empty while the chat is open.',
+          },
+        },
+        required: ['id', 'createdAt', 'closedAt'],
+      },
     },
   },
   required: [
@@ -815,8 +839,10 @@ const usersExportResponseSchema = {
     chats: exportRows(
       'The chats: id, type, status, createdAt, messages (senderType, content, createdAt).',
     ),
-    logins: exportRows(
-      'The logins, the newest first: createdAt, ipAddress, userAgent, event (how the person came in).',
+    accountLog: exportRows(
+      'What happened to the access of the account, the newest first: createdAt, ipAddress, userAgent, ' +
+        'event (a login and how, a failed one, a logout, a session closed, the password changed or ' +
+        'reset, the second step of the login), meta (what changed, or null).',
     ),
     sessions: exportRows('The open sessions: device, lastUsedAt, expiresAt.'),
     twoFactor: {
@@ -889,7 +915,7 @@ const usersExportResponseSchema = {
     'reviews',
     'reviewVotes',
     'chats',
-    'logins',
+    'accountLog',
     'sessions',
     'twoFactor',
     'legalAcceptances',

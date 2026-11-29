@@ -164,6 +164,15 @@ const valueProperties = {
       `${paymentPageBounds().least} minutes, and together with reservationMinutes at most ` +
       `${paymentPageBounds().mostWithReservation} (the bounds every payment provider keeps a page in).`,
   },
+  chatAutoCloseMinutes: {
+    type: 'integer',
+    minimum: 1,
+    maximum: 1440,
+    description:
+      'How long a chat of the support waits for an answer of the customer after the latest message ' +
+      'of an admin before the system closes it (no reply): 1 to 1440 minutes. The customer is warned ' +
+      '5 minutes before from 15 minutes on, 1 minute before from 2 to 14, not at all at 1.',
+  },
   reviewCheckEnabled: { type: 'boolean', description: 'Whether the AI check of a review is on.' },
   avatarRemovalsLimit: {
     type: 'integer',

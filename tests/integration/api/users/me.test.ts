@@ -88,6 +88,7 @@ describe('GET /api/users/me', () => {
       canManageNewsletters: false,
       canManageMoney: false,
       reviews: [],
+      supportChats: [],
     });
   });
 

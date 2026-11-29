@@ -135,7 +135,8 @@
     "deliveredToLabel": "Entregado en",
     "collectedAtLabel": "Recogido en",
     "ratingsIntro": "¿Qué te pareció? Valora lo que compraste, ayuda a otros compradores a elegir:",
-    "rateButton": "Valorar {{name}}"
+    "rateButton": "Valorar {{name}}",
+    "restLine": "Los demás artículos del pedido están en la devolución {{codes}}."
   },
   "orderPaid": {
     "subject": "{{appName}} — Pedido #{{orderId}} pagado",
@@ -251,7 +252,9 @@
     "body": "La tienda registró una devolución de tu pedido #{{orderId}}.",
     "reasonLine": "Motivo: {{reasonWords}}.",
     "extendedLine": "Amplía tu declaración anterior.",
-    "registeredOn": "Registrada el {{statedAt}}"
+    "registeredOn": "Registrada el {{statedAt}}",
+    "moneyBack": "El dinero de estos artículos, {{amount}}, se devuelve por el mismo medio con el que pagaste. Te escribiremos de nuevo cuando lo enviemos.",
+    "moneyAfterGoods": "Te enviamos el dinero de estos artículos, {{amount}}, en cuanto recibamos los productos o el número del envío con el que los mandaste."
   },
   "returnClosed": {
     "subject": "{{appName}} — Se cerró la devolución del pedido #{{orderId}}",
@@ -459,6 +462,19 @@
     "adminUnconfirmedFallback": "Solo los clientes con un correo confirmado pueden hablar con un administrador. Confirma tu correo con el enlace que te enviamos y luego pregunta de nuevo.",
     "adminAllowedFallback": "Describe tu problema para el administrador. Un administrador podrá responder aquí más tarde. El asistente dejará de responder en este chat ahora.",
     "loopAssistance": "Puede que esté repitiéndome. ¿Podrías aclarar qué quieres saber exactamente, o quieres ayuda de un administrador?"
+  },
+  "chatSupport": {
+    "agentJoined": "Un agente se ha unido al chat. Número de conversación: {{threadId}}.",
+    "closed": "Esta conversación está cerrada. Número de conversación: {{threadId}}.",
+    "closeWarning_one": "Esta conversación se cerrará en {{count}} minuto si no hay respuesta.",
+    "closeWarning_other": "Esta conversación se cerrará en {{count}} minutos si no hay respuesta.",
+    "transcriptTitle": "Conversación {{threadId}}",
+    "transcriptStarted": "Iniciada: {{date}}",
+    "transcriptClosed": "Cerrada: {{date}}",
+    "transcriptTimes": "Las horas están en UTC.",
+    "senderYou": "Tú",
+    "senderAssistant": "Asistente",
+    "senderSupport": "Soporte"
   },
   "taxDocument": {
     "invoice": "Factura",

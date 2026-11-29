@@ -38,22 +38,37 @@ export async function getAdminChatThreadsService(
     const page = assertPage(dto.page);
     const limit = assertLimit(dto.limit);
 
+    // how a chat ended is a filter of the closed ones only
+    if (dto.outcome !== undefined && dto.queue !== 'closed') {
+        throw new BadRequestError('CHAT_OUTCOME_WITHOUT_CLOSED');
+    }
+
     // build queue filters: waiting is a chat the customer asked an admin for and wrote in, active is
-    // every chat an admin took, unread is any chat with a message no admin has read
-    const where: Prisma.ChatThreadWhereInput = {
-        status: 'open',
-        type: 'admin',
-        ...(dto.queue === 'waiting'
-            ? { adminRequestedAt: { not: null }, adminUnreadSince: { not: null } }
-            : dto.queue === 'active'
-                ? { adminRequestedAt: null }
-                : { adminUnreadSince: { not: null } }),
-    };
+    // every chat an admin took, unread is any chat with a message no admin has read, closed is a
+    // closed chat of the support (by how it ended, when asked)
+    const where: Prisma.ChatThreadWhereInput =
+        dto.queue === 'closed'
+            ? {
+                status: 'closed',
+                type: 'admin',
+                ...(dto.outcome !== undefined && { closeOutcome: dto.outcome }),
+            }
+            : {
+                status: 'open',
+                type: 'admin',
+                ...(dto.queue === 'waiting'
+                    ? { adminRequestedAt: { not: null }, adminUnreadSince: { not: null } }
+                    : dto.queue === 'active'
+                        ? { adminRequestedAt: null }
+                        : { adminUnreadSince: { not: null } }),
+            };
 
     // build queue order: waiting puts the longest request first, unread the message unread longest,
-    // active the newest chat
+    // active the newest chat, closed the latest closed
     const orderBy: Prisma.ChatThreadOrderByWithRelationInput[] =
-        dto.queue === 'unread'
+        dto.queue === 'closed'
+            ? [{ closedAt: { sort: 'desc', nulls: 'last' } }, { id: 'asc' }]
+            : dto.queue === 'unread'
             ? [
                 {
                     adminUnreadSince: 'asc',

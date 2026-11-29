@@ -35,6 +35,18 @@ const adminChatThreadExample = {
   updatedAt: '2026-01-01T10:05:00.000Z',
 };
 
+// what the staff sees of a chat besides: nothing closed yet
+const openCloseFields = {
+  adminJoinedAt: null,
+  autoCloseWarnedAt: null,
+  closeOutcome: null,
+  closeNote: null,
+  closeOrderId: null,
+  closeReturnId: null,
+  closedAt: null,
+  closedById: null,
+};
+
 const chatMessageExample = {
   id: 1,
   threadId: '11111111-1111-4111-8111-111111111111',
@@ -73,7 +85,7 @@ const adminChatThreadsQueryExample = {
 };
 
 const adminChatThreadsResponseExample = {
-  items: [adminChatThreadExample],
+  items: [{ ...adminChatThreadExample, ...openCloseFields }],
   page: 1,
   limit: 20,
   total: 1,
@@ -84,10 +96,10 @@ const chatThreadIdParamsExample = {
 };
 
 const adminChatThreadResponseExample = {
-  thread: adminChatThreadExample,
+  thread: { ...adminChatThreadExample, ...openCloseFields },
   messages: [adminChatMessageExample],
   nextCursor: null,
-  previousThreads: [chatThreadExample],
+  previousThreads: [{ ...chatThreadExample, ...openCloseFields }],
 };
 
 const chatThreadMessagesResponseExample = {
@@ -112,11 +124,35 @@ const callAdminChatResponseExample = {
   },
 };
 
+const closeChatThreadBodyExample = {
+  outcome: 'handed_over',
+  note: 'The customer will send the parcel back; the statement of return is open.',
+  returnId: 7,
+};
+
 const closeChatThreadResponseExample = {
   thread: {
     ...adminChatThreadExample,
     status: 'closed',
+    unreadCount: 0,
+    adminRequestedAt: null,
+    adminJoinedAt: '2026-01-01T10:06:00.000Z',
+    autoCloseWarnedAt: null,
+    closeOutcome: 'handed_over',
+    closeNote: 'The customer will send the parcel back; the statement of return is open.',
+    closeOrderId: null,
+    closeReturnId: 7,
+    closedAt: '2026-01-01T10:15:00.000Z',
+    closedById: 2,
     updatedAt: '2026-01-01T10:15:00.000Z',
+  },
+  message: {
+    ...adminChatMessageExample,
+    id: 9,
+    senderId: null,
+    senderType: 'system',
+    content: 'This conversation is closed. Conversation number: 22222222-2222-4222-8222-222222222222.',
+    createdAt: '2026-01-01T10:15:00.000Z',
   },
 };
 
@@ -183,13 +219,69 @@ const getChatThreadMessagesSchema = {
   },
 } satisfies FastifySchema;
 
+// Schema for the file of a conversation
+const getChatTranscriptSchema = {
+  operationId: 'getChatTranscript',
+  summary: 'Download a conversation',
+  description:
+    'The whole conversation of an own chat of the support, open or closed, as a text file ' +
+    '(`cartlify-chat-<id>.txt`, UTF-8): its number (the id of the chat), when it began and ' +
+    'closed, then each message from the start of the chat with the assistant on, with its time ' +
+    '(UTC) and who wrote it (you, the assistant, the support), in the language of the account. ' +
+    'How the chat ended and the note of the staff are not in it. The chats of the account are ' +
+    'in `supportChats` of GET /api/users/me.',
+
+  params: {
+    $ref: 'chatThreadIdParamsSchema#',
+    examples: [chatThreadIdParamsExample],
+  },
+
+  response: {
+    200: {
+      description: 'The conversation as a file.',
+      content: {
+        'text/plain': {
+          schema: {
+            type: 'string',
+            description: 'The lines of the conversation.',
+          },
+        },
+      },
+    },
+    400: {
+      description: 'The thread id is not a uuid.',
+      $ref: 'errorResponseSchema#',
+    },
+    401: {
+      description: 'Authentication is required (LOGIN_REQUIRED).',
+      $ref: 'errorResponseSchema#',
+    },
+    403: {
+      description:
+        'Only a user keeps a conversation (INSUFFICIENT_ROLE). `CHAT_THREAD_FORBIDDEN`: a chat ' +
+        'with the assistant alone is no chat of the support.',
+      $ref: 'errorResponseSchema#',
+    },
+    404: {
+      description:
+        "`CHAT_THREAD_NOT_FOUND`: there is no such chat, or it is another customer's.",
+      $ref: 'errorResponseSchema#',
+    },
+    500: {
+      description: 'Unexpected server error while making the file.',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
 // Schema for admin chat queue lookup
 const getAdminChatThreadsSchema = {
   operationId: 'getAdminChatThreads',
   summary: 'Get admin chat threads',
   description:
     'Returns paginated admin chat queue threads for waiting or active support conversations, ' +
-    'or both with a message no admin has read (queue=unread, the alerts of an admin send to it).',
+    'or both with a message no admin has read (queue=unread, the alerts of an admin send to it), ' +
+    'or the closed ones with how each ended (queue=closed, filtered by outcome when asked).',
 
   querystring: {
     $ref: 'adminChatThreadsQuerySchema#',
@@ -204,7 +296,9 @@ const getAdminChatThreadsSchema = {
     },
 
     400: {
-      description: 'Invalid admin chat queue query parameters.',
+      description:
+        'Invalid admin chat queue query parameters. `CHAT_OUTCOME_WITHOUT_CLOSED`: outcome is ' +
+        'a filter of queue=closed only.',
       $ref: 'errorResponseSchema#',
     },
     401: {
@@ -339,11 +433,21 @@ const callAdminChatSchema = {
 const closeAdminChatThreadSchema = {
   operationId: 'closeAdminChatThread',
   summary: 'Close admin chat thread',
-  description: 'Closes an admin support chat thread.',
+  description:
+    'Closes a chat of the support with how it ended, a note of the staff and the order or the ' +
+    'statement of return it went on with; the admin log keeps the close. The server writes in the ' +
+    'chat that it is closed, with its number (the id of the chat), and the socket sends ' +
+    '`thread:closed` (`{ threadId, closedAt }`): the customer reads the chat that closed, never ' +
+    'writes in it again, and starts a new one with the assistant (GET /api/chat/thread/current).',
 
   params: {
     $ref: 'chatThreadIdParamsSchema#',
     examples: [chatThreadIdParamsExample],
+  },
+
+  body: {
+    $ref: 'closeChatThreadBodySchema#',
+    examples: [closeChatThreadBodyExample],
   },
 
   response: {
@@ -354,7 +458,12 @@ const closeAdminChatThreadSchema = {
     },
 
     400: {
-      description: 'Invalid close chat thread request.',
+      description:
+        'Invalid close chat thread request. `CHAT_CLOSE_NOTE_REQUIRED`: a chat closed unsolved ' +
+        'needs the note. `CHAT_CLOSE_LINK_REQUIRED`: a chat handed over names its order or ' +
+        'statement. `CHAT_CLOSE_LINK_FORBIDDEN`: only a chat handed over names one. ' +
+        '`CHAT_CLOSE_RETURN_OF_OTHER_ORDER`: the statement is of another order than the one named. ' +
+        '`TEXT_NUL_FORBIDDEN`: the note has a NUL sign.',
       $ref: 'errorResponseSchema#',
     },
     401: {
@@ -368,7 +477,10 @@ const closeAdminChatThreadSchema = {
       $ref: 'errorResponseSchema#',
     },
     404: {
-      description: '`CHAT_THREAD_NOT_FOUND`: there is no such chat.',
+      description:
+        '`CHAT_THREAD_NOT_FOUND`: there is no such chat. `CHAT_CLOSE_ORDER_NOT_FOUND`: the ' +
+        'customer has no such confirmed order. `CHAT_CLOSE_RETURN_NOT_FOUND`: the customer has no ' +
+        'such statement of return.',
       $ref: 'errorResponseSchema#',
     },
     409: {
@@ -387,6 +499,7 @@ const taggedChatSchemas = withOpenApiTag(
   {
     getCurrentChatSchema,
     getChatThreadMessagesSchema,
+    getChatTranscriptSchema,
     getAdminChatThreadsSchema,
     getAdminChatThreadSchema,
     closeAdminChatThreadSchema,
@@ -411,5 +524,6 @@ export const chatsSchemas = withOpenApiSecurityFor(
     'getAdminChatThreadSchema',
     'closeAdminChatThreadSchema',
     'callAdminChatSchema',
+    'getChatTranscriptSchema',
   ],
 );

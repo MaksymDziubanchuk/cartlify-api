@@ -1,5 +1,7 @@
 import { Prisma } from '@prisma/client';
 
+import { t } from '@config/i18n.js';
+
 import { isRetryableTxError, tx } from '@db/client.js';
 import { setActorContext } from '@db/dbContext.service.js';
 import {
@@ -14,6 +16,7 @@ import {
 
 import { chatBotService } from './bot/chatBot.service.js';
 import type { ChatBotLogger } from './bot/chatBotAi.service.js';
+import { customerLocaleOf, writeSystemMessage } from './helpers/chatSupport.helper.js';
 
 import type {
     ChatMessageItemDto,
@@ -45,10 +48,14 @@ interface LockedChatThreadDto {
     status: 'open' | 'closed';
     adminRequestedAt: Date | null;
     adminUnreadSince: Date | null;
+    adminJoinedAt: Date | null;
 }
 
 interface SendChatMessageResultDto {
     thread: ChatThreadItemDto;
+    // the server wrote before the first message of an admin that an agent joined, with the number
+    // of the chat
+    joinedMessage: ChatMessageItemDto | null;
     message: ChatMessageItemDto;
     botMessage: ChatMessageItemDto | null;
     adminRequested: boolean;
@@ -135,7 +142,7 @@ async function createChatMessage({
 
             // locks target thread before writing a new message
             const lockedThreads = await db.$queryRaw<LockedChatThreadDto[]>`
-                SELECT id, "userId", "guestId", type, status, "adminRequestedAt", "adminUnreadSince"
+                SELECT id, "userId", "guestId", type, status, "adminRequestedAt", "adminUnreadSince", "adminJoinedAt"
                 FROM cartlify.chat_threads
                 WHERE id = ${threadId}::uuid
                 FOR UPDATE
@@ -190,6 +197,20 @@ async function createChatMessage({
             if (senderType === 'guest' && lockedThread.type === 'admin') {
                 throw new ForbiddenError('CHAT_GUEST_ADMIN_FORBIDDEN');
             }
+
+            // the first answer of an admin: the customer sees first that an agent joined, with the
+            // number of the chat
+            const joining =
+                senderType === 'admin' && lockedThread.adminJoinedAt === null && lockedThread.userId !== null;
+            const joinedMessage = joining
+                ? await writeSystemMessage(
+                    db,
+                    threadId,
+                    t('chatSupport.agentJoined', await customerLocaleOf(db, lockedThread.userId!), {
+                        threadId,
+                    }),
+                )
+                : null;
 
             // stores the new chat message
             const message = await db.chatMessage.create({
@@ -252,12 +273,15 @@ async function createChatMessage({
                         adminRequestedAt: null,
                         adminUnreadSince: null,
                     }),
+
+                    ...(joinedMessage && { adminJoinedAt: joinedMessage.createdAt }),
                 },
             });
 
             // returns the saved message before optional bot processing
             return {
                 thread,
+                joinedMessage,
                 message,
                 botMessage: null,
                 adminRequested,
@@ -301,6 +325,7 @@ async function attachBotTurn({
         // merges bot result into the original send-message response
         return {
             thread: botResult.thread ?? result.thread,
+            joinedMessage: result.joinedMessage,
             message: result.message,
             botMessage: botResult.botMessage,
             adminRequested: result.adminRequested,

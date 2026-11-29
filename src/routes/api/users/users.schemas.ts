@@ -43,6 +43,13 @@ const userResponseExample = {
   locale: 'en',
   phone: '+10000000000',
   reviews: [userReviewExample],
+  supportChats: [
+    {
+      id: '22222222-2222-4222-8222-222222222222',
+      createdAt: '2026-01-01T10:00:00.000Z',
+      closedAt: '2026-01-01T10:15:00.000Z',
+    },
+  ],
 };
 
 const publicUserResponseExample = {
@@ -91,7 +98,7 @@ const adminUserResponseExample = {
       updatedAt: '2025-12-20T10:05:00.000Z',
     },
   ],
-  loginLogs: [
+  accountLog: [
     {
       id: 40,
       createdAt: '2025-12-31T09:00:00.000Z',
@@ -107,7 +114,7 @@ const userIdParamsExample = {
 };
 
 const adminUserQueryExample = {
-  include: 'orders,loginLogs',
+  include: 'orders,accountLog',
   from: '2025-12-02T10:00:00.000Z',
   to: '2026-01-01T10:00:00.000Z',
 };
@@ -260,7 +267,7 @@ const getMeExportSchema = {
     '(content-disposition attachment): the profile, the orders (each item names its product and its variant, ' +
     'with the name and the prices the order was confirmed with, the sends, and the statements of withdrawal ' +
     'or return made on the order with their rows), the favorites (variants, each with its ' +
-    'product), the reviews and votes, the chats, the logins, the open sessions, the consents to the ' +
+    'product), the reviews and votes, the chats, the account log (the logins and what happened to the access), the open sessions, the consents to the ' +
     'terms and the contract and the subscriptions to the newsletter on the address of the account with ' +
     'their journal. What the cleanups of the retention terms have emptied is not given. At most ' +
     env.LIMIT_EXPORT_PER_USER +

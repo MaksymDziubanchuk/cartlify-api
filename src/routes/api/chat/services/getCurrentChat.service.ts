@@ -12,6 +12,7 @@ import { BadRequestError, ForbiddenError, InternalError, isAppError } from '@uti
 
 import { isAdminCallOffered } from './helpers/adminCall.helper.js';
 import { readChatHistoryPage } from './helpers/chatHistory.helper.js';
+import { customerThreadOf } from './helpers/chatSupport.helper.js';
 
 import type { CurrentChatResponseDto, GetCurrentChatDto } from 'types/dto/chats.dto.js';
 
@@ -159,7 +160,7 @@ function readCurrentChat({
 
     // return widget payload
     return {
-      thread,
+      thread: customerThreadOf(thread),
       adminCallAvailable,
       messages,
       nextCursor,

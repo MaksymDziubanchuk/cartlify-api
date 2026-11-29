@@ -12,6 +12,7 @@ import { ChatWsParseError } from './chatWs.errors.js';
 import { parseChatWsEvent, peekChatWsEventType } from './chatWs.parser.js';
 import { limitKindOf } from './chatWs.limits.js';
 import { readActorRole } from '@db/actorRole.helper.js';
+import { writeCardAccess } from '../../../../plugins/personAccess.plugin.js';
 
 // the codes a socket closes with: over a limit, and a session to renew (as chatWs.controller.ts)
 const LIMIT_CLOSE_CODE = 1008;
@@ -39,11 +40,21 @@ async function handleThreadJoin(socketId: string, threadId: string): Promise<voi
     }
 
     // check thread access
-    await assertChatThreadAccessService({
+    const thread = await assertChatThreadAccessService({
         actorId: context.actorId,
         actorRole: context.actorRole,
         threadId,
     });
+
+    // an admin or root who joins reads what the customer writes: the card of the chat in the access
+    // log, as the route of the chat writes it; the socket joins only once it is written
+    if (thread.userId !== null) {
+        await writeCardAccess(
+            { id: Number(context.actorId), role: context.actorRole },
+            thread.userId,
+            'chat',
+        );
+    }
 
     // attach socket to thread
     chatWsConnectionManager.joinThread(socketId, threadId);
@@ -93,6 +104,14 @@ async function handleMessageSend(
         log,
         ip: context.ip,
         onSaved: (saved) => {
+            // the chat sees first that an agent joined
+            if (saved.joinedMessage) {
+                chatWsBroadcaster.broadcastToThread(threadId, {
+                    type: 'message:new',
+                    payload: saved.joinedMessage,
+                });
+            }
+
             // broadcast sender message
             chatWsBroadcaster.broadcastToThread(threadId, {
                 type: 'message:new',
@@ -101,10 +120,12 @@ async function handleMessageSend(
 
             // notify admins
             if (saved.adminRequested) {
+                // only the chat: who it is and what the customer wrote the admin reads on the
+                // routes and the socket of the chat, which the access log follows
                 chatWsBroadcaster.broadcastToAdmins({
                     type: 'admin:requested',
                     payload: {
-                        thread: saved.thread,
+                        threadId,
                     },
                 });
             }

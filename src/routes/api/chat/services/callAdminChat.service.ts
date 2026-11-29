@@ -11,6 +11,7 @@ import {
 
 import { writeBotTurn } from './bot/chatBot.service.js';
 import { readAdminCallOffer, withdrawAdminCall } from './helpers/adminCall.helper.js';
+import { customerThreadOf } from './helpers/chatSupport.helper.js';
 
 import type { CallAdminChatDto, CallAdminChatResponseDto } from 'types/dto/chats.dto.js';
 
@@ -50,7 +51,7 @@ export async function callAdminChatService({
 
     await withdrawAdminCall(threadId);
 
-    return { thread: written.thread, message: written.botMessage };
+    return { thread: customerThreadOf(written.thread), message: written.botMessage };
   } catch (err) {
     if (isAppError(err)) throw err;
 
