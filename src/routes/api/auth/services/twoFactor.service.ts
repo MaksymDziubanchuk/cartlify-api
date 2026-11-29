@@ -4,7 +4,6 @@ import { Prisma, type Role } from '@prisma/client';
 
 import { prisma } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
-import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { shopSettings } from '@config/shopSettings.js';
 import { deviceLabel } from '@helpers/twoFactor/deviceLabel.js';
 import { newRecoveryCodes, recoveryCodeHash } from '@helpers/twoFactor/recoveryCodes.js';
@@ -28,6 +27,7 @@ import type { UserId } from 'types/ids.js';
 
 import { openSession, type OpenedSession } from './helpers/openSession.helper.js';
 import { currentSessionIdOf } from './sessions.service.js';
+import { insertAccountLog } from './helpers/accountLog.helper.js';
 import { sendTwoFactorNoticeEmail } from './helpers/sendTwoFactorNoticeEmail.helper.js';
 import { TRUSTED_DEVICE_TTL_SEC, type TwoFactorTicket } from './helpers/twoFactorTicket.helper.js';
 
@@ -191,28 +191,27 @@ function takeProof(
   };
 }
 
-const auditOf = (
+// a line of the account log about the own second step; the address and the browser are those of
+// the request (the context of the transaction)
+const accountLineOf = (
   tx: Tx,
-  actor: { id: number; role: Role },
-  entityId: number,
+  accountId: number,
   event:
     | 'two_factor.enable'
     | 'two_factor.replace'
-    | 'two_factor.recovery_login'
     | 'two_factor.recovery_renew'
     | 'two_factor.device_forget'
-    | 'two_factor.reset',
-  change: { field: string; old: unknown; new: unknown },
-) =>
-  writeAdminAuditLog(tx, {
-    actorId: actor.id as UserId,
-    actorRole: actor.role,
-    entityType: 'user',
-    entityId,
-    action: 'OTHER',
-    event,
-    changes: [change],
-  });
+    | 'two_factor.failed_code',
+  change?: { field: string; old: unknown; new: unknown },
+) => insertAccountLog(tx, { userId: accountId, event, ...(change ? { changes: [change] } : {}) });
+
+// a wrong code is a line of the account log, written in the transaction that keeps the count of
+// the wrong codes (it commits, the refusal is thrown after it); a used recovery code is no wrong
+// code
+const failedCodeOf = (tx: Tx, accountId: number, error: AppError) =>
+  error.errorCode === 'TWO_FACTOR_CODE_INVALID'
+    ? accountLineOf(tx, accountId, 'two_factor.failed_code')
+    : Promise.resolve();
 
 // runs the work in a transaction as the account; a refusal the work returns (a wrong code) is
 // thrown after the commit, so the count of wrong codes it wrote stays
@@ -372,7 +371,7 @@ export async function confirmTwoFactorSetup(
     `;
     if (written.length === 0) return new ConflictError('TWO_FACTOR_ALREADY_ENABLED');
 
-    await auditOf(tx, user, user.id, 'two_factor.enable', {
+    await accountLineOf(tx, user.id, 'two_factor.enable', {
       field: 'twoFactor',
       old: null,
       new: 'enabled',
@@ -415,6 +414,7 @@ export async function verifyTwoFactor(
       if (Object.keys(taken.data).length) {
         await tx.userTwoFactor.update({ where: { userId: user.id }, data: taken.data });
       }
+      await failedCodeOf(tx, user.id, taken.error);
       return taken.error;
     }
 
@@ -444,21 +444,20 @@ export async function verifyTwoFactor(
     // without another proof (recentRecoveryLogin)
     if (taken.recovery) {
       recoveryLeft = taken.codesLeft;
-      await writeAdminAuditLog(tx, {
-        actorId: user.id as UserId,
-        actorRole: user.role,
-        entityType: 'user',
-        entityId: user.id,
-        action: 'OTHER',
+      const sessionId = await currentSessionIdOf(tx, user.id, opened.refreshToken);
+      await tx.userTwoFactor.update({
+        where: { userId: user.id },
+        data: { recoveryLoginAt: now, recoveryLoginSessionId: sessionId },
+      });
+      await insertAccountLog(tx, {
+        userId: user.id,
         event: 'two_factor.recovery_login',
         changes: [
           { field: 'recoveryCodes', old: taken.codesLeft + 1, new: taken.codesLeft },
-          {
-            field: 'sessionId',
-            old: null,
-            new: await currentSessionIdOf(tx, user.id, opened.refreshToken),
-          },
+          { field: 'sessionId', old: null, new: sessionId },
         ],
+        ip: args.ip,
+        userAgent: args.userAgent,
       });
     }
 
@@ -545,7 +544,7 @@ export async function forgetTrustedDevice(actor: Actor, deviceId: string): Promi
         trustedDevices: devicesJson(row.trustedDevices.filter((one) => one.id !== deviceId)),
       },
     });
-    await auditOf(tx, actor, actor.id, 'two_factor.device_forget', {
+    await accountLineOf(tx, actor.id, 'two_factor.device_forget', {
       field: 'trustedDevice',
       old: device.label,
       new: null,
@@ -566,6 +565,7 @@ export async function renewRecoveryCodes(actor: Actor, code: string): Promise<st
     const taken = takeProof(row, { code }, now, { recovery: false });
     if (!taken.ok) {
       await tx.userTwoFactor.update({ where: { userId: actor.id }, data: taken.data });
+      await failedCodeOf(tx, actor.id, taken.error);
       return taken.error;
     }
 
@@ -573,7 +573,7 @@ export async function renewRecoveryCodes(actor: Actor, code: string): Promise<st
       where: { userId: actor.id },
       data: { ...taken.data, recoveryCodes: codes.map(recoveryCodeHash), usedRecoveryCodes: [] },
     });
-    await auditOf(tx, actor, actor.id, 'two_factor.recovery_renew', {
+    await accountLineOf(tx, actor.id, 'two_factor.recovery_renew', {
       field: 'recoveryCodes',
       old: row.recoveryCodes.length,
       new: codes.length,
@@ -594,16 +594,16 @@ async function recentRecoveryLogin(
   const sessionId = await currentSessionIdOf(tx, actor.id, refreshToken);
   if (!sessionId) return false;
 
-  const since = new Date(now.getTime() - RECENT_RECOVERY_LOGIN_MS);
-  const lines = await tx.$queryRaw<{ id: number }[]>`
-    select id from cartlify.admin_audit_log
-    where "actorId" = ${actor.id}::int
-      and event = 'two_factor.recovery_login'
-      and "createdAt" > ${since}
-      and meta @> ${JSON.stringify([{ field: 'sessionId', new: sessionId }])}::jsonb
-    limit 1
-  `;
-  return lines.length > 0;
+  const since = now.getTime() - RECENT_RECOVERY_LOGIN_MS;
+  const row = await tx.userTwoFactor.findUnique({
+    where: { userId: actor.id },
+    select: { recoveryLoginAt: true, recoveryLoginSessionId: true },
+  });
+  return (
+    row?.recoveryLoginSessionId === sessionId &&
+    row.recoveryLoginAt !== null &&
+    row.recoveryLoginAt.getTime() > since
+  );
 }
 
 // the move to a new app: a code of the old app or a recovery code proves the person (none needed
@@ -636,6 +636,7 @@ export async function startTwoFactorReplace(
     if (Object.keys(taken.data).length) {
       await tx.userTwoFactor.update({ where: { userId: actor.id }, data: taken.data });
     }
+    if (!taken.ok) await failedCodeOf(tx, actor.id, taken.error);
     return taken.ok ? found.email : taken.error;
   });
 
@@ -686,7 +687,7 @@ export async function confirmTwoFactorReplace(
         trustedDevices: devicesJson([]),
       },
     });
-    await auditOf(tx, actor, actor.id, 'two_factor.replace', {
+    await accountLineOf(tx, actor.id, 'two_factor.replace', {
       field: 'twoFactorApp',
       old: 'replaced',
       new: 'new',
