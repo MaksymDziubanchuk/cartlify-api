@@ -4,9 +4,10 @@ import type { Prisma } from '@prisma/client';
 import { sendEmail } from '@routes/api/auth/services/helpers/sendEmail.helper.js';
 import { buildReviewRemovedTemplate } from '@services/email/templates/users/reviewRemoved.template.js';
 
-// a review an admin or root deletes is a removal of the author: a line of the journal of the admins
-// (REVIEW_DELETE, the author as the old userId of its changes). The journal keeps them for good, so
-// the removals of an author are these lines; an author who deletes an own review writes none
+// a review an admin or root deletes is a removal of the author: the database counts it with the
+// delete itself (users.reviewRemovals, reviews_after_delete in db/05); an author who deletes an own
+// review counts none. The journal of the admins keeps a line of it too, but the journal goes after
+// its term and is no count
 
 export type ReviewRemovalLogger = { warn: (obj: unknown, msg?: string) => void };
 
@@ -14,16 +15,9 @@ export async function countReviewRemovals(
   tx: Prisma.TransactionClient,
   userId: number,
 ): Promise<number> {
-  const author = JSON.stringify([{ field: 'userId', old: userId }]);
-  const [row] = await tx.$queryRaw<{ count: number }[]>`
-    select count(*)::int as count
-    from cartlify.admin_audit_log
-    where "entityType" = 'review'::cartlify."AdminAuditEntityType"
-      and action = 'REVIEW_DELETE'::cartlify."AdminAuditAction"
-      and meta @> ${author}::jsonb
-  `;
+  const row = await tx.user.findUnique({ where: { id: userId }, select: { reviewRemovals: true } });
 
-  return row?.count ?? 0;
+  return row?.reviewRemovals ?? 0;
 }
 
 // tells the author which removal this is; the review is gone already, so a mail that fails is only

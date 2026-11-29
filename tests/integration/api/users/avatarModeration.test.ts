@@ -11,6 +11,7 @@ import { asAdmin, testTx } from '../../../helpers/db.js';
 import { closeSessions, createUser, uniqueTag, type TestUser } from '../../../helpers/factories.js';
 import { takeLogs } from '../../../helpers/logs.js';
 import { refuseMail, watchMail } from '../../../helpers/mail.js';
+import { inOwnerTx } from '../../../helpers/ownerDb.js';
 
 // DELETE /api/users/:userId/avatar: a moderator takes the avatar of another account away. An admin
 // takes it from a user, root from any account, through cartlify.remove_user_avatar. Every removal
@@ -97,6 +98,17 @@ afterAll(async () => {
   }
 });
 
+// the lines of the journal of the admins go after its term: the count is the account's own
+const forgetJournalOf = (userId: number) =>
+  inOwnerTx(
+    (db) =>
+      db.rows(
+        `delete from cartlify.admin_audit_log where "entityType" = 'user' and "entityId" = $1`,
+        userId,
+      ),
+    { commit: true },
+  );
+
 describe('DELETE /api/users/:userId/avatar', () => {
   it('lets an admin take the avatar of a user: the row, the file, the journal, the mail', async () => {
     const { user, publicId } = await userWithAvatar({ name: 'Anna' });
@@ -160,6 +172,17 @@ describe('DELETE /api/users/:userId/avatar', () => {
       expect.stringContaining(`This is removal 3, past the ${LIMIT} the rules allow.`),
     ]);
     expect(await journalOf(user.id)).toHaveLength(3);
+  });
+
+  it('keeps the count when the lines of the journal are gone', async () => {
+    const { user } = await userWithAvatar();
+    await removeAvatar(user.id);
+    await forgetJournalOf(user.id);
+    await giveAvatarAgain(user.id);
+
+    const res = await removeAvatar(user.id);
+
+    expect(res.json()).toMatchObject({ avatarRemovals: 2 });
   });
 
   it('shows the count and the limit in the profile an admin reads, not to a user', async () => {

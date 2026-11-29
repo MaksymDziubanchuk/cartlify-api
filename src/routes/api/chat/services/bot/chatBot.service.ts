@@ -129,7 +129,7 @@ const ADMIN_REQUEST_TEXTS: Record<AdminAccess, { fallbackKey: string; responseMe
   allowed: {
     fallbackKey: 'adminAllowedFallback',
     responseMeaning:
-      'Tell the customer to describe their issue for the admin. Explain that an admin will be able to reply in this chat later. Also mention that the bot will stop replying in this thread now.',
+      'Tell the customer to describe their issue for the admin. Explain that an admin will be able to reply in this chat later. Also mention that the assistant will stop replying in this chat now; never call yourself a bot.',
   },
 };
 
@@ -510,40 +510,6 @@ const loadChatBotContext = async ({
 };
 
 // the last orders of the user under their own rights, newest first; the cart is no order
-// the steps an admin takes back: a send, a delivery, a pickup made ready or collected, one at a
-// time or in bulk
-const STEP_BACK_EVENTS = [
-  'order.ship_back',
-  'order.ship_back_bulk',
-  'order.deliver_back',
-  'order.deliver_back_bulk',
-  'order.pickup_ready_back',
-  'order.pickup_ready_back_bulk',
-  'order.pickup_collected_back',
-  'order.pickup_collected_back_bulk',
-];
-
-// the orders whose step an admin took back. The journal of the admins is not for the person, so it
-// is read as the system, apart from the transaction of the person
-const rolledBackOrderIds = async (orderIds: number[]): Promise<Set<number>> => {
-  if (orderIds.length === 0) return new Set();
-
-  const lines = await prisma.$transaction(async (sys) => {
-    await setAdminContext(sys);
-
-    return sys.adminAuditLog.findMany({
-      where: {
-        entityType: 'order',
-        entityId: { in: orderIds },
-        event: { in: STEP_BACK_EVENTS },
-      },
-      select: { entityId: true },
-    });
-  });
-
-  return new Set(lines.flatMap((line) => (line.entityId === null ? [] : [line.entityId])));
-};
-
 // the statuses of a dispute that end it; any other is open (an inquiry of the bank too)
 const ENDED_DISPUTES = ['warning_closed', 'won', 'lost', 'prevented'] as const;
 
@@ -638,6 +604,8 @@ const findOrdersForBotContext = async (
       returnStatus: true,
       // what holds the order back from its sending: a dispute, a refund made by hand, a check
       holds: true,
+      // an admin took a step of its shipping back: the order is for an admin
+      stepBackAt: true,
       // how it goes, not where: the address and the phone are not for the model
       delivery: { select: { method: true, price: true, country: true } },
       items: {
@@ -668,7 +636,6 @@ const findOrdersForBotContext = async (
     },
   });
 
-  const rolledBack = await rolledBackOrderIds(orders.map((order) => order.id));
   const disputed = await disputedOrderIds(orders.map((order) => order.id));
 
   // the statements as the buyer sees them, and the units still free to state, as the order view
@@ -726,7 +693,7 @@ const findOrdersForBotContext = async (
       // it. A cancellation is not: the bot tells that it is cancelled and where the money is
       unusual:
         shipments.some((send) => send.rolledBackAt !== null) ||
-        rolledBack.has(order.id) ||
+        order.stepBackAt !== null ||
         failed.has(order.id) ||
         (Array.isArray(order.holds) && order.holds.length > 0) ||
         disputed.has(order.id),

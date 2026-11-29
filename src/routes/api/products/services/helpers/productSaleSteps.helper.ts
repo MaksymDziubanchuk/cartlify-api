@@ -82,7 +82,12 @@ const saleStepSelect = {
 const DAY_MS = 86_400_000;
 
 // the lowest price of the 30 days before a sale that starts now: the prices of the log of prices of
-// the variant, read in the transaction of the step, and the price it sells at right now. Now is the
+// the variant, read in the transaction of the step, and the price it sells at right now. The log is
+// read from the line that tells the state the 30 days began with: the start of a sale still on
+// then, else the last change before them; with neither, the first line of the 30 days tells the
+// price before it. So the lines older than that are not needed and may go with the term of the log
+// (JOURNAL_PRICE_KEEP_DAYS): only a term shorter than the 30 days and the longest sale makes the
+// price wrong (docs/journals.md). Now is the
 // later of two clocks: the one of the app, which the other times of a sale follow, and the one of
 // the database, which the lines of the log take their time from (a column without a time zone, as
 // its default writes it). The app may run behind the database (another machine): by its clock
@@ -93,8 +98,21 @@ async function lowestPriorPrice(ctx: SaleStepContext, variant: VariantSaleState)
   `;
   const to = new Date(Math.max(Date.now(), dbNow.getTime()));
   const from = new Date(to.getTime() - SALE_PRIOR_PRICE_DAYS * DAY_MS);
+  const before = { variantId: variant.id, createdAt: { lt: from } };
+  const latest = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
+  const start =
+    (await ctx.db.productPriceChangeLog.findFirst({
+      where: { ...before, endsAt: { gt: from } },
+      orderBy: latest,
+      select: { createdAt: true },
+    })) ??
+    (await ctx.db.productPriceChangeLog.findFirst({
+      where: before,
+      orderBy: latest,
+      select: { createdAt: true },
+    }));
   const lines = await ctx.db.productPriceChangeLog.findMany({
-    where: { variantId: variant.id, createdAt: { lte: to } },
+    where: { variantId: variant.id, createdAt: { gte: start?.createdAt ?? from, lte: to } },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     select: { oldPrice: true, newPrice: true, endsAt: true, createdAt: true },
   });

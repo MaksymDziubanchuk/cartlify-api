@@ -6,9 +6,10 @@ import { buildAvatarRemovedTemplate } from '@services/email/templates/users/avat
 import { fileStorage, isOwnFile } from '@providers/files/index.js';
 
 // the avatar of an account taken away: by its owner through PATCH /api/users/me, or by a moderator
-// through DELETE /api/users/:userId/avatar. A removal by a moderator is a line of the journal of the
-// admins (the action OTHER, the change of the field avatar to null): the journal keeps them for
-// good, so the number of the removals of an account is the number of these lines
+// through DELETE /api/users/:userId/avatar. A removal by a moderator is counted by the database with
+// the removal itself (users.avatarRemovals, remove_user_avatar in db/05) and written to the journal
+// of the admins (the action OTHER, the change of the field avatar to null); the journal goes after
+// its term and is no count
 
 export type AvatarLogger = { warn: (obj: unknown, msg?: string) => void };
 
@@ -23,17 +24,9 @@ export async function countAvatarRemovals(
   tx: Prisma.TransactionClient,
   userId: number,
 ): Promise<number> {
-  const removal = JSON.stringify([{ field: 'avatar', new: null }]);
-  const [row] = await tx.$queryRaw<{ count: number }[]>`
-    select count(*)::int as count
-    from cartlify.admin_audit_log
-    where "entityType" = 'user'::cartlify."AdminAuditEntityType"
-      and "entityId" = ${userId}::int
-      and action = 'OTHER'::cartlify."AdminAuditAction"
-      and meta @> ${removal}::jsonb
-  `;
+  const row = await tx.user.findUnique({ where: { id: userId }, select: { avatarRemovals: true } });
 
-  return row?.count ?? 0;
+  return row?.avatarRemovals ?? 0;
 }
 
 // the file of the avatar goes once the row is written; only a file of the folder of this

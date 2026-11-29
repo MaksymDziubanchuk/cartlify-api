@@ -15,6 +15,7 @@ import {
 } from '../../../helpers/factories.js';
 import { takeLogs } from '../../../helpers/logs.js';
 import { refuseMail, watchMail } from '../../../helpers/mail.js';
+import { inOwnerTx } from '../../../helpers/ownerDb.js';
 
 // DELETE /api/products/:productId/reviews/:reviewId by an admin or root: a review that breaks the
 // rules goes. Every such removal is a line of the journal of the admins (REVIEW_DELETE, the author
@@ -76,6 +77,17 @@ afterAll(async () => {
     await stopApp();
   }
 });
+
+// the lines of the journal of the admins go after its term: the count is the account's own
+const forgetJournalOf = (authorId: number) =>
+  inOwnerTx(
+    (db) =>
+      db.rows(
+        `delete from cartlify.admin_audit_log where "entityType" = 'review' and meta @> $1::jsonb`,
+        JSON.stringify([{ field: 'userId', old: authorId }]),
+      ),
+    { commit: true },
+  );
 
 describe('DELETE /api/products/:productId/reviews/:reviewId by a moderator', () => {
   it('deletes the review, writes the journal, mails the author and counts the removal', async () => {
@@ -153,6 +165,16 @@ describe('DELETE /api/products/:productId/reviews/:reviewId by a moderator', () 
 
     const byAdmin = await removeReview(await reviewOf(author));
     expect(byAdmin.json()).toMatchObject({ reviewRemovals: 1 });
+  });
+
+  it('keeps the count when the lines of the journal are gone', async () => {
+    const author = await newUser();
+    await removeReview(await reviewOf(author));
+    await forgetJournalOf(author.id);
+
+    const res = await removeReview(await reviewOf(author));
+
+    expect(res.json()).toMatchObject({ reviewRemovals: 2 });
   });
 
   it('shows the count and the limit in the profile an admin reads, not to a user', async () => {

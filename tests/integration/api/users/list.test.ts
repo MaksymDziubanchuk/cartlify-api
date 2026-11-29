@@ -10,7 +10,7 @@ import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { asAdmin } from '../../../helpers/db.js';
 import {
   closeSessions,
-  createLoginLog,
+  createAccountLog,
   createUser,
   uniqueTag,
   type TestUser,
@@ -175,8 +175,8 @@ describe('GET /api/users', () => {
       const group = newGroup();
       const user = await member(group, { name: 'Anna', locale: 'uk', avatarUrl: AVATAR_BASE });
       const lastLogin = daysAgo(2);
-      await createLoginLog(user, daysAgo(10));
-      await createLoginLog(user, lastLogin);
+      await createAccountLog(user, daysAgo(10));
+      await createAccountLog(user, lastLogin);
       const row = await rowOf(user.id);
 
       const res = await listUsers(adminCookie, { email: group });
@@ -278,7 +278,7 @@ describe('GET /api/users', () => {
       const group = newGroup();
       const live = await member(group);
       const gone = await member(group);
-      await createLoginLog(gone, daysAgo(1));
+      await createAccountLog(gone, daysAgo(1));
       expect((await deleteAsRoot(gone)).statusCode).toBe(200);
       // the deletion takes the email: the account is found by the address it gets
       const goneEmail = `deleted+${gone.id}+`;
@@ -375,10 +375,10 @@ describe('GET /api/users', () => {
         const sameMoment = daysAgo(3);
         const users: Record<string, TestUser> = {};
         for (const name of ['a', 'b', 'c', 'd', 'e']) users[name] = await member(group);
-        await createLoginLog(users.a!, sameMoment);
-        await createLoginLog(users.c!, daysAgo(5));
-        await createLoginLog(users.c!, daysAgo(1));
-        await createLoginLog(users.e!, sameMoment);
+        await createAccountLog(users.a!, sameMoment);
+        await createAccountLog(users.c!, daysAgo(5));
+        await createAccountLog(users.c!, daysAgo(1));
+        await createAccountLog(users.e!, sameMoment);
 
         // two to a page: the pages break inside the equal values and inside the never logged in
         const { ids, pages } = await walk({
