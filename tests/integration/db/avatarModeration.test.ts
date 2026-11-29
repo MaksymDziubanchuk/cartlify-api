@@ -83,12 +83,16 @@ describe('cartlify.remove_user_avatar', () => {
 
       expect(removed).toEqual({ ok: true, rows: [took(user.id)] });
       const after = await rowOf(db, user.id);
-      expect(after).toMatchObject({ avatarUrl: null, publicId: null });
-      // nothing else of the row changed but the time of the change
+      expect(after).toMatchObject({
+        avatarUrl: null,
+        publicId: null,
+        avatarRemovals: (before.avatarRemovals as number) + 1,
+      });
+      // nothing else of the row changed but the count of the removals and the time of the change
       const rest = (row: Row) =>
         Object.fromEntries(
           Object.entries(row).filter(
-            ([key]) => !['avatarUrl', 'publicId', 'updatedAt'].includes(key),
+            ([key]) => !['avatarUrl', 'publicId', 'avatarRemovals', 'updatedAt'].includes(key),
           ),
         );
       expect(rest(after)).toEqual(rest(before));

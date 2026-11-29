@@ -40,13 +40,28 @@ BEGIN
       ('users', 'canManageNewsletters'),
       -- the right of an admin to handle the money: a flag as well
       ('users', 'canManageMoney'),
+      -- the counts of the avatars and the reviews taken away and the time of the last login: they
+      -- name no one
+      ('users', 'avatarRemovals'), ('users', 'reviewRemovals'), ('users', 'lastLoginAt'),
       ('user_tokens', 'id'), ('user_tokens', 'userId'), ('user_tokens', 'type'),
       ('user_tokens', 'token'), ('user_tokens', 'expiresAt'), ('user_tokens', 'usedAt'),
       ('user_tokens', 'createdAt'), ('user_tokens', 'revokedAt'), ('user_tokens', 'sessionId'),
       ('user_tokens', 'userAgent'),
-      ('login_logs', 'id'), ('login_logs', 'userId'), ('login_logs', 'email'),
-      ('login_logs', 'role'), ('login_logs', 'ipAddress'), ('login_logs', 'userAgent'),
-      ('login_logs', 'event'), ('login_logs', 'createdAt'),
+      ('account_log', 'id'), ('account_log', 'userId'), ('account_log', 'email'),
+      ('account_log', 'role'), ('account_log', 'ipAddress'), ('account_log', 'userAgent'),
+      ('account_log', 'event'), ('account_log', 'count'), ('account_log', 'meta'),
+      ('account_log', 'createdAt'),
+      -- the second step of the login of the staff: its secrets are encrypted with the key of prod,
+      -- dev has another one, so the rows go below and the staff set the app up again on dev
+      ('user_two_factor', '*'),
+      -- the access log: the text an admin searched may be the email or the phone of a person
+      ('person_access_log', 'id'), ('person_access_log', 'actorId'),
+      ('person_access_log', 'actorRole'), ('person_access_log', 'kind'),
+      ('person_access_log', 'day'), ('person_access_log', 'personId'),
+      ('person_access_log', 'items'), ('person_access_log', 'place'),
+      ('person_access_log', 'filter'), ('person_access_log', 'search'),
+      ('person_access_log', 'filterKey'), ('person_access_log', 'personIds'),
+      ('person_access_log', 'createdAt'),
       ('legal_acceptances', 'id'), ('legal_acceptances', 'userId'),
       ('legal_acceptances', 'documentId'), ('legal_acceptances', 'orderId'),
       ('legal_acceptances', 'ip'), ('legal_acceptances', 'userAgent'),
@@ -55,6 +70,7 @@ BEGIN
       ('orders', 'createdAt'), ('orders', 'updatedAt'), ('orders', 'confirmed'),
       ('orders', 'reservationExpiresAt'), ('orders', 'paymentId'), ('orders', 'paymentProvider'),
       ('orders', 'cancelledAt'), ('orders', 'paidAt'), ('orders', 'deliveredAt'),
+      ('orders', 'stepBackAt'),
       ('orders', 'withdrawalDays'), ('orders', 'returnShippingPaidBy'), ('orders', 'returnStatus'),
       ('orders', 'holds'), ('orders', 'fraudWarnedAt'), ('orders', 'invoiceRequested'),
       -- the number and the link of a parcel (a send of the order, a parcel of a statement) lead to
@@ -95,6 +111,10 @@ BEGIN
       ('chat_threads', 'unreadCount'), ('chat_threads', 'lastMessagePreview'),
       ('chat_threads', 'createdAt'), ('chat_threads', 'updatedAt'), ('chat_threads', 'guestId'),
       ('chat_threads', 'adminUnreadSince'), ('chat_threads', 'adminRequestedAt'),
+      ('chat_threads', 'adminJoinedAt'), ('chat_threads', 'autoCloseWarnedAt'),
+      ('chat_threads', 'closeOutcome'), ('chat_threads', 'closeNote'),
+      ('chat_threads', 'closeOrderId'), ('chat_threads', 'closeReturnId'),
+      ('chat_threads', 'closedAt'), ('chat_threads', 'closedById'),
       ('chat_messages', 'id'), ('chat_messages', 'threadId'), ('chat_messages', 'senderId'),
       ('chat_messages', 'senderType'), ('chat_messages', 'content'), ('chat_messages', 'isRead'),
       ('chat_messages', 'createdAt'),
@@ -103,6 +123,11 @@ BEGIN
       ('admin_audit_log', 'action'), ('admin_audit_log', 'event'), ('admin_audit_log', 'meta'),
       ('admin_audit_log', 'ip'),
       ('admin_audit_log', 'userAgent'), ('admin_audit_log', 'createdAt'),
+      -- the system log: what the automation did to the things of the shop, no address, no browser
+      ('system_log', 'id'), ('system_log', 'source'), ('system_log', 'entityType'),
+      ('system_log', 'entityId'), ('system_log', 'action'), ('system_log', 'event'),
+      ('system_log', 'meta'), ('system_log', 'outcome'), ('system_log', 'errorCode'),
+      ('system_log', 'count'), ('system_log', 'createdAt'),
       -- the stock log is the admin log of the stock: the address and the browser of the request go
       ('stock_log', 'id'), ('stock_log', 'actorId'), ('stock_log', 'actorRole'),
       ('stock_log', 'productId'), ('stock_log', 'variantId'), ('stock_log', 'event'),
@@ -294,8 +319,8 @@ SET
   ip = NULL,
   "userAgent" = NULL;
 
--- a login keeps the email of its account, not where and from what browser it came
-UPDATE cartlify.login_logs AS l
+-- a line of the account log keeps the email of its account, not where and from what browser it came
+UPDATE cartlify.account_log AS l
 SET
   email = (
     SELECT u.email
@@ -304,6 +329,15 @@ SET
   ),
   "ipAddress" = NULL,
   "userAgent" = NULL;
+
+-- the second step of the login of the staff: unreadable with the key of dev, set up again there
+DELETE FROM cartlify.user_two_factor;
+
+-- a line of the access log keeps who saw what, not the text an admin searched
+UPDATE cartlify.person_access_log
+SET
+  search = NULL
+WHERE search IS NOT NULL;
 
 -- a consent keeps what was accepted and when, not where and from what browser
 UPDATE cartlify.legal_acceptances
@@ -387,49 +421,32 @@ SET
   )
 WHERE "lastMessagePreview" IS NOT NULL;
 
+-- the note of the staff on the close is about the person
+UPDATE cartlify.chat_threads
+SET
+  "closeNote" = 'Note'
+WHERE "closeNote" IS NOT NULL;
+
 ------------------------------------------------------------
 -- 5. THE ADMIN LOG
 ------------------------------------------------------------
--- the address and the browser of each request go; of the changes, the photo, the contacts and the
--- text of a review taken down are the person's, the rest is the work of the shop
-CREATE FUNCTION pg_temp.anonymized (p_change jsonb, p_key text) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
-  SELECT CASE
-    WHEN p_change ? p_key AND jsonb_typeof(p_change -> p_key) <> 'null'
-      THEN jsonb_set(p_change, ARRAY[p_key], '"anonymized"')
-    ELSE p_change
-  END
-$$;
-
+-- the address and the browser of each request go; of the changes, what names or reaches a person
+-- (the photo, the contacts, the words of a review, the recipient and the address of a delivery, the
+-- note, the parcel), the same fields the database empties with a deleted account
+-- (cartlify.audit_meta_anonymized, db/05); the rest is the work of the shop
 UPDATE cartlify.admin_audit_log AS a
 SET
   ip = NULL,
   "userAgent" = NULL,
   meta = CASE
-    WHEN a."entityType" IN ('user', 'review', 'order') AND jsonb_typeof(a.meta) = 'array' THEN (
-      SELECT jsonb_agg(
-        CASE
-          WHEN x.change ->> 'field' IN (
-            'avatar', 'comment', 'email', 'name', 'phone', 'contactName', 'contactEmail', 'description',
-            -- an order: the person and the address of the delivery, the note, the send with its
-            -- number and link
-            'recipientFirstName', 'recipientLastName', 'recipientPhone', 'postalCode', 'city',
-            'street', 'house', 'apartment', 'note', 'shipment', 'trackingNumber', 'trackingUrl'
-          )
-            THEN pg_temp.anonymized(pg_temp.anonymized(x.change, 'old'), 'new')
-          ELSE x.change
-        END
-        ORDER BY x.n
-      )
-      FROM jsonb_array_elements(a.meta) WITH ORDINALITY AS x (change, n)
-    )
+    WHEN a."entityType" IN ('user', 'review', 'order', 'chat') THEN cartlify.audit_meta_anonymized(a.meta)
     ELSE a.meta
   END
 WHERE a.ip IS NOT NULL
   OR a."userAgent" IS NOT NULL
   OR (
-    a."entityType" IN ('user', 'review', 'order')
-    AND jsonb_typeof(a.meta) = 'array'
-    AND jsonb_array_length(a.meta) > 0
+    a."entityType" IN ('user', 'review', 'order', 'chat')
+    AND a.meta IS DISTINCT FROM cartlify.audit_meta_anonymized(a.meta)
   );
 
 -- the money journal: the address and the browser of the request go, the words of the provider
@@ -486,12 +503,15 @@ BEGIN
     SELECT 'user_tokens'
     WHERE EXISTS (SELECT 1 FROM cartlify.user_tokens)
     UNION ALL
-    SELECT 'login_logs'
+    SELECT 'account_log'
     WHERE EXISTS (
       SELECT 1
-      FROM cartlify.login_logs
+      FROM cartlify.account_log
       WHERE "ipAddress" IS NOT NULL OR "userAgent" IS NOT NULL
     )
+    UNION ALL
+    SELECT 'person_access_log'
+    WHERE EXISTS (SELECT 1 FROM cartlify.person_access_log WHERE search IS NOT NULL)
     UNION ALL
     SELECT 'legal_acceptances'
     WHERE EXISTS (

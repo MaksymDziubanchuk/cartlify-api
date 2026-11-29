@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { prisma } from '@db/client.js';
 
 import { inRolledBackTx, type Actor, type DbSession } from '../../helpers/db.js';
-import { changedRows } from '../../helpers/dbOrders.js';
+import { cartOf, changedRows } from '../../helpers/dbOrders.js';
 import { closeSessions, createUser, type TestUser } from '../../helpers/factories.js';
 
 // the chats of the shop: a user or a guest talks to the bot in a chat of their own, a user asks
@@ -59,21 +59,28 @@ async function chatOf(db: DbSession, owner: Owner, type: 'bot' | 'admin' = 'bot'
   return id;
 }
 
+// the time of now the way the app writes it: a column without a zone holds the time in UTC
+const NOW = `(now() AT TIME ZONE 'UTC')`;
+
 // what closing does, the fields of closeAdminChatThread
+const CLOSE = `status = 'closed', "unreadCount" = 0, "adminRequestedAt" = null, "adminUnreadSince" = null, "closedAt" = ${NOW}`;
+
+// an admin closes the chat solved
 const closeChat = async (db: DbSession, threadId: string) => {
   await db.as(asAdmin());
   await db.rows(
     `update cartlify.chat_threads
-     set status = 'closed', "unreadCount" = 0, "adminRequestedAt" = null, "adminUnreadSince" = null
+     set ${CLOSE}, "closeOutcome" = 'resolved', "closedById" = $2
      where id = $1::uuid returning id`,
     threadId,
+    admin.id,
   );
 };
 
 const writeMessage = (
   db: DbSession,
   threadId: string,
-  senderType: 'user' | 'guest' | 'bot' | 'admin',
+  senderType: 'user' | 'guest' | 'bot' | 'admin' | 'system',
   senderId: number | null,
   content = 'Where is my order?',
 ) =>
@@ -164,8 +171,8 @@ describe('chats: opening one', () => {
         randomUUID(),
         user.id,
       );
-      await db.as(asUser());
-      await updateChat(db, `status = 'closed'`, first);
+      await db.as(asAdmin());
+      await updateChat(db, CLOSE, first);
       await db.as(asUser());
       const afterClose = await db.attempt(
         `insert into cartlify.chat_threads (id, "userId", type) values ($1::uuid, $2, 'bot') returning id`,
@@ -294,7 +301,12 @@ describe('chats: changing one', () => {
     const outcome = await inRolledBackTx(async (db) => {
       const threadId = await chatOf(db, { userId: user.id }, 'admin');
       await db.as(asAdmin());
-      return updateChat(db, `status = 'closed'`, threadId);
+      return updateChat(
+        db,
+        `status = 'closed', "closedAt" = ${NOW}, "closeOutcome" = 'resolved', "closedById" = $2`,
+        threadId,
+        admin.id,
+      );
     });
 
     expect(outcome.ok).toBe(false);
@@ -339,6 +351,172 @@ describe('chats: changing one', () => {
     });
 
     expect(changedRows(outcome)).toBe(false);
+  });
+});
+
+// an admin closes a chat of the support with how it ended, a note of the staff and the order or
+// the statement it went on with; the system closes one the customer gave no answer in. The close is
+// set once, with the change to closed, and names who closed it
+describe('chats: the close of a chat of the support', () => {
+  const SYSTEM: Actor = { role: 'ADMIN', userId: null };
+
+  const closeWith = (db: DbSession, threadId: string, set: string, ...values: unknown[]) =>
+    updateChat(db, `${CLOSE}, ${set}`, threadId, ...values);
+
+  it('keeps the close as it was set: the outcome, the note and the closer', async () => {
+    const outcome = await inRolledBackTx(async (db) => {
+      const threadId = await chatOf(db, { userId: user.id }, 'admin');
+      await closeChat(db, threadId);
+      return updateChat(db, `"closeOutcome" = 'spam', "closeNote" = 'Spam after all'`, threadId);
+    });
+
+    expect(changedRows(outcome)).toBe(false);
+  });
+
+  it('lets no user close a chat, and no admin in the name of another', async () => {
+    const outcomes = await inRolledBackTx(async (db) => {
+      const threadId = await chatOf(db, { userId: user.id }, 'admin');
+      await db.as(asUser());
+      const byUser = await closeWith(db, threadId, `"closeOutcome" = 'resolved'`);
+      await db.as(asAdmin());
+      const byOther = await closeWith(
+        db,
+        threadId,
+        `"closeOutcome" = 'resolved', "closedById" = $2`,
+        otherAdmin.id,
+      );
+      return [byUser, byOther].map(changedRows);
+    });
+
+    expect(outcomes).toEqual([false, false]);
+  });
+
+  it('lets the system close a chat the customer gave no answer in, without a note', async () => {
+    const outcome = await inRolledBackTx(async (db) => {
+      const threadId = await chatOf(db, { userId: user.id }, 'admin');
+      await db.as(SYSTEM);
+      return closeWith(db, threadId, `"closeOutcome" = 'no_reply'`);
+    });
+
+    expect(changedRows(outcome)).toBe(true);
+  });
+
+  it('needs the note of an admin who closes a chat unsolved', async () => {
+    const outcomes = await inRolledBackTx(async (db) => {
+      const threadId = await chatOf(db, { userId: user.id }, 'admin');
+      await db.as(asAdmin());
+      const bare = await closeWith(
+        db,
+        threadId,
+        `"closeOutcome" = 'spam', "closedById" = $2`,
+        admin.id,
+      );
+      const noted = await closeWith(
+        db,
+        threadId,
+        `"closeOutcome" = 'spam', "closedById" = $2, "closeNote" = 'An advert'`,
+        admin.id,
+      );
+      return [bare.ok, changedRows(noted)];
+    });
+
+    expect(outcomes).toEqual([false, true]);
+  });
+
+  it('names an order only for a chat handed over', async () => {
+    const outcomes = await inRolledBackTx(async (db) => {
+      const orderId = await cartOf(db, user.id, [], { delivery: false });
+      const threadId = await chatOf(db, { userId: user.id }, 'admin');
+      await db.as(asAdmin());
+      const solved = await closeWith(
+        db,
+        threadId,
+        `"closeOutcome" = 'resolved', "closedById" = $2, "closeOrderId" = $3`,
+        admin.id,
+        orderId,
+      );
+      const handed = await closeWith(
+        db,
+        threadId,
+        `"closeOutcome" = 'handed_over', "closedById" = $2, "closeOrderId" = $3, "closeNote" = 'A return'`,
+        admin.id,
+        orderId,
+      );
+      return [solved.ok, changedRows(handed)];
+    });
+
+    expect(outcomes).toEqual([false, true]);
+  });
+
+  // a chat with the bot ends with its account, never with an outcome of the support
+  it('gives no outcome to a chat with the bot', async () => {
+    const outcome = await inRolledBackTx(async (db) => {
+      const threadId = await chatOf(db, { userId: user.id });
+      await db.as(asAdmin());
+      return closeWith(db, threadId, `"closeOutcome" = 'resolved', "closedById" = $2`, admin.id);
+    });
+
+    expect(outcome.ok).toBe(false);
+  });
+
+  it('closes no chat without the time of its close', async () => {
+    const outcome = await inRolledBackTx(async (db) => {
+      const threadId = await chatOf(db, { userId: user.id }, 'admin');
+      await db.as(asAdmin());
+      return updateChat(
+        db,
+        `status = 'closed', "adminRequestedAt" = null, "adminUnreadSince" = null`,
+        threadId,
+      );
+    });
+
+    expect(changedRows(outcome)).toBe(false);
+  });
+
+  it('keeps when an agent joined: set once, by an admin', async () => {
+    const outcomes = await inRolledBackTx(async (db) => {
+      const threadId = await chatOf(db, { userId: user.id }, 'admin');
+      await db.as(asUser());
+      const byUser = await updateChat(db, `"adminJoinedAt" = ${NOW}`, threadId);
+      await db.as(asAdmin());
+      const joined = await updateChat(db, `"adminJoinedAt" = ${NOW}`, threadId);
+      const again = await updateChat(db, `"adminJoinedAt" = ${NOW} + interval '1 hour'`, threadId);
+      return [byUser, joined, again].map(changedRows);
+    });
+
+    expect(outcomes).toEqual([false, true, false]);
+  });
+
+  it('lets only the system warn that a chat closes soon', async () => {
+    const outcomes = await inRolledBackTx(async (db) => {
+      const threadId = await chatOf(db, { userId: user.id }, 'admin');
+      await db.as(asAdmin());
+      const byAdmin = await updateChat(db, `"autoCloseWarnedAt" = ${NOW}`, threadId);
+      await db.as(SYSTEM);
+      const bySystem = await updateChat(db, `"autoCloseWarnedAt" = ${NOW}`, threadId);
+      return [byAdmin, bySystem].map(changedRows);
+    });
+
+    expect(outcomes).toEqual([false, true]);
+  });
+
+  // the customer reads the chat that closed and keeps it as a file; to talk again, a new chat starts
+  it('shows a closed chat and its messages to its user', async () => {
+    const seen = await inRolledBackTx(async (db) => {
+      const threadId = await chatOf(db, { userId: user.id }, 'admin');
+      await db.as(asUser());
+      await writeMessage(db, threadId, 'user', user.id);
+      await closeChat(db, threadId);
+      await db.as(asUser());
+      const messages = await db.rows<{ id: number }>(
+        'select id from cartlify.chat_messages where "threadId" = $1::uuid',
+        threadId,
+      );
+      return { chats: await chatsSeen(db, [threadId]), messages: messages.length };
+    });
+
+    expect(seen.messages).toBe(1);
+    expect(seen.chats).toHaveLength(1);
   });
 });
 
@@ -424,6 +602,53 @@ describe('chat messages: writing', () => {
     });
 
     expect(outcome.ok).toBe(false);
+  });
+
+  // the server says in the chat that an agent joined, that it closes soon, that it is closed
+  it('lets an admin and the system write a message of the server in a chat with an admin', async () => {
+    const outcomes = await inRolledBackTx(async (db) => {
+      const threadId = await chatOf(db, { userId: user.id }, 'admin');
+      await db.as(asAdmin());
+      const byAdmin = await writeMessage(db, threadId, 'system', null, 'An agent joined.');
+      await db.as({ role: 'ADMIN', userId: null });
+      const bySystem = await writeMessage(db, threadId, 'system', null, 'It closes soon.');
+      return [byAdmin, bySystem].map(changedRows);
+    });
+
+    expect(outcomes).toEqual([true, true]);
+  });
+
+  it.each([
+    ['a user in an own chat with an admin', 'admin' as const, () => asUser()],
+    ['an admin in a chat with the bot', 'bot' as const, () => asAdmin()],
+  ])('does not let %s write a message of the server', async (_case, type, actor) => {
+    const outcome = await inRolledBackTx(async (db) => {
+      const threadId = await chatOf(db, { userId: user.id }, type);
+      await db.as(actor());
+      return writeMessage(db, threadId, 'system', null, 'An agent joined.');
+    });
+
+    expect(outcome.ok).toBe(false);
+  });
+
+  it('lets the user mark a message of the server read', async () => {
+    const outcome = await inRolledBackTx(async (db) => {
+      const threadId = await chatOf(db, { userId: user.id }, 'admin');
+      await db.as(asAdmin());
+      const [message] = (await writeMessage(db, threadId, 'system', null, 'An agent joined.')).ok
+        ? await db.rows<{ id: number }>(
+            'select id from cartlify.chat_messages where "threadId" = $1::uuid',
+            threadId,
+          )
+        : [];
+      await db.as(asUser());
+      return db.attempt(
+        'update cartlify.chat_messages set "isRead" = true where id = $1 returning id',
+        message!.id,
+      );
+    });
+
+    expect(changedRows(outcome)).toBe(true);
   });
 
   // a closed chat is history

@@ -1184,10 +1184,46 @@ BEGIN
 END $$;
 
 ----------------------------------------
+-- CHAT_THREADS: the close of a chat of the support
+----------------------------------------
+-- chat_threads_close_chk: an open chat has no close. An outcome is only of an admin chat that is
+-- closed, with its time; a chat closed with its deleted account has a time and no outcome. The
+-- note of the staff and the closer go with an outcome; an admin who closes a chat unsolved writes
+-- the note (the system closes one without it: no answer); only a chat handed over names the order
+-- or the statement it went to. Only an admin chat has an agent who joined and a warning that it
+-- closes soon.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chat_threads_close_chk') THEN
+    ALTER TABLE cartlify.chat_threads
+      ADD CONSTRAINT chat_threads_close_chk
+      CHECK (
+        (status = 'closed' OR "closedAt" IS NULL)
+        AND ("closeOutcome" IS NULL OR (type = 'admin' AND "closedAt" IS NOT NULL))
+        AND ("closeNote" IS NULL OR "closeOutcome" IS NOT NULL)
+        AND ("closedById" IS NULL OR "closeOutcome" IS NOT NULL)
+        AND (
+          "closeOutcome" IS NULL
+          OR "closeOutcome" = 'resolved'
+          OR "closedById" IS NULL
+          OR "closeNote" IS NOT NULL
+        )
+        AND (
+          ("closeOrderId" IS NULL AND "closeReturnId" IS NULL)
+          OR "closeOutcome" = 'handed_over'
+        )
+        AND ("closeNote" IS NULL OR char_length(btrim("closeNote")) BETWEEN 1 AND 2000)
+        AND (type = 'admin' OR ("adminJoinedAt" IS NULL AND "autoCloseWarnedAt" IS NULL))
+      );
+  END IF;
+END $$;
+
+----------------------------------------
 -- CHAT_MESSAGES: the sender and the content
 ----------------------------------------
--- A message of a user or of an admin names its sender (senderId); a message of the bot or of a
--- guest has none. The content is not blank.
+-- A message of a user or of an admin names its sender (senderId); a message of the bot, of a
+-- guest or of the server itself (system: an agent joined, the chat closes soon, it is closed) has
+-- none. The content is not blank.
 DO $$
 BEGIN
   IF EXISTS (
@@ -1205,7 +1241,7 @@ BEGIN
         AND "senderId" IS NOT NULL
       )
       OR (
-        "senderType" IN ('bot', 'guest')
+        "senderType" IN ('bot', 'guest', 'system')
         AND "senderId" IS NULL
       )
     );
@@ -1710,8 +1746,14 @@ CREATE INDEX IF NOT EXISTS return_items_pending_idx
 -- JOURNALS: the event of a line is written domain.name
 ----------------------------------------
 -- Lower case with one dot, for example product.update_batch or login.google. The same check is
--- on the five journals below. The events the app writes are listed in
--- src/config/journalEvents.ts.
+-- on the journals below. The events the app writes are listed in src/config/journalEvents.ts.
+
+-- the names of the account log before its rename (login_logs); drop when dev and prod have run
+-- this script once
+ALTER TABLE cartlify.account_log DROP CONSTRAINT IF EXISTS login_logs_event_chk;
+
+DROP INDEX IF EXISTS cartlify.login_logs_ip_idx;
+
 DO $$
 DECLARE
   v_journal record;
@@ -1721,7 +1763,8 @@ BEGIN
       VALUES
         ('admin_audit_log', 'admin_audit_log_event_chk'),
         ('product_price_change_logs', 'product_price_change_logs_event_chk'),
-        ('login_logs', 'login_logs_event_chk'),
+        ('account_log', 'account_log_event_chk'),
+        ('system_log', 'system_log_event_chk'),
         ('legal_acceptances', 'legal_acceptances_event_chk'),
         ('stock_log', 'stock_log_event_chk'),
         ('money_log', 'money_log_event_chk')
@@ -1981,8 +2024,8 @@ CREATE INDEX IF NOT EXISTS money_log_happened_idx
   ON cartlify.money_log ("happenedAt")
   WHERE "happenedAt" IS NOT NULL;
 
-CREATE INDEX IF NOT EXISTS login_logs_ip_idx
-  ON cartlify.login_logs ("ipAddress", "createdAt");
+CREATE INDEX IF NOT EXISTS account_log_ip_idx
+  ON cartlify.account_log ("ipAddress", "createdAt");
 
 CREATE INDEX IF NOT EXISTS admin_audit_log_ip_idx
   ON cartlify.admin_audit_log (ip, "createdAt");
@@ -2612,3 +2655,123 @@ CREATE INDEX IF NOT EXISTS tax_documents_pending_receipts_idx
 
 -- the report of the tax reads the documents of a period by the time they were made
 CREATE INDEX IF NOT EXISTS tax_documents_created_idx ON cartlify.tax_documents ("createdAt", id);
+
+----------------------------------------
+-- ACCOUNT_LOG: the line of the failed logins on unknown emails, one an hour
+----------------------------------------
+-- account_log_shape_chk: a line names its account with its email and role and happened once, its
+--   changes are a list; the
+--   one line without an account counts the failed logins of an hour on unknown emails
+--   (login.failed_unknown) and keeps no email, role, address or browser.
+-- account_log_unknown_hour_key: one such line an hour (log_failed_login_unknown counts on it).
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'account_log_shape_chk') THEN
+    ALTER TABLE cartlify.account_log
+      ADD CONSTRAINT account_log_shape_chk
+      CHECK (
+        count >= 1
+        AND (meta IS NULL OR jsonb_typeof(meta) = 'array')
+        AND (
+          (
+            "userId" IS NOT NULL AND email IS NOT NULL AND role IS NOT NULL AND count = 1
+            AND "event" <> 'login.failed_unknown'
+          )
+          OR (
+            "userId" IS NULL AND email IS NULL AND role IS NULL
+            AND "ipAddress" IS NULL AND "userAgent" IS NULL
+            AND "event" = 'login.failed_unknown'
+          )
+        )
+      );
+  END IF;
+END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS account_log_unknown_hour_key
+  ON cartlify.account_log ("event", (date_trunc('hour', "createdAt")))
+  WHERE "userId" IS NULL;
+
+----------------------------------------
+-- SYSTEM_LOG: what did it, the outcome, the refused requests of an hour
+----------------------------------------
+-- system_log_source_chk: the source is written domain.name, like the event (stripe.webhook,
+--   worker.order_timeout).
+-- system_log_shape_chk: the changes are a list; a line done has no code, a failed one has its
+--   code; only a refused request counts more than once.
+-- system_log_rejected_hour_key: one line an hour for a source, an event and a code of the refused
+--   requests (log_system_rejection counts on it).
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'system_log_source_chk') THEN
+    ALTER TABLE cartlify.system_log
+      ADD CONSTRAINT system_log_source_chk
+      CHECK (source ~ '^[a-z][a-z0-9_]*[.][a-z][a-z0-9_]*$');
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'system_log_shape_chk') THEN
+    ALTER TABLE cartlify.system_log
+      ADD CONSTRAINT system_log_shape_chk
+      CHECK (
+        (meta IS NULL OR jsonb_typeof(meta) = 'array')
+        AND count >= 1
+        AND (outcome = 'rejected' OR count = 1)
+        AND (outcome <> 'done' OR "errorCode" IS NULL)
+        AND (outcome <> 'failed' OR "errorCode" IS NOT NULL)
+      );
+  END IF;
+END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS system_log_rejected_hour_key
+  ON cartlify.system_log (
+    source, "event", (COALESCE("errorCode", '')), (date_trunc('hour', "createdAt"))
+  )
+  WHERE outcome = 'rejected';
+
+----------------------------------------
+-- PERSON_ACCESS_LOG: a card or a list
+----------------------------------------
+-- person_access_log_shape_chk: a card names its person and keeps what was seen in items, nothing of
+--   a list; a list names its place and the key of its filter and keeps its people in personIds,
+--   with no person and no items. The place is written lower case (users, orders, ...).
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'person_access_log_shape_chk') THEN
+    ALTER TABLE cartlify.person_access_log
+      ADD CONSTRAINT person_access_log_shape_chk
+      CHECK (
+        jsonb_typeof(items) = 'array'
+        AND "personIds" IS NOT NULL
+        AND (
+          (
+            kind = 'card' AND "personId" IS NOT NULL AND place IS NULL AND filter IS NULL
+            AND search IS NULL AND "filterKey" IS NULL AND "personIds" = '{}'::integer[]
+          )
+          OR (
+            kind = 'list' AND "personId" IS NULL AND place ~ '^[a-z][a-z0-9_]*$'
+            AND "filterKey" IS NOT NULL AND items = '[]'::jsonb
+            AND (filter IS NULL OR jsonb_typeof(filter) = 'object')
+          )
+        )
+      );
+  END IF;
+END $$;
+
+----------------------------------------
+-- USERS AND ORDERS: the counts and the times the journals no longer keep
+----------------------------------------
+-- users_removals_chk: the counts of the avatars and the reviews taken away are not below 0.
+-- orders_step_back_chk: only a paid order has had a step of its shipping taken back.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_removals_chk') THEN
+    ALTER TABLE cartlify.users
+      ADD CONSTRAINT users_removals_chk
+      CHECK ("avatarRemovals" >= 0 AND "reviewRemovals" >= 0);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'orders_step_back_chk') THEN
+    ALTER TABLE cartlify.orders
+      ADD CONSTRAINT orders_step_back_chk
+      CHECK ("stepBackAt" IS NULL OR "paidAt" IS NOT NULL);
+  END IF;
+END $$;

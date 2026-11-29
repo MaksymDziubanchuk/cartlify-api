@@ -5,7 +5,9 @@ import {
   AUDIT_EVENTS,
   CONSENT_EVENTS,
   LEGACY_EVENT,
-  LOGIN_EVENTS,
+  ACCOUNT_EVENTS,
+  SYSTEM_EVENTS,
+  SYSTEM_SOURCES,
   PRICE_LOG_EVENTS,
 } from '@config/journalEvents.js';
 
@@ -17,7 +19,7 @@ import {
   type TestUser,
 } from '../../helpers/factories.js';
 
-// every line of the four journals (admin_audit_log, product_price_change_logs, login_logs,
+// every line of the four journals (admin_audit_log, product_price_change_logs, account_log,
 // legal_acceptances) names the event that made it, written domain.name in lower case. The list of
 // the events the app writes is src/config/journalEvents.ts; the database holds the shape only
 // (db/06), and a line without an event is no line
@@ -64,8 +66,8 @@ const BAD_EVENTS = [
 const auditLine = (db: DbSession, event: string | null) =>
   db.attempt(
     `select 1 as done from cartlify.log_admin_action(
-       $1::int, 'ADMIN'::cartlify."Role", 'product'::cartlify."AdminAuditEntityType", $2::int,
-       'PRODUCT_UPDATE'::cartlify."AdminAuditAction", $3, '[]'::jsonb)`,
+       $1::int, 'ADMIN'::cartlify."Role", 'product'::cartlify."AuditEntityType", $2::int,
+       'PRODUCT_UPDATE'::cartlify."AuditAction", $3, '[]'::jsonb)`,
     admin.id,
     productId,
     event,
@@ -79,14 +81,19 @@ const priceLine = (db: DbSession, event: string | null) =>
     event,
   );
 
-const loginLine = (db: DbSession, event: string | null) =>
-  db.attempt(
-    `insert into cartlify.login_logs ("userId", email, role, event)
-     values ($1, $2, 'USER', $3) returning event`,
+// a line of the account log, the way the app writes one (log_account_event), and the event it kept
+const loginLine = async (db: DbSession, event: string | null) => {
+  const written = await db.attempt(
+    'select 1 as done from cartlify.log_account_event($1::int, $2, null, null, null)',
     buyer.id,
-    buyer.email,
     event,
   );
+  if (!written.ok) return written;
+  return db.attempt(
+    'select event from cartlify.account_log where "userId" = $1 order by id desc limit 1',
+    buyer.id,
+  );
+};
 
 describe('the events of the admin log', () => {
   it('keeps the event of a line, next to its action', async () => {
@@ -127,8 +134,8 @@ describe('the events of the admin log', () => {
       await db.as(asAdmin());
       const written = await db.attempt(
         `select 1 as done from cartlify.log_admin_action(
-           $1::int, 'ADMIN'::cartlify."Role", $2::cartlify."AdminAuditEntityType", 77,
-           $3::cartlify."AdminAuditAction", $4, '[]'::jsonb)`,
+           $1::int, 'ADMIN'::cartlify."Role", $2::cartlify."AuditEntityType", 77,
+           $3::cartlify."AuditAction", $4, '[]'::jsonb)`,
         admin.id,
         entityType,
         action,
@@ -215,7 +222,7 @@ describe('the events of the log of prices', () => {
   });
 });
 
-describe('the events of the log of logins', () => {
+describe('the events of the account log', () => {
   it('keeps how the person came in', async () => {
     const outcome = await inRolledBackTx(async (db) => {
       await db.as(asBuyer());
@@ -225,14 +232,17 @@ describe('the events of the log of logins', () => {
     expect(outcome).toMatchObject({ ok: true, rows: [{ event: 'login.google' }] });
   });
 
-  it.each(LOGIN_EVENTS)('takes the event %s', async (event) => {
-    const outcome = await inRolledBackTx(async (db) => {
-      await db.as(asBuyer());
-      return loginLine(db, event);
-    });
+  it.each(ACCOUNT_EVENTS.filter((event) => event !== 'login.failed_unknown'))(
+    'takes the event %s',
+    async (event) => {
+      const outcome = await inRolledBackTx(async (db) => {
+        await db.as(asBuyer());
+        return loginLine(db, event);
+      });
 
-    expect(outcome.ok).toBe(true);
-  });
+      expect(outcome.ok).toBe(true);
+    },
+  );
 
   it.each([...BAD_EVENTS, null])('refuses the event %p', async (event) => {
     const outcome = await inRolledBackTx(async (db) => {
@@ -291,13 +301,20 @@ describe('the events of the log of consents', () => {
 
 describe('the list of the events', () => {
   it('has the event of the lines from before the events in every journal', () => {
-    for (const list of [AUDIT_EVENTS, PRICE_LOG_EVENTS, LOGIN_EVENTS, CONSENT_EVENTS]) {
+    for (const list of [AUDIT_EVENTS, PRICE_LOG_EVENTS, ACCOUNT_EVENTS, CONSENT_EVENTS]) {
       expect(list).toContain(LEGACY_EVENT);
     }
   });
 
   it('names each event once, in the form the database takes', () => {
-    for (const list of [AUDIT_EVENTS, PRICE_LOG_EVENTS, LOGIN_EVENTS, CONSENT_EVENTS]) {
+    for (const list of [
+      AUDIT_EVENTS,
+      PRICE_LOG_EVENTS,
+      ACCOUNT_EVENTS,
+      CONSENT_EVENTS,
+      SYSTEM_EVENTS,
+      SYSTEM_SOURCES,
+    ]) {
       expect(new Set(list).size).toBe(list.length);
       for (const event of list) expect(event).toMatch(/^[a-z][a-z0-9_]*[.][a-z][a-z0-9_]*$/);
     }

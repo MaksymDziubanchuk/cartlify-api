@@ -291,12 +291,41 @@ BEGIN
   SET
     "avatarUrl" = NULL,
     "publicId" = NULL,
+    "avatarRemovals" = u."avatarRemovals" + 1,
     "updatedAt" = now() AT TIME ZONE 'UTC'
   WHERE u.id = p_user_id;
 
   RETURN QUERY SELECT true, v_public_id, v_avatar_url;
 END;
 $$;
+
+-- A review an admin or root deletes is a removal of its author: the count of the account goes one
+-- up (users.reviewRemovals; past the limit of the shop settings the mail asks the author to delete
+-- the account). An author who deletes an own review counts nothing, and neither does a review that
+-- goes with its product (a delete by a foreign key, deeper than the statement). Runs as the owner,
+-- the author's row is not the admin's to change (trg_users_update_columns).
+CREATE OR REPLACE FUNCTION cartlify.reviews_after_delete () RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  IF pg_trigger_depth() = 1
+     AND cartlify.current_actor_id() IS NOT NULL
+     AND cartlify.current_actor_role() IN ('ADMIN', 'ROOT') THEN
+    UPDATE cartlify.users AS u
+    SET "reviewRemovals" = u."reviewRemovals" + 1
+    WHERE u.id = OLD."userId";
+  END IF;
+
+  RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_reviews_after_delete ON cartlify.reviews;
+
+CREATE TRIGGER trg_reviews_after_delete
+AFTER DELETE ON cartlify.reviews FOR EACH ROW
+EXECUTE FUNCTION cartlify.reviews_after_delete ();
 
 ------------------------------------------------------------
 -- AUTH AND USER TOKENS
@@ -2988,6 +3017,14 @@ BEGIN
     NEW."deliveredAt" := NULL;
   END IF;
 
+  -- the time of the last step back of the shipping (shipped to paid, delivered to shipped): only
+  -- this trigger writes it; the bot leaves such an order to an admin
+  IF (OLD.status::text, NEW.status::text) IN (('shipped', 'paid'), ('delivered', 'shipped')) THEN
+    NEW."stepBackAt" := now() AT TIME ZONE 'UTC';
+  ELSE
+    NEW."stepBackAt" := OLD."stepBackAt";
+  END IF;
+
   IF OLD."confirmed" AND NOT NEW."confirmed" THEN
     -- back to unconfirmed (the payment was cancelled or the reservation ended): the order is a
     -- cart again and costs what its items cost, the delivery is priced again at the next
@@ -3342,17 +3379,27 @@ END;
 $$;
 
 ------------------------------------------------------------
--- LOGIN LOGS
+-- ACCOUNT LOG
 ------------------------------------------------------------
 
--- Gives the logins of a deleted account the email the account has now (deleted+<id>+..., the one
+-- the functions of the table before its rename (login_logs); drop when dev and prod have run this
+-- script once
+DROP TRIGGER IF EXISTS trg_login_logs_update_columns ON cartlify.account_log;
+
+DROP FUNCTION IF EXISTS cartlify.login_logs_update_columns ();
+
+DROP FUNCTION IF EXISTS cartlify.anonymize_login_logs (integer);
+
+DROP FUNCTION IF EXISTS cartlify.cleanup_login_log_addresses ();
+
+-- Gives the lines of a deleted account the email the account has now (deleted+<id>+..., the one
 -- its row of users keeps); the rest of a line stays. Returns how many lines changed. System
 -- function: runs as the owner, the row policies deny every other change of a log line, besides
--- the clean-up of the addresses (the data scripts of a superuser still clear the tables).
+-- the clean-ups (the data scripts of a superuser still clear the tables).
 -- Callable by root, who deletes an account (trg_users_update_columns lets only root change an
--- email), or by the system (LOGIN_LOGS_ANONYMIZE_FORBIDDEN),
+-- email), or by the system (ACCOUNT_LOG_ANONYMIZE_FORBIDDEN),
 -- and only for a deleted account (USER_NOT_DELETED).
-CREATE OR REPLACE FUNCTION cartlify.anonymize_login_logs (p_user_id integer) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+CREATE OR REPLACE FUNCTION cartlify.anonymize_account_log (p_user_id integer) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
 SET
   search_path = cartlify,
   pg_temp AS $$
@@ -3361,7 +3408,7 @@ DECLARE
   v_count integer;
 BEGIN
   IF NOT cartlify.is_root() AND NOT cartlify.is_system() THEN
-    RAISE EXCEPTION 'LOGIN_LOGS_ANONYMIZE_FORBIDDEN';
+    RAISE EXCEPTION 'ACCOUNT_LOG_ANONYMIZE_FORBIDDEN';
   END IF;
 
   SELECT u.email
@@ -3374,7 +3421,7 @@ BEGIN
     RAISE EXCEPTION 'USER_NOT_DELETED';
   END IF;
 
-  UPDATE cartlify.login_logs AS l
+  UPDATE cartlify.account_log AS l
   SET email = v_email
   WHERE l."userId" = p_user_id
     AND l.email IS DISTINCT FROM v_email;
@@ -3384,6 +3431,96 @@ BEGIN
   RETURN v_count;
 END;
 $$;
+
+-- Writes a line of the account log: p_event is what happened (login.password,
+-- login.failed_password, auth.logout, password.reset, two_factor.enable, ...; the list is
+-- src/config/journalEvents.ts), p_meta what changed, an array of {field, old, new} objects or null
+-- (ACCOUNT_LOG_META_NOT_ARRAY), the email and the role are the ones of the account now, the address
+-- and the browser are those of the request (given, else those of the context of the transaction). System function: runs as the owner, because a line is
+-- often written before anyone is signed in (a login, a failed one, a reset by the link of a mail).
+-- Callable by the account itself, by a guest (the steps of a login) and by the system; nobody
+-- writes the line of another account (ACCOUNT_LOG_FORBIDDEN). An unknown account writes nothing.
+CREATE OR REPLACE FUNCTION cartlify.log_account_event (
+  p_user_id integer,
+  p_event text,
+  p_meta jsonb,
+  p_ip text,
+  p_user_agent text
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  IF NOT cartlify.is_owner(p_user_id)
+     AND cartlify.current_actor_role() IS DISTINCT FROM 'GUEST'
+     AND NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'ACCOUNT_LOG_FORBIDDEN';
+  END IF;
+
+  IF p_meta IS NOT NULL AND jsonb_typeof(p_meta) <> 'array' THEN
+    RAISE EXCEPTION 'ACCOUNT_LOG_META_NOT_ARRAY'
+      USING HINT = 'expected an array of {field, old, new} objects';
+  END IF;
+
+  INSERT INTO cartlify.account_log (
+    "userId", email, role, "ipAddress", "userAgent", "event", meta, "createdAt"
+  )
+  SELECT
+    u.id, u.email, u.role,
+    COALESCE(p_ip, nullif(current_setting('cartlify.request_ip', true), '')),
+    COALESCE(p_user_agent, nullif(current_setting('cartlify.request_user_agent', true), '')),
+    p_event, p_meta, now() AT TIME ZONE 'UTC'
+  FROM cartlify.users AS u
+  WHERE u.id = p_user_id;
+END;
+$$;
+
+-- Counts a failed login on an email no account has: one line an hour (login.failed_unknown)
+-- without the email and the address, its count goes up with each one. The count shows a guessing
+-- of the addresses, the line names nobody. System function: runs as the owner; callable by a guest
+-- (a login starts as one) and by the system (ACCOUNT_LOG_FORBIDDEN).
+CREATE OR REPLACE FUNCTION cartlify.log_failed_login_unknown () RETURNS void LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  IF cartlify.current_actor_role() IS DISTINCT FROM 'GUEST' AND NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'ACCOUNT_LOG_FORBIDDEN';
+  END IF;
+
+  INSERT INTO cartlify.account_log ("userId", email, role, "event", count, "createdAt")
+  VALUES (NULL, NULL, NULL, 'login.failed_unknown', 1, now() AT TIME ZONE 'UTC')
+  ON CONFLICT ("event", (date_trunc('hour', "createdAt"))) WHERE "userId" IS NULL
+  DO UPDATE SET count = account_log.count + 1;
+END;
+$$;
+
+-- The last login of an account: a line of a login (login.*, not a failed one) sets
+-- users.lastLoginAt, which the list of the users shows; the log goes after its term, the time
+-- stays. Runs as the owner, a buyer cannot change the column (trg_users_update_columns).
+CREATE OR REPLACE FUNCTION cartlify.account_log_after_insert () RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  IF NEW."userId" IS NOT NULL
+     AND NEW."event" LIKE 'login.%'
+     AND NEW."event" NOT LIKE 'login.failed%' THEN
+    UPDATE cartlify.users AS u
+    SET "lastLoginAt" = NEW."createdAt"
+    WHERE u.id = NEW."userId"
+      AND (u."lastLoginAt" IS NULL OR u."lastLoginAt" < NEW."createdAt");
+  END IF;
+
+  RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_account_log_after_insert ON cartlify.account_log;
+
+CREATE TRIGGER trg_account_log_after_insert
+AFTER INSERT ON cartlify.account_log FOR EACH ROW
+EXECUTE FUNCTION cartlify.account_log_after_insert ();
 
 ------------------------------------------------------------
 -- ADMIN AUDIT LOG
@@ -3397,9 +3534,9 @@ $$;
 CREATE OR REPLACE FUNCTION cartlify.log_admin_action (
   p_actor_id integer,
   p_actor_role cartlify."Role",
-  p_entity_type cartlify."AdminAuditEntityType",
+  p_entity_type cartlify."AuditEntityType",
   p_entity_id integer,
-  p_action cartlify."AdminAuditAction",
+  p_action cartlify."AuditAction",
   p_event text,
   p_changes jsonb
 ) RETURNS void LANGUAGE plpgsql AS $$
@@ -3439,6 +3576,295 @@ BEGIN
 END;
 $$;
 
+-- The changes of a line of the admin log without the data of a person: the old and the new value of
+-- each field that names or reaches a person (the photo, the words of a review, the contacts, the
+-- recipient and the address of a delivery, the note, the parcel with its number and link) become
+-- the word anonymized; the rest of the line (who did what, when, to which thing) stays. Internal
+-- step of the guard and of the functions below, not callable by the app.
+CREATE OR REPLACE FUNCTION cartlify.audit_meta_anonymized (p_meta jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE
+    WHEN p_meta IS NULL OR jsonb_typeof(p_meta) <> 'array' THEN p_meta
+    ELSE (
+      SELECT COALESCE(
+        jsonb_agg(
+          CASE
+            WHEN jsonb_typeof(x.change) = 'object'
+              AND x.change ->> 'field' IN (
+                'avatar', 'comment', 'email', 'name', 'phone', 'contactName', 'contactEmail',
+                'description', 'recipientFirstName', 'recipientLastName', 'recipientPhone',
+                'postalCode', 'city', 'street', 'house', 'apartment', 'note', 'shipment',
+                'trackingNumber', 'trackingUrl'
+              )
+              THEN x.change
+                || CASE
+                  WHEN x.change ? 'old' AND jsonb_typeof(x.change -> 'old') <> 'null'
+                    THEN jsonb_build_object('old', 'anonymized')
+                  ELSE '{}'::jsonb
+                END
+                || CASE
+                  WHEN x.change ? 'new' AND jsonb_typeof(x.change -> 'new') <> 'null'
+                    THEN jsonb_build_object('new', 'anonymized')
+                  ELSE '{}'::jsonb
+                END
+            ELSE x.change
+          END
+          ORDER BY x.n
+        ),
+        '[]'::jsonb
+      )
+      FROM jsonb_array_elements(p_meta) WITH ORDINALITY AS x (change, n)
+    )
+  END
+$$;
+
+-- The data of a deleted account in the lines of the admin log about it, at the deletion: its avatar
+-- and what root changed of it (the lines of the account), the words of its reviews a moderator took
+-- down (the lines of the reviews it wrote), the note of the staff on its chats of the support (the
+-- lines of their close). The lines of its orders and statements follow the terms of the privacy
+-- policy (cleanup_deleted_accounts_recipients, cleanup_return_personal). Returns how many lines
+-- changed. System function: runs as the owner; callable by root, who deletes an account, or by the
+-- system (ADMIN_AUDIT_ANONYMIZE_FORBIDDEN), and only for a deleted account (USER_NOT_DELETED).
+CREATE OR REPLACE FUNCTION cartlify.anonymize_admin_audit_person (p_user_id integer) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_count integer;
+BEGIN
+  IF NOT cartlify.is_root() AND NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'ADMIN_AUDIT_ANONYMIZE_FORBIDDEN';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM cartlify.users AS u WHERE u.id = p_user_id AND u."deletedAt" IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'USER_NOT_DELETED';
+  END IF;
+
+  UPDATE cartlify.admin_audit_log AS a
+  SET meta = cartlify.audit_meta_anonymized(a.meta)
+  WHERE (
+      (a."entityType" = 'user' AND a."entityId" = p_user_id)
+      OR (
+        a."entityType" = 'review'
+        AND a.meta @> jsonb_build_array(jsonb_build_object('field', 'userId', 'old', p_user_id))
+      )
+      OR (
+        a."entityType" = 'chat'
+        AND a.meta @> jsonb_build_array(jsonb_build_object('field', 'customerId', 'new', p_user_id))
+      )
+    )
+    AND a.meta IS DISTINCT FROM cartlify.audit_meta_anonymized(a.meta);
+
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+
+  RETURN v_count;
+END;
+$$;
+
+------------------------------------------------------------
+-- SYSTEM LOG
+------------------------------------------------------------
+
+-- Writes a line of the system log: what the automation did by itself. p_source names it
+-- (stripe.webhook, worker.order_timeout, ...), p_event what happened, p_meta is an array of
+-- {field, old, new} objects (SYSTEM_LOG_META_NOT_ARRAY), and why; a failed action has p_outcome
+-- failed and its code. A refused request from outside is log_system_rejection
+-- (SYSTEM_LOG_OUTCOME_INVALID). Not a system function: it runs with the rights of the caller, the
+-- policy of the log (system_log_insert, db/03) lets only the system write.
+CREATE OR REPLACE FUNCTION cartlify.log_system_action (
+  p_source text,
+  p_entity_type cartlify."AuditEntityType",
+  p_entity_id integer,
+  p_action cartlify."AuditAction",
+  p_event text,
+  p_meta jsonb,
+  p_outcome cartlify."SystemOutcome",
+  p_error_code text
+) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  IF p_meta IS NOT NULL AND jsonb_typeof(p_meta) <> 'array' THEN
+    RAISE EXCEPTION 'SYSTEM_LOG_META_NOT_ARRAY'
+      USING HINT = 'expected an array of {field, old, new} objects';
+  END IF;
+
+  IF p_outcome = 'rejected' THEN
+    RAISE EXCEPTION 'SYSTEM_LOG_OUTCOME_INVALID';
+  END IF;
+
+  INSERT INTO cartlify.system_log (
+    source, "entityType", "entityId", action, "event", meta, outcome, "errorCode", "createdAt"
+  )
+  VALUES (
+    p_source, p_entity_type, p_entity_id, p_action, p_event, p_meta, p_outcome, p_error_code,
+    now() AT TIME ZONE 'UTC'
+  );
+END;
+$$;
+
+-- Counts a request from outside the system refused (a wrong signature, an unknown event): one line
+-- an hour for a source, an event and a code, its count goes up with each one, so a flood of them
+-- is seen and the table does not grow with it. System function: runs as the owner, who keeps the
+-- count of the line; callable by the system only (SYSTEM_LOG_FORBIDDEN).
+CREATE OR REPLACE FUNCTION cartlify.log_system_rejection (
+  p_source text,
+  p_entity_type cartlify."AuditEntityType",
+  p_event text,
+  p_error_code text
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  IF NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'SYSTEM_LOG_FORBIDDEN';
+  END IF;
+
+  INSERT INTO cartlify.system_log (
+    source, "entityType", action, "event", outcome, "errorCode", count, "createdAt"
+  )
+  VALUES (
+    p_source, p_entity_type, 'INCOMING_REJECTED', p_event, 'rejected', p_error_code, 1,
+    now() AT TIME ZONE 'UTC'
+  )
+  ON CONFLICT (
+    source, "event", (COALESCE("errorCode", '')), (date_trunc('hour', "createdAt"))
+  ) WHERE outcome = 'rejected'
+  DO UPDATE SET count = system_log.count + 1;
+END;
+$$;
+
+------------------------------------------------------------
+-- PERSON ACCESS LOG
+------------------------------------------------------------
+
+-- An admin or root saw the data of a person in a card: p_place is what (profile, order, return,
+-- chat, account_log, ...) and p_item_id its id, if it has one. One line a day for the admin and
+-- the person; a thing seen again the same day adds nothing, a new one is added at the end of the
+-- items with its time. System function: runs as the owner, the actor comes from the context, so
+-- nobody writes in the name of another; callable by a signed-in admin or root only
+-- (PERSON_ACCESS_LOG_FORBIDDEN).
+CREATE OR REPLACE FUNCTION cartlify.log_person_access_card (
+  p_person_id integer,
+  p_place text,
+  p_item_id integer
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_actor integer := cartlify.current_actor_id();
+  v_role cartlify."Role" := cartlify.current_actor_role();
+  v_now timestamp := now() AT TIME ZONE 'UTC';
+  v_item jsonb;
+BEGIN
+  IF v_actor IS NULL OR v_role IS NULL OR v_role NOT IN ('ADMIN', 'ROOT') THEN
+    RAISE EXCEPTION 'PERSON_ACCESS_LOG_FORBIDDEN';
+  END IF;
+
+  v_item := jsonb_build_object('place', p_place, 'id', p_item_id, 'at', to_jsonb(v_now));
+
+  INSERT INTO cartlify.person_access_log (
+    "actorId", "actorRole", kind, day, "personId", items, "createdAt"
+  )
+  VALUES (v_actor, v_role, 'card', v_now::date, p_person_id, jsonb_build_array(v_item), v_now)
+  ON CONFLICT ("actorId", "personId", day) DO UPDATE
+  SET items = person_access_log.items || jsonb_build_array(v_item)
+  WHERE NOT EXISTS (
+    SELECT 1
+    FROM jsonb_array_elements(person_access_log.items) AS e
+    WHERE e ->> 'place' = p_place
+      AND e -> 'id' = COALESCE(to_jsonb(p_item_id), 'null'::jsonb)
+  );
+END;
+$$;
+
+-- An admin or root saw a list or the result of a search with people in it: p_place is the list
+-- (users, orders, returns, ...), p_filter the filter without the page and the order, p_search the
+-- text searched (kept apart: it is emptied when an account it found is deleted), p_filter_key the
+-- key of the filter and the text (the server makes it), p_person_ids the people of the page. One
+-- line a day for the admin, the list and the filter; the people of another page are added at the
+-- end, each once. System function: runs as the owner, the actor comes from the context; callable by
+-- a signed-in admin or root only (PERSON_ACCESS_LOG_FORBIDDEN).
+CREATE OR REPLACE FUNCTION cartlify.log_person_access_list (
+  p_place text,
+  p_filter jsonb,
+  p_search text,
+  p_filter_key text,
+  p_person_ids integer[]
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_actor integer := cartlify.current_actor_id();
+  v_role cartlify."Role" := cartlify.current_actor_role();
+  v_now timestamp := now() AT TIME ZONE 'UTC';
+  v_ids integer[];
+BEGIN
+  IF v_actor IS NULL OR v_role IS NULL OR v_role NOT IN ('ADMIN', 'ROOT') THEN
+    RAISE EXCEPTION 'PERSON_ACCESS_LOG_FORBIDDEN';
+  END IF;
+
+  -- each person once, in the order of the page
+  v_ids := ARRAY(
+    SELECT x.id
+    FROM unnest(COALESCE(p_person_ids, '{}'::integer[])) WITH ORDINALITY AS x (id, n)
+    WHERE x.id IS NOT NULL
+    GROUP BY x.id
+    ORDER BY min(x.n)
+  );
+
+  INSERT INTO cartlify.person_access_log (
+    "actorId", "actorRole", kind, day, place, filter, search, "filterKey", "personIds", "createdAt"
+  )
+  VALUES (
+    v_actor, v_role, 'list', v_now::date, p_place, p_filter, p_search, p_filter_key, v_ids, v_now
+  )
+  ON CONFLICT ("actorId", place, "filterKey", day) DO UPDATE
+  SET "personIds" = person_access_log."personIds" || ARRAY(
+    SELECT x.id
+    FROM unnest(v_ids) WITH ORDINALITY AS x (id, n)
+    WHERE NOT (x.id = ANY (person_access_log."personIds"))
+    ORDER BY x.n
+  )
+  WHERE NOT (v_ids <@ person_access_log."personIds");
+END;
+$$;
+
+-- Empties the text searched in the lines of the lists whose people include an account deleted now
+-- (an email or a phone typed by an admin may be the one of the person); the kind of the filter and
+-- the people stay. Returns how many lines changed. System function: runs as the owner; callable by
+-- root, who deletes an account, or by the system (PERSON_ACCESS_LOG_ANONYMIZE_FORBIDDEN), and only
+-- for a deleted account (USER_NOT_DELETED).
+CREATE OR REPLACE FUNCTION cartlify.anonymize_person_access_search (p_user_id integer) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_count integer;
+BEGIN
+  IF NOT cartlify.is_root() AND NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'PERSON_ACCESS_LOG_ANONYMIZE_FORBIDDEN';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM cartlify.users AS u WHERE u.id = p_user_id AND u."deletedAt" IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'USER_NOT_DELETED';
+  END IF;
+
+  UPDATE cartlify.person_access_log AS l
+  SET search = NULL
+  WHERE p_user_id = ANY (l."personIds")
+    AND l.search IS NOT NULL;
+
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+
+  RETURN v_count;
+END;
+$$;
+
 ------------------------------------------------------------
 -- MIGRATION AND MAINTENANCE
 ------------------------------------------------------------
@@ -3473,6 +3899,104 @@ BEGIN
 
   GET DIAGNOSTICS v_removed = ROW_COUNT;
   RETURN v_removed;
+END;
+$$;
+
+-- The terms of the journals: each removes its lines older than p_keep_days (the value of its
+-- JOURNAL_*_KEEP_DAYS; no value, no call), the access log by the day of a line, the others by the
+-- time of it. The money and the stock journals and the consents have no such function: they are
+-- the books and the proof, kept for good. Returns how many lines went. System functions: they run
+-- as the owner, the policies let nobody else remove a line; callable by the system only
+-- (JOURNAL_CLEANUP_FORBIDDEN), with a term of a day or more (JOURNAL_KEEP_DAYS_INVALID).
+-- Meant for a periodic task: SELECT cartlify.cleanup_admin_audit_log(3650);
+CREATE OR REPLACE FUNCTION cartlify.journal_cleanup_since (p_keep_days integer) RETURNS timestamp LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  IF NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'JOURNAL_CLEANUP_FORBIDDEN';
+  END IF;
+
+  IF p_keep_days IS NULL OR p_keep_days < 1 THEN
+    RAISE EXCEPTION 'JOURNAL_KEEP_DAYS_INVALID';
+  END IF;
+
+  RETURN (now() AT TIME ZONE 'UTC') - make_interval(days => p_keep_days);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION cartlify.cleanup_admin_audit_log (p_keep_days integer) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_since timestamp := cartlify.journal_cleanup_since(p_keep_days);
+  v_count integer;
+BEGIN
+  DELETE FROM cartlify.admin_audit_log AS l WHERE l."createdAt" < v_since;
+
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION cartlify.cleanup_account_log (p_keep_days integer) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_since timestamp := cartlify.journal_cleanup_since(p_keep_days);
+  v_count integer;
+BEGIN
+  DELETE FROM cartlify.account_log AS l WHERE l."createdAt" < v_since;
+
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION cartlify.cleanup_system_log (p_keep_days integer) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_since timestamp := cartlify.journal_cleanup_since(p_keep_days);
+  v_count integer;
+BEGIN
+  DELETE FROM cartlify.system_log AS l WHERE l."createdAt" < v_since;
+
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION cartlify.cleanup_person_access_log (p_keep_days integer) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_since timestamp := cartlify.journal_cleanup_since(p_keep_days);
+  v_count integer;
+BEGIN
+  DELETE FROM cartlify.person_access_log AS l WHERE l.day < v_since::date;
+
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
+END;
+$$;
+
+-- the lowest price before a sale (Omnibus) reads the 30 days before it: a term shorter than that
+-- makes it wrong (docs/journals.md)
+CREATE OR REPLACE FUNCTION cartlify.cleanup_price_change_log (p_keep_days integer) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_since timestamp := cartlify.journal_cleanup_since(p_keep_days);
+  v_count integer;
+BEGIN
+  DELETE FROM cartlify.product_price_change_logs AS l WHERE l."createdAt" < v_since;
+
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
 END;
 $$;
 
@@ -3618,9 +4142,10 @@ BEGIN
 END;
 $$;
 
--- Empties the address and the browser of the logins whose term has passed; the line stays as
--- history (who logged in, when, with which role). Returns how many lines it emptied.
-CREATE OR REPLACE FUNCTION cartlify.cleanup_login_log_addresses () RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+-- Empties the address and the browser of the lines of the account log whose term has passed; the
+-- line stays as history (what happened, when, to which account with which role). Returns how many
+-- lines it emptied.
+CREATE OR REPLACE FUNCTION cartlify.cleanup_account_log_addresses () RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
 SET
   search_path = cartlify,
   pg_temp AS $$
@@ -3633,7 +4158,7 @@ BEGIN
     RETURN 0;
   END IF;
 
-  UPDATE cartlify.login_logs AS l
+  UPDATE cartlify.account_log AS l
   SET
     "ipAddress" = NULL,
     "userAgent" = NULL
@@ -3850,6 +4375,16 @@ BEGIN
     "closeNote" = CASE WHEN r."closeNote" IS NOT NULL THEN 'Cleared' END
   WHERE r.id = ANY (v_ids);
 
+  -- the lines of the admin log about these statements (their words, the contact, the parcel)
+  UPDATE cartlify.admin_audit_log AS a
+  SET meta = cartlify.audit_meta_anonymized(a.meta)
+  FROM cartlify.returns AS r
+  WHERE r.id = ANY (v_ids)
+    AND a."entityType" = 'order'
+    AND a."entityId" = r."orderId"
+    AND a.meta @> jsonb_build_array(jsonb_build_object('field', 'returnId', 'new', r.id))
+    AND a.meta IS DISTINCT FROM cartlify.audit_meta_anonymized(a.meta);
+
   UPDATE cartlify.order_shipments AS sh
   SET
     "trackingNumber" = CASE WHEN sh."trackingNumber" IS NOT NULL THEN 'R' || sh."returnId" END,
@@ -3979,6 +4514,21 @@ BEGIN
     AND cartlify.retention_due ('retentionRecipientDays', o."createdAt", u."deletedAt", v_now);
 
   GET DIAGNOSTICS v_count = ROW_COUNT;
+
+  -- the lines of the admin log about the orders of deleted accounts whose recipient is anonymous
+  -- (the recipient, the address and the note corrected, the parcels with their numbers)
+  UPDATE cartlify.admin_audit_log AS a
+  SET meta = cartlify.audit_meta_anonymized(a.meta)
+  FROM cartlify.order_deliveries AS d
+  JOIN cartlify.orders AS o ON o.id = d."orderId"
+  JOIN cartlify.users AS u ON u.id = o."userId"
+  WHERE a."entityType" = 'order'
+    AND a."entityId" = d."orderId"
+    AND u."deletedAt" IS NOT NULL
+    AND d."recipientFirstName" = 'Recipient'
+    AND d."recipientLastName" = 'Customer'
+    AND d."recipientPhone" = '+10000000000'
+    AND a.meta IS DISTINCT FROM cartlify.audit_meta_anonymized(a.meta);
 
   -- the labels of the parcels of the delivery provider (files with the name, the address and the
   -- phone of the recipient) and the numbers of their boxes at the carrier go with the recipient:
@@ -4284,6 +4834,28 @@ SET
     THEN NULL
     ELSE t."adminUnreadSince"
   END,
+  "closedAt" = CASE
+    WHEN t.status = 'open'
+      AND (
+        EXISTS (
+          SELECT
+            1
+          FROM
+            existing_open_user_thread
+        )
+        OR t.id <> COALESCE(
+          (
+            SELECT
+              id
+            FROM
+              selected_open_guest_thread
+          ),
+          t.id
+        )
+      )
+    THEN now() AT TIME ZONE 'UTC'
+    ELSE t."closedAt"
+  END,
   "updatedAt" = now()
 WHERE
   t."guestId" = p_guest_id;
@@ -4391,6 +4963,9 @@ EXECUTE FUNCTION cartlify.legal_acceptances_before_insert ();
 -- deletion (the one exception: an unverified LOCAL account taken over by an OAuth provider);
 -- root changes anything; the steps of the database verify an email or remove an avatar, and reset
 -- a language that was turned off (locale emptied, nothing else).
+-- The counts of the avatars and the reviews taken away and the time of the last login are kept by
+-- the database alone (remove_user_avatar, reviews_after_delete, account_log_after_insert), root
+-- included.
 -- The rights of an admin (canManageNewsletters, to run the newsletters; canManageMoney, to handle
 -- the money the way root does) are the columns nobody changes by a statement of their own, root
 -- included: each is set and taken off by its function of the database that works for root (it runs
@@ -4417,6 +4992,27 @@ BEGIN
   IF NEW."canManageMoney" IS DISTINCT FROM OLD."canManageMoney"
      AND NOT (current_user = 'cartlify_owner' AND cartlify.is_root())
      AND NOT (OLD."canManageMoney" AND NOT NEW."canManageMoney" AND NEW.role <> 'ADMIN') THEN
+    RAISE EXCEPTION 'USER_UPDATE_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  -- the counts of the removals go one up at a time, only with the removal (remove_user_avatar,
+  -- reviews_after_delete), and the last login only later (account_log_after_insert); root included
+  IF NEW."avatarRemovals" IS DISTINCT FROM OLD."avatarRemovals"
+     AND NOT (current_user = 'cartlify_owner' AND NEW."avatarRemovals" = OLD."avatarRemovals" + 1) THEN
+    RAISE EXCEPTION 'USER_UPDATE_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW."reviewRemovals" IS DISTINCT FROM OLD."reviewRemovals"
+     AND NOT (current_user = 'cartlify_owner' AND NEW."reviewRemovals" = OLD."reviewRemovals" + 1) THEN
+    RAISE EXCEPTION 'USER_UPDATE_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW."lastLoginAt" IS DISTINCT FROM OLD."lastLoginAt"
+     AND NOT (
+       current_user = 'cartlify_owner'
+       AND NEW."lastLoginAt" IS NOT NULL
+       AND (OLD."lastLoginAt" IS NULL OR NEW."lastLoginAt" > OLD."lastLoginAt")
+     ) THEN
     RAISE EXCEPTION 'USER_UPDATE_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
 
@@ -4447,8 +5043,11 @@ BEGIN
        OR (
          NEW."avatarUrl" IS NULL
          AND NEW."publicId" IS NULL
-         AND v_changed <@ ARRAY['avatarUrl', 'publicId', 'updatedAt']
+         AND v_changed <@ ARRAY['avatarUrl', 'publicId', 'avatarRemovals', 'updatedAt']
        )
+       -- the counts and the last login, checked above
+       OR v_changed <@ ARRAY['reviewRemovals']
+       OR v_changed <@ ARRAY['lastLoginAt']
        OR (
          NEW.locale IS NULL
          AND v_changed <@ ARRAY['locale', 'updatedAt']
@@ -4528,7 +5127,7 @@ BEGIN
 
   IF v_changed <@ ARRAY[
       'secretEnc', 'lastUsedStep', 'recoveryCodes', 'usedRecoveryCodes', 'trustedDevices',
-      'failedCodes', 'pausedUntil'
+      'failedCodes', 'pausedUntil', 'recoveryLoginAt', 'recoveryLoginSessionId'
     ]
     AND (
       NEW."lastUsedStep" >= OLD."lastUsedStep"
@@ -4547,10 +5146,11 @@ CREATE TRIGGER trg_user_two_factor_update_columns
 BEFORE UPDATE ON cartlify.user_two_factor FOR EACH ROW
 EXECUTE FUNCTION cartlify.user_two_factor_update_columns ();
 
--- Guard of login logs: a line is history. Only two steps of the database change one:
--- anonymize_login_logs gives the line of a deleted account the email the account has now, and
--- cleanup_login_log_addresses empties the address and the browser of an old line.
-CREATE OR REPLACE FUNCTION cartlify.login_logs_update_columns () RETURNS trigger LANGUAGE plpgsql AS $$
+-- Guard of the account log: a line is history. Only three steps of the database change one:
+-- anonymize_account_log gives the line of a deleted account the email the account has now,
+-- cleanup_account_log_addresses empties the address and the browser of an old line, and
+-- log_failed_login_unknown counts up the line of the failed logins on unknown emails of this hour.
+CREATE OR REPLACE FUNCTION cartlify.account_log_update_columns () RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   v_changed text[] := ARRAY(
     SELECT n.key FROM jsonb_each(to_jsonb(NEW)) AS n
@@ -4573,7 +5173,7 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  -- cleanup_login_log_addresses: the address and the browser of an old login go, nothing else
+  -- cleanup_account_log_addresses: the address and the browser of an old line go, nothing else
   IF current_user = 'cartlify_owner'
      AND v_changed <@ ARRAY['ipAddress', 'userAgent']
      AND NEW."ipAddress" IS NULL
@@ -4581,15 +5181,95 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  RAISE EXCEPTION 'LOGIN_LOG_UPDATE_FORBIDDEN' USING ERRCODE = '42501';
+  -- log_failed_login_unknown: the count of the line of this hour goes up, nothing else
+  IF current_user = 'cartlify_owner'
+     AND OLD."userId" IS NULL
+     AND v_changed <@ ARRAY['count']
+     AND NEW.count > OLD.count
+     AND date_trunc('hour', OLD."createdAt") = date_trunc('hour', now() AT TIME ZONE 'UTC') THEN
+    RETURN NEW;
+  END IF;
+
+  RAISE EXCEPTION 'ACCOUNT_LOG_UPDATE_FORBIDDEN' USING ERRCODE = '42501';
 END;
 $$;
 
-DROP TRIGGER IF EXISTS trg_login_logs_update_columns ON cartlify.login_logs;
+DROP TRIGGER IF EXISTS trg_account_log_update_columns ON cartlify.account_log;
 
-CREATE TRIGGER trg_login_logs_update_columns
-BEFORE UPDATE ON cartlify.login_logs FOR EACH ROW
-EXECUTE FUNCTION cartlify.login_logs_update_columns ();
+CREATE TRIGGER trg_account_log_update_columns
+BEFORE UPDATE ON cartlify.account_log FOR EACH ROW
+EXECUTE FUNCTION cartlify.account_log_update_columns ();
+
+-- Guard of the system log: a line is history. The one change is the count of a refused request of
+-- this hour going up (log_system_rejection), nothing else of the line.
+CREATE OR REPLACE FUNCTION cartlify.system_log_update_columns () RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
+    RETURN NEW;
+  END IF;
+
+  IF current_user = 'cartlify_owner'
+     AND OLD.outcome = 'rejected'
+     AND NEW.count > OLD.count
+     AND to_jsonb(NEW) - 'count' = to_jsonb(OLD) - 'count'
+     AND date_trunc('hour', OLD."createdAt") = date_trunc('hour', now() AT TIME ZONE 'UTC') THEN
+    RETURN NEW;
+  END IF;
+
+  RAISE EXCEPTION 'SYSTEM_LOG_APPEND_ONLY' USING ERRCODE = '42501';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_system_log_update_columns ON cartlify.system_log;
+
+CREATE TRIGGER trg_system_log_update_columns
+BEFORE UPDATE ON cartlify.system_log FOR EACH ROW
+EXECUTE FUNCTION cartlify.system_log_update_columns ();
+
+-- Guard of the access log: a line only grows, and only on its day. What was seen is added at the
+-- end of the items (a card) or of the people (a list), what is there never changes and nothing else
+-- of the line does; the one other change is the text searched emptied, when an account it found is
+-- deleted (anonymize_person_access_search).
+CREATE OR REPLACE FUNCTION cartlify.person_access_log_update_columns () RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  v_old_items integer := jsonb_array_length(OLD.items);
+  v_old_people integer := COALESCE(array_length(OLD."personIds", 1), 0);
+BEGIN
+  IF (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
+    RETURN NEW;
+  END IF;
+
+  IF current_user = 'cartlify_owner'
+     AND NEW.search IS NULL
+     AND to_jsonb(NEW) - 'search' = to_jsonb(OLD) - 'search' THEN
+    RETURN NEW;
+  END IF;
+
+  IF current_user = 'cartlify_owner'
+     AND OLD.day = (now() AT TIME ZONE 'UTC')::date
+     AND to_jsonb(NEW) - 'items' - 'personIds' = to_jsonb(OLD) - 'items' - 'personIds'
+     AND jsonb_typeof(NEW.items) = 'array'
+     AND jsonb_array_length(NEW.items) >= v_old_items
+     AND (
+       SELECT COALESCE(jsonb_agg(x.e ORDER BY x.n), '[]'::jsonb)
+       FROM jsonb_array_elements(NEW.items) WITH ORDINALITY AS x (e, n)
+       WHERE x.n <= v_old_items
+     ) = OLD.items
+     AND COALESCE(array_length(NEW."personIds", 1), 0) >= v_old_people
+     AND COALESCE(NEW."personIds"[1:v_old_people], '{}'::integer[])
+       = COALESCE(OLD."personIds", '{}'::integer[]) THEN
+    RETURN NEW;
+  END IF;
+
+  RAISE EXCEPTION 'PERSON_ACCESS_LOG_APPEND_ONLY' USING ERRCODE = '42501';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_person_access_log_update_columns ON cartlify.person_access_log;
+
+CREATE TRIGGER trg_person_access_log_update_columns
+BEFORE UPDATE ON cartlify.person_access_log FOR EACH ROW
+EXECUTE FUNCTION cartlify.person_access_log_update_columns ();
 
 -- Guard of products: an admin changes everything but what the database counts (the rating, the
 -- review count, the popularity) and adds at most one view; a guest or a user changes only the
@@ -4858,7 +5538,7 @@ BEGIN
      AND (OLD.status::text, NEW.status::text) IN (
        ('paid', 'shipped'), ('shipped', 'delivered'), ('shipped', 'paid'), ('delivered', 'shipped')
      )
-     AND v_changed <@ ARRAY['status', 'deliveredAt', 'updatedAt'] THEN
+     AND v_changed <@ ARRAY['status', 'deliveredAt', 'stepBackAt', 'updatedAt'] THEN
     RETURN NEW;
   END IF;
 
@@ -5397,11 +6077,59 @@ $$;
 -- Guard of chat threads: a chat keeps its user or guest, a closed chat stays closed, a request
 -- for an admin is made now, never earlier (the queue goes by adminRequestedAt; a minute is left
 -- for the clock of the server). migrate_guest_data_to_user, a step of the database, makes a
--- guest chat a chat of the user.
+-- guest chat a chat of the user. The close is set once, with the change to closed, by an admin,
+-- root, the system or a step of the database, and the closer is the actor (or none: the system, a
+-- deleted account); after it only a link or the closer may go, when the order, the statement or the
+-- account is gone. The first message of an admin is set once, by an admin or root; the warning that
+-- the chat closes soon only the system sets.
 CREATE OR REPLACE FUNCTION cartlify.chat_threads_update_columns () RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
     RETURN NEW;
+  END IF;
+
+  IF OLD."closedAt" IS NOT NULL THEN
+    IF NEW."closedAt" IS DISTINCT FROM OLD."closedAt"
+       OR NEW."closeOutcome" IS DISTINCT FROM OLD."closeOutcome"
+       OR NEW."closeNote" IS DISTINCT FROM OLD."closeNote"
+       OR (NEW."closeOrderId" IS DISTINCT FROM OLD."closeOrderId" AND NEW."closeOrderId" IS NOT NULL)
+       OR (NEW."closeReturnId" IS DISTINCT FROM OLD."closeReturnId" AND NEW."closeReturnId" IS NOT NULL)
+       OR (NEW."closedById" IS DISTINCT FROM OLD."closedById" AND NEW."closedById" IS NOT NULL) THEN
+      RAISE EXCEPTION 'CHAT_THREAD_UPDATE_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+  ELSIF NEW."closedAt" IS NOT NULL
+     OR NEW."closeOutcome" IS NOT NULL
+     OR NEW."closeNote" IS NOT NULL
+     OR NEW."closeOrderId" IS NOT NULL
+     OR NEW."closeReturnId" IS NOT NULL
+     OR NEW."closedById" IS NOT NULL
+     OR (OLD.status = 'open' AND NEW.status = 'closed') THEN
+    -- staff or the system, or a step of the database (migrate_guest_data_to_user closes a chat of
+    -- the guest the user has one open beside, without an outcome)
+    IF NOT (
+      (cartlify.is_admin() OR current_user = 'cartlify_owner')
+      AND OLD.status = 'open'
+      AND NEW.status = 'closed'
+      AND NEW."closedAt" IS NOT NULL
+      AND NEW."closedAt" >= (now() AT TIME ZONE 'UTC') - interval '1 minute'
+      AND (NEW."closedById" IS NULL OR NEW."closedById" = cartlify.current_actor_id())
+    ) THEN
+      RAISE EXCEPTION 'CHAT_THREAD_UPDATE_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  IF NEW."adminJoinedAt" IS DISTINCT FROM OLD."adminJoinedAt"
+     AND NOT (
+       OLD."adminJoinedAt" IS NULL
+       AND cartlify.is_admin()
+       AND cartlify.current_actor_id() IS NOT NULL
+     ) THEN
+    RAISE EXCEPTION 'CHAT_THREAD_UPDATE_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW."autoCloseWarnedAt" IS DISTINCT FROM OLD."autoCloseWarnedAt"
+     AND NOT (cartlify.is_admin() AND cartlify.current_actor_id() IS NULL) THEN
+    RAISE EXCEPTION 'CHAT_THREAD_UPDATE_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
 
   IF (
@@ -5815,6 +6543,14 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  -- anonymize_admin_audit_person and the cleanups of the terms: the data of a person in the
+  -- changes become the word anonymized, nothing else of the line changes
+  IF current_user = 'cartlify_owner'
+     AND NEW.meta IS NOT DISTINCT FROM cartlify.audit_meta_anonymized(OLD.meta)
+     AND to_jsonb(NEW) - 'meta' = to_jsonb(OLD) - 'meta' THEN
+    RETURN NEW;
+  END IF;
+
   RAISE EXCEPTION 'ADMIN_AUDIT_LOG_APPEND_ONLY' USING ERRCODE = '42501';
 END;
 $$;
@@ -6160,6 +6896,9 @@ BEGIN
       v_valid := v_whole AND v_number > 0;
     WHEN 'paymentPageMinutes' THEN
       v_valid := v_whole AND v_number > 0;
+    WHEN 'chatAutoCloseMinutes' THEN
+      -- a chat of the support the customer gives no answer in closes after these minutes, up to a day
+      v_valid := v_whole AND v_number BETWEEN 1 AND 1440;
     WHEN 'reviewCheckEnabled' THEN
       v_valid := v_type = 'boolean';
     WHEN 'avatarRemovalsLimit', 'reviewRemovalsLimit' THEN
@@ -8633,7 +9372,8 @@ $$;
 -- order when all of it is back; the reason refused (a shipped order, basis withdrawal) takes whatever is left of the
 -- order (RETURN_REASON_INVALID for the other basis, RETURN_ORDER_NOT_RETURNABLE for the other status),
 -- whatever the right of withdrawal of its items, with the moment of the admin (RETURN_STATED_AT_INVALID
--- without it or before the send). The system makes a statement of its own (source system, basis
+-- without it or before the send). The reason not_delivered (an admin, basis other, a sent order)
+-- names goods that never reached the buyer. The system makes a statement of its own (source system, basis
 -- other, only the reasons dispute_lost and provider_refund, which nobody else gives:
 -- RETURN_REASON_INVALID) for a paid order not sent whose money went back to the buyer another way:
 -- it takes whatever is left of the order and brings the goods back at once, as shop_cancel. A statement of the buyer for a paid order that was not sent brings
@@ -8812,6 +9552,15 @@ BEGIN
       RAISE EXCEPTION 'RETURN_REASON_INVALID';
     END IF;
     -- a sent order, or a paid one the carrier took a parcel of (decision 16 of the delivery)
+    IF v_status NOT IN ('paid', 'shipped') OR v_on_shelf THEN
+      RAISE EXCEPTION 'RETURN_ORDER_NOT_RETURNABLE';
+    END IF;
+  ELSIF p_reason = 'not_delivered' THEN
+    -- the shop: goods of a sent order that never reached the buyer (a parcel lost or coming back),
+    -- the buyer has nothing to send back
+    IF p_basis <> 'other' OR p_source <> 'admin' THEN
+      RAISE EXCEPTION 'RETURN_REASON_INVALID';
+    END IF;
     IF v_status NOT IN ('paid', 'shipped') OR v_on_shelf THEN
       RAISE EXCEPTION 'RETURN_ORDER_NOT_RETURNABLE';
     END IF;
@@ -15409,7 +16158,7 @@ WHEN (
 EXECUTE FUNCTION cartlify.users_drop_two_factor ();
 
 -- Guard of a new account: it never brings a right of an admin (to run the newsletters, to handle the
--- money). The policy of db/03 (users_insert) lets root insert an ADMIN and the system a verified
+-- money), a count of removals or a last login. The policy of db/03 (users_insert) lets root insert an ADMIN and the system a verified
 -- buyer, and the columns are off by default, but a statement may name them; a right is given
 -- afterwards, to an account that exists, by its function of the database for root
 -- (newsletter_set_manager, money_set_manager), and by nobody else.
@@ -15421,7 +16170,8 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  IF NEW."canManageNewsletters" OR NEW."canManageMoney" THEN
+  IF NEW."canManageNewsletters" OR NEW."canManageMoney"
+     OR NEW."avatarRemovals" <> 0 OR NEW."reviewRemovals" <> 0 OR NEW."lastLoginAt" IS NOT NULL THEN
     RAISE EXCEPTION 'USER_INSERT_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
 

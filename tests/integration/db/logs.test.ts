@@ -7,17 +7,17 @@ import { inRolledBackTx, type Actor, type DbSession } from '../../helpers/db.js'
 import { changedRows } from '../../helpers/dbOrders.js';
 import {
   closeSessions,
-  createLoginLog,
+  createAccountLog,
   createProduct,
   createUser,
   type TestProduct,
   type TestUser,
 } from '../../helpers/factories.js';
 
-// a log is history: login_logs, admin_audit_log and product_price_change_logs take a line once and
+// a log is history: account_log, admin_audit_log and product_price_change_logs take a line once and
 // no role of the app changes or deletes one (the data scripts of a superuser still clear them).
 // The one change: when an account is deleted, its logins take the email the account has now
-// (cartlify.anonymize_login_logs)
+// (cartlify.anonymize_account_log)
 
 const DAY = 86_400_000;
 
@@ -34,8 +34,8 @@ beforeAll(async () => {
   root = await createUser({ role: 'ROOT' });
   product = await createProduct({ price: 10 });
 
-  for (const days of [3, 1]) await createLoginLog(leaving, new Date(Date.now() - days * DAY));
-  await createLoginLog(user, new Date());
+  for (const days of [3, 1]) await createAccountLog(leaving, new Date(Date.now() - days * DAY));
+  await createAccountLog(user, new Date());
 });
 
 afterAll(async () => {
@@ -78,7 +78,7 @@ async function deleteAccount(db: DbSession, userId: number) {
 const loginsOf = async (db: DbSession, userId: number) => {
   await db.as({ role: 'ADMIN', userId: admin.id });
   return db.rows<{ email: string; ipAddress: string | null; createdAt: Date }>(
-    `select email, "ipAddress", "createdAt" from cartlify.login_logs where "userId" = $1 order by id`,
+    `select email, "ipAddress", "createdAt" from cartlify.account_log where "userId" = $1 order by id`,
     userId,
   );
 };
@@ -88,7 +88,7 @@ const anonymize = (db: DbSession, actor: Actor, userId: number) =>
     .as(actor)
     .then(() =>
       db.attempt<{ changed: number }>(
-        'select cartlify.anonymize_login_logs($1::int) as changed',
+        'select cartlify.anonymize_account_log($1::int) as changed',
         userId,
       ),
     );
@@ -136,7 +136,7 @@ describe('the logs', () => {
         await db.as(actor);
         result.push(
           await db.attempt(
-            'update cartlify.login_logs set email = $2 where "userId" = $1 returning id',
+            'update cartlify.account_log set email = $2 where "userId" = $1 returning id',
             leaving.id,
             email,
           ),
@@ -149,7 +149,7 @@ describe('the logs', () => {
   });
 });
 
-describe('cartlify.anonymize_login_logs', () => {
+describe('cartlify.anonymize_account_log', () => {
   it.each([
     ['root', asRoot],
     ['the system', asSystem],
@@ -202,7 +202,7 @@ describe('cartlify.anonymize_login_logs', () => {
 
     expect(outcome).toMatchObject({
       ok: false,
-      message: expect.stringContaining('LOGIN_LOGS_ANONYMIZE_FORBIDDEN'),
+      message: expect.stringContaining('ACCOUNT_LOG_ANONYMIZE_FORBIDDEN'),
     });
   });
 });

@@ -340,11 +340,24 @@ BEGIN
     -- a parcel of the delivery provider the carrier never took: an admin, root or the system
     'cartlify.void_order_parcel(integer)',
     'cartlify.expire_order_reservation(integer)',
-    -- logins of a deleted account: root or the system
-    'cartlify.anonymize_login_logs(integer)',
+    -- the account log: a line of the account itself, of a guest in the steps of a login or of the
+    -- system; the count of the failed logins on unknown emails; the lines of a deleted account (root
+    -- or the system)
+    'cartlify.log_account_event(integer, text, jsonb, text, text)',
+    'cartlify.log_failed_login_unknown()',
+    'cartlify.anonymize_account_log(integer)',
+    -- the system log: the system only; the access log: a signed-in admin or root, and the text
+    -- searched of a deleted account (root or the system)
+    'cartlify.log_system_action(text, cartlify."AuditEntityType", integer, cartlify."AuditAction", text, jsonb, cartlify."SystemOutcome", text)',
+    'cartlify.log_system_rejection(text, cartlify."AuditEntityType", text, text)',
+    'cartlify.log_person_access_card(integer, text, integer)',
+    'cartlify.log_person_access_list(text, jsonb, text, text, integer[])',
+    'cartlify.anonymize_person_access_search(integer)',
+    -- the data of a deleted account in the lines of the admin log about it (root or the system)
+    'cartlify.anonymize_admin_audit_person(integer)',
     -- cleanup of old data for the periodic tasks: the system only
     'cartlify.cleanup_user_tokens(integer)',
-    'cartlify.cleanup_login_log_addresses()',
+    'cartlify.cleanup_account_log_addresses()',
     'cartlify.cleanup_guest_data()',
     'cartlify.cleanup_deleted_accounts_chats()',
     'cartlify.cleanup_return_addresses()',
@@ -354,6 +367,12 @@ BEGIN
     'cartlify.cleanup_newsletter_pending()',
     'cartlify.cleanup_newsletter_consent()',
     'cartlify.cleanup_newsletter_recipients()',
+    -- the terms of the journals (JOURNAL_*_KEEP_DAYS): the system only
+    'cartlify.cleanup_admin_audit_log(integer)',
+    'cartlify.cleanup_account_log(integer)',
+    'cartlify.cleanup_system_log(integer)',
+    'cartlify.cleanup_person_access_log(integer)',
+    'cartlify.cleanup_price_change_log(integer)',
     -- admin only: the price journal, deliveries and write-offs of stock
     'cartlify.log_variant_price_change(integer, numeric, numeric, cartlify."PriceChangeMode", numeric, text, timestamp without time zone)',
     'cartlify.receive_variant_batch(uuid, integer, cartlify."StockSource", integer, numeric, date, text, text, text, text)',
@@ -388,7 +407,7 @@ BEGIN
     'cartlify.close_return_without_refund(integer, integer[], cartlify."ReturnCloseCode", text)',
     'cartlify.variant_expired_units(integer)',
     'cartlify.units_sold_in_period(timestamp without time zone, timestamp without time zone)',
-    'cartlify.log_admin_action(integer, cartlify."Role", cartlify."AdminAuditEntityType", integer, cartlify."AdminAuditAction", text, jsonb)',
+    'cartlify.log_admin_action(integer, cartlify."Role", cartlify."AuditEntityType", integer, cartlify."AuditAction", text, jsonb)',
     -- the shape of the value of a setting of the data of the shop (db/06, shop_settings_value_chk):
     -- a CHECK constraint cannot hold a subquery, these run instead, as the role that writes the
     -- row (shop_settings_insert, db/03)

@@ -15,7 +15,7 @@ import {
   type TestUser,
 } from '../../helpers/factories.js';
 
-// the rows of users, user_tokens and login_logs under each role. A user reads and changes the
+// the rows of users, user_tokens and account_log under each role. A user reads and changes the
 // own profile, never the own role, email, verification or deletion; root changes any account
 // and alone deletes one. A user keeps the own sessions; the links of the mails come from the
 // system. A login line is written once and stays as it is
@@ -820,18 +820,19 @@ describe('the cleanup of old tokens', () => {
 });
 
 describe('login logs', () => {
-  const insertLogin = (db: DbSession, user: TestUser) =>
-    db.attempt(
-      `insert into cartlify.login_logs ("userId", email, role, event) values ($1, $2, 'USER', 'login.password') returning id`,
-      user.id,
-      user.email,
-    );
-
+  // the account writes the line of its own login, the way the app does (log_account_event)
   const loginOf = async (db: DbSession, user: TestUser) => {
     await db.as(asUser(user));
-    const outcome = await insertLogin(db, user);
+    const outcome = await db.attempt(
+      `select 1 as done from cartlify.log_account_event($1::int, 'login.password', null, null, null)`,
+      user.id,
+    );
     if (!outcome.ok) throw new Error(`a login line was refused: ${outcome.message}`);
-    return (outcome.rows[0] as { id: number }).id;
+    const [line] = await db.rows<{ id: number }>(
+      'select id from cartlify.account_log where "userId" = $1 order by id desc limit 1',
+      user.id,
+    );
+    return line!.id;
   };
 
   it('shows a user only the own logins, an admin every one', async () => {
@@ -842,7 +843,7 @@ describe('login logs', () => {
       const seen = async () =>
         (
           await db.rows<{ id: number }>(
-            'select id from cartlify.login_logs where id = any($1::int[]) order by id',
+            'select id from cartlify.account_log where id = any($1::int[]) order by id',
             ids,
           )
         ).map((row) => row.id);
@@ -860,10 +861,16 @@ describe('login logs', () => {
   it('lets a user write the own login, not one of another user', async () => {
     const outcome = await inRolledBackTx(async (db) => {
       await db.as(asUser(owner));
-      return insertLogin(db, other);
+      return db.attempt(
+        `select 1 as done from cartlify.log_account_event($1::int, 'login.password', null, null, null)`,
+        other.id,
+      );
     });
 
-    expect(outcome.ok).toBe(false);
+    expect(outcome).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('ACCOUNT_LOG_FORBIDDEN'),
+    });
   });
 
   it.each([
@@ -876,10 +883,13 @@ describe('login logs', () => {
       await db.as(actor(owner));
       return {
         update: await db.attempt(
-          `update cartlify.login_logs set "ipAddress" = '203.0.113.1' where id = $1 returning id`,
+          `update cartlify.account_log set "ipAddress" = '203.0.113.1' where id = $1 returning id`,
           id,
         ),
-        removal: await db.attempt('delete from cartlify.login_logs where id = $1 returning id', id),
+        removal: await db.attempt(
+          'delete from cartlify.account_log where id = $1 returning id',
+          id,
+        ),
       };
     });
 

@@ -152,6 +152,27 @@ const call = (db: DbSession, fn: string) =>
   db.attempt<Record<string, unknown>>(`select * from cartlify.${fn}()`);
 
 // the system runs a cleanup; the row it gives back
+// a line of the admin log about an order, the way an admin writes one, and its changes later
+const auditLineOf = async (db: DbSession, orderId: number, changes: unknown[]) => {
+  await db.as(adminActor());
+  await db.rows(
+    `select 1 as done from cartlify.log_admin_action($1::int, 'ADMIN'::cartlify."Role", 'order'::cartlify."AuditEntityType", $2::int, 'OTHER'::cartlify."AuditAction", 'other.retention_test', $3::jsonb)`,
+    admin.id,
+    orderId,
+    JSON.stringify(changes),
+  );
+};
+
+const auditMetaOf = async (db: DbSession, orderId: number) => {
+  await db.as(rootActor());
+  return (
+    await db.rows<{ meta: unknown }>(
+      `select meta from cartlify.admin_audit_log where event = 'other.retention_test' and "entityId" = $1 order by id`,
+      orderId,
+    )
+  ).map((row) => row.meta);
+};
+
 async function cleanup(db: DbSession, fn: string) {
   await db.as(asSystem());
   const outcome = await call(db, fn);
@@ -180,7 +201,7 @@ async function inRoundedTx<T>(fn: (db: DbSession) => Promise<T>): Promise<T> {
 }
 
 describe.each([
-  ['cleanup_login_log_addresses'],
+  ['cleanup_account_log_addresses'],
   ['cleanup_guest_data'],
   ['cleanup_deleted_accounts_chats'],
   ['cleanup_return_addresses'],
@@ -217,12 +238,17 @@ describe.each([
   });
 });
 
-describe('cartlify.cleanup_login_log_addresses', () => {
-  // a login line of the user, written the way a login writes it, some days ago
+describe('cartlify.cleanup_account_log_addresses', () => {
+  // only the functions of the database write the account log, with the time of now: a login of some
+  // days ago is put in by the superuser of the test container, the rest of the test runs in the same
+  // transaction (the clean-up is a function of the owner, its policies and guards apply as ever)
+  const inLoginsTx = <T>(fn: (db: DbSession) => Promise<T>) =>
+    inSuperuserTx((owner) => fn(asDbSession(owner)));
+
+  // a login line of the user, the way a login writes it, some days ago
   const loginOf = async (db: DbSession, days: number, minutes = 0) => {
-    await db.as({ role: 'USER', userId: user.id });
     const [row] = await db.rows<{ id: number }>(
-      `insert into cartlify.login_logs ("userId", email, role, "ipAddress", "userAgent", event, "createdAt")
+      `insert into cartlify.account_log ("userId", email, role, "ipAddress", "userAgent", event, "createdAt")
        values ($1, $2, 'USER', '203.0.113.7', 'Test browser', 'login.password', ${daysAgo(days, minutes)})
        returning id`,
       user.id,
@@ -247,7 +273,7 @@ describe('cartlify.cleanup_login_log_addresses', () => {
     return db.rows<Line>(
       `select id, "userId", email, role::text as role, event::text as event, "ipAddress", "userAgent",
               "createdAt"::text as "createdAt"
-       from cartlify.login_logs where id = any($1::int[]) order by id`,
+       from cartlify.account_log where id = any($1::int[]) order by id`,
       ids,
     );
   };
@@ -259,13 +285,13 @@ describe('cartlify.cleanup_login_log_addresses', () => {
   const KEPT = ['203.0.113.7', 'Test browser'];
 
   it('forgets the address and the browser of the logins older than the term, the rest stays', async () => {
-    const { lines, before } = await inRolledBackTx(async (db) => {
+    const { lines, before } = await inLoginsTx(async (db) => {
       await publishPolicy(db, { loginAddresses: 90 });
       const old = await loginOf(db, 100);
       const recent = await loginOf(db, 80);
       const before = await linesOf(db, [old, recent]);
 
-      await cleanup(db, 'cleanup_login_log_addresses');
+      await cleanup(db, 'cleanup_account_log_addresses');
       return { lines: await linesOf(db, [old, recent]), before };
     });
 
@@ -275,12 +301,12 @@ describe('cartlify.cleanup_login_log_addresses', () => {
 
   // the line is history: who logged in, when, with which role stay, only the two fields are emptied
   it('keeps the line itself: who, when and with which role', async () => {
-    const { before, after } = await inRolledBackTx(async (db) => {
+    const { before, after } = await inLoginsTx(async (db) => {
       await publishPolicy(db, { loginAddresses: 90 });
       const old = await loginOf(db, 100);
       const before = await linesOf(db, [old]);
 
-      await cleanup(db, 'cleanup_login_log_addresses');
+      await cleanup(db, 'cleanup_account_log_addresses');
       return { before, after: await linesOf(db, [old]) };
     });
 
@@ -289,12 +315,12 @@ describe('cartlify.cleanup_login_log_addresses', () => {
 
   // cleaned a day before the term ends: a task that runs once a day never cleans late
   it('cleans a day before the term ends, a minute short of that it waits', async () => {
-    const addresses = await inRolledBackTx(async (db) => {
+    const addresses = await inLoginsTx(async (db) => {
       await publishPolicy(db, { loginAddresses: 90 });
       const due = await loginOf(db, 89, 1);
       const notYet = await loginOf(db, 89, -1);
 
-      await cleanup(db, 'cleanup_login_log_addresses');
+      await cleanup(db, 'cleanup_account_log_addresses');
       return addressesOf(db, [due, notYet]);
     });
 
@@ -302,11 +328,11 @@ describe('cartlify.cleanup_login_log_addresses', () => {
   });
 
   it('cleans at once with a term of one day', async () => {
-    const addresses = await inRolledBackTx(async (db) => {
+    const addresses = await inLoginsTx(async (db) => {
       await publishPolicy(db, { loginAddresses: 1 });
       const today = await loginOf(db, 0, 1);
 
-      await cleanup(db, 'cleanup_login_log_addresses');
+      await cleanup(db, 'cleanup_account_log_addresses');
       return addressesOf(db, [today]);
     });
 
@@ -314,12 +340,12 @@ describe('cartlify.cleanup_login_log_addresses', () => {
   });
 
   it('keeps a login of today with a term of two days, and cleans one of yesterday', async () => {
-    const addresses = await inRolledBackTx(async (db) => {
+    const addresses = await inLoginsTx(async (db) => {
       await publishPolicy(db, { loginAddresses: 2 });
       const today = await loginOf(db, 0, 1);
       const yesterday = await loginOf(db, 1, 1);
 
-      await cleanup(db, 'cleanup_login_log_addresses');
+      await cleanup(db, 'cleanup_account_log_addresses');
       return addressesOf(db, [today, yesterday]);
     });
 
@@ -334,12 +360,12 @@ describe('cartlify.cleanup_login_log_addresses', () => {
   ])(
     'follows the newest version for a login from before the first one, %s term there',
     async (_case, first, newest, expected) => {
-      const addresses = await inRolledBackTx(async (db) => {
+      const addresses = await inLoginsTx(async (db) => {
         await publishPolicy(db, { loginAddresses: first });
         await publishPolicy(db, { loginAddresses: newest });
         const old = await loginOf(db, 100);
 
-        await cleanup(db, 'cleanup_login_log_addresses');
+        await cleanup(db, 'cleanup_account_log_addresses');
         return addressesOf(db, [old]);
       });
 
@@ -348,14 +374,14 @@ describe('cartlify.cleanup_login_log_addresses', () => {
   );
 
   it('says how many lines it emptied, and has none to empty the second time', async () => {
-    const counts = await inRolledBackTx(async (db) => {
+    const counts = await inLoginsTx(async (db) => {
       await publishPolicy(db, { loginAddresses: 90 });
       await loginOf(db, 100);
       await loginOf(db, 120);
       await loginOf(db, 10);
 
-      const first = await cleaned(db, 'cleanup_login_log_addresses');
-      return { first, second: await cleaned(db, 'cleanup_login_log_addresses') };
+      const first = await cleaned(db, 'cleanup_account_log_addresses');
+      return { first, second: await cleaned(db, 'cleanup_account_log_addresses') };
     });
 
     expect(counts.first).toBeGreaterThanOrEqual(2);
@@ -365,10 +391,18 @@ describe('cartlify.cleanup_login_log_addresses', () => {
   // the log stays history: the cleanup is the one way to empty these two fields, nothing else
   it('gives no role of the app a way to change a login line itself', async () => {
     const outcome = await inRolledBackTx(async (db) => {
-      const id = await loginOf(db, 91);
+      await db.as({ role: 'USER', userId: user.id });
+      await db.rows(
+        `select 1 as done from cartlify.log_account_event($1::int, 'login.password', null, '203.0.113.7', 'Test browser')`,
+        user.id,
+      );
+      const [{ id }] = await db.rows<{ id: number }>(
+        'select id from cartlify.account_log where "userId" = $1 order by id desc limit 1',
+        user.id,
+      );
       await db.as(asSystem());
       return db.attempt(
-        'update cartlify.login_logs set "ipAddress" = null where id = $1 returning id',
+        'update cartlify.account_log set "ipAddress" = null where id = $1 returning id',
         id,
       );
     });
@@ -568,7 +602,7 @@ describe('cartlify.cleanup_deleted_accounts_chats', () => {
     );
     await db.as(rootActor());
     await db.rows(
-      `update cartlify.chat_threads set status = 'closed' where id = $1::uuid`,
+      `update cartlify.chat_threads set status = 'closed', "closedAt" = ${NOW} where id = $1::uuid`,
       threadId,
     );
     return threadId;
@@ -1034,8 +1068,8 @@ describe('cartlify.cleanup_return_addresses', () => {
       );
       await db.rows(
         `select 1 as done from cartlify.log_admin_action(
-           $1::int, $2::cartlify."Role", 'order'::cartlify."AdminAuditEntityType", $3::int,
-           'OTHER'::cartlify."AdminAuditAction", 'return.create', $4::jsonb
+           $1::int, $2::cartlify."Role", 'order'::cartlify."AuditEntityType", $3::int,
+           'OTHER'::cartlify."AuditAction", 'return.create', $4::jsonb
          )`,
         who.id,
         who.role,
@@ -1341,6 +1375,41 @@ describe('cartlify.cleanup_return_personal', () => {
     expect(result.after).toEqual(anonymised(result.before, result.returnId));
   });
 
+  // the words of the statement in the admin log go with it, the lines of the other statements stay
+  it('takes the words of the statement out of its lines in the admin log', async () => {
+    const result = await inRoundedTx(async (db) => {
+      await publishPolicy(db, { returnPersonal: 1 });
+      const returnId = await fullStatement(db);
+      await db.as(rootActor());
+      const [row] = await db.rows<{ orderId: number }>(
+        'select "orderId" from cartlify.returns where id = $1',
+        returnId,
+      );
+      await auditLineOf(db, row!.orderId, [
+        { field: 'returnId', old: null, new: returnId },
+        { field: 'description', old: null, new: 'My address is Main street 1.' },
+      ]);
+      await auditLineOf(db, row!.orderId, [
+        { field: 'returnId', old: null, new: returnId + 100000 },
+        { field: 'description', old: null, new: 'Another statement' },
+      ]);
+
+      await cleanup(db, 'cleanup_return_personal');
+      return { returnId, meta: await auditMetaOf(db, row!.orderId) };
+    });
+
+    expect(result.meta).toEqual([
+      [
+        { field: 'returnId', old: null, new: result.returnId },
+        { field: 'description', old: null, new: 'anonymized' },
+      ],
+      [
+        { field: 'returnId', old: null, new: result.returnId + 100000 },
+        { field: 'description', old: null, new: 'Another statement' },
+      ],
+    ]);
+  });
+
   it('makes up only the notes that are there: a parcel without a number and a statement without a note get none', async () => {
     const result = await inRoundedTx(async (db) => {
       await publishPolicy(db, { returnPersonal: 1 });
@@ -1584,13 +1653,30 @@ describe('cartlify.cleanup_deleted_accounts_recipients', () => {
       const statuses = await statusesOf(db, ids);
       await markDeleted(db, leaver, daysAgo(40));
       const before = await deliveriesOf(db, ids);
+      await auditLineOf(db, orders.waiting, [
+        { field: 'recipientPhone', old: '+380501234567', new: '+380501234568' },
+        { field: 'country', old: 'UA', new: 'UA' },
+      ]);
 
       await cleanup(db, 'cleanup_deleted_accounts_recipients');
-      return { ids, statuses, before, after: await deliveriesOf(db, ids) };
+      return {
+        ids,
+        statuses,
+        before,
+        after: await deliveriesOf(db, ids),
+        meta: await auditMetaOf(db, orders.waiting),
+      };
     });
 
     // none of them is paid or on its way
     expect(result.statuses).toEqual(['waiting', 'waiting', 'cancelled', 'pending']);
+    // the recipient corrected by an admin goes from the admin log with it
+    expect(result.meta).toEqual([
+      [
+        { field: 'recipientPhone', old: 'anonymized', new: 'anonymized' },
+        { field: 'country', old: 'UA', new: 'UA' },
+      ],
+    ]);
     // a recipient with a name, a phone and an address is there before
     expect(result.before.map((row) => [row.recipientFirstName, row.recipientPhone])).toEqual(
       result.before.map(() => ['Anna', '+380501234567']),
