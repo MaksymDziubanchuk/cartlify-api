@@ -163,6 +163,20 @@ describe('PUT /api/root/shop-settings', () => {
     expect(written.json()).toMatchObject({ shopName });
     expect((await currentValues()).shopName).toBe(shopName);
     expect(await rowCount()).toBe(total + 1);
+    // the write of root is a line of the admin log with the setting it changed
+    const [line] = await asAdmin((tx) =>
+      tx.adminAuditLog.findMany({
+        where: { actorId: root.id, event: 'shop_settings.update' },
+        orderBy: { id: 'desc' },
+        take: 1,
+        select: { entityType: true, action: true, meta: true },
+      }),
+    );
+    expect(line).toMatchObject({
+      entityType: 'shop_settings',
+      action: 'SHOP_SETTINGS_CHANGE',
+      meta: [{ field: 'shopName', old: values.shopName, new: shopName }],
+    });
 
     // this file is the only one allowed to change the data of the whole shop; it leaves the name
     // as it found it, so a mail test elsewhere that names the shop by its default is not fooled by

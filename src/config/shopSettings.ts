@@ -2,6 +2,8 @@ import { Prisma } from '@prisma/client';
 
 import { tx } from '@db/client.js';
 import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
+import { writeAdminAuditLog, type AuditChange } from '@db/adminAudit.helper.js';
+import type { AuditEvent, WrittenEvent } from './journalEvents.js';
 
 import { AVAILABLE_LOCALES } from './locales.js';
 import { isDeliveryMethodName, type DeliveryMethodName } from './deliveryMethods.js';
@@ -48,6 +50,7 @@ export type ShopSettingsValues = {
 
   reservationMinutes: number;
   paymentPageMinutes: number;
+  chatAutoCloseMinutes: number;
 
   reviewCheckEnabled: boolean;
   avatarRemovalsLimit: number;
@@ -113,6 +116,7 @@ export const SHOP_SETTING_KEYS = [
   'logoPublicId',
   'reservationMinutes',
   'paymentPageMinutes',
+  'chatAutoCloseMinutes',
   'reviewCheckEnabled',
   'avatarRemovalsLimit',
   'reviewRemovalsLimit',
@@ -177,6 +181,7 @@ export const WRITABLE_SHOP_SETTINGS_FIELDS = [
   'emailReplyTo',
   'reservationMinutes',
   'paymentPageMinutes',
+  'chatAutoCloseMinutes',
   'reviewCheckEnabled',
   'avatarRemovalsLimit',
   'reviewRemovalsLimit',
@@ -220,6 +225,7 @@ const DEFAULTS: Partial<ShopSettingsValues> = {
   emailReplyTo: '',
   reservationMinutes: 15,
   paymentPageMinutes: 30,
+  chatAutoCloseMinutes: 15,
   reviewCheckEnabled: true,
   avatarRemovalsLimit: 5,
   reviewRemovalsLimit: 5,
@@ -426,19 +432,41 @@ export async function loadShopSettings(): Promise<void> {
 // at once, docs/taxes.md): countries, when given, writes them first, the values may follow from the
 // settings before the write, and the check sees the countries as the transaction leaves them. The
 // memory of both is set once the transaction committed
+// The line of the admin log a write of root keeps, in the same transaction: what it is about, the
+// changes the step of the countries gave (a country, a tax group) and every setting it changed
+export type SettingsAudit = {
+  entityType: 'shop_settings' | 'tax_country' | 'tax_group';
+  action: 'SHOP_SETTINGS_CHANGE' | 'TAX_CHANGE';
+  event: WrittenEvent<AuditEvent>;
+};
+
+// what the step of the countries tells the line of the admin log: the id of the thing (a new tax
+// group has it only then) and what changed in it
+export type CountriesChange = { entityId?: number | null; changes: AuditChange[] };
+
+const SETTINGS_AUDIT: SettingsAudit = {
+  entityType: 'shop_settings',
+  action: 'SHOP_SETTINGS_CHANGE',
+  event: 'shop_settings.update',
+};
+
 async function writeSettings(args: {
   actorId: UserId;
   values:
     Partial<ShopSettingsValues> | ((previous: ShopSettingsValues) => Partial<ShopSettingsValues>);
   check?: (next: ShopSettingsValues, countries: ShopCountriesState) => void;
-  countries?: (db: Prisma.TransactionClient, previous: ShopSettingsValues) => Promise<void>;
+  countries?: (
+    db: Prisma.TransactionClient,
+    previous: ShopSettingsValues,
+  ) => Promise<CountriesChange | void>;
+  audit?: SettingsAudit;
 }): Promise<{ settings: ShopSettingsValues; previous: ShopSettingsValues }> {
   const written = await tx(async (db) => {
     await setUserContext(db, { userId: args.actorId, role: 'ROOT' });
     await db.$executeRaw`select pg_advisory_xact_lock(hashtext('cartlify.shop_settings'))`;
 
     const previous = valuesOf(await currentRowsOf(db));
-    if (args.countries) await args.countries(db, previous);
+    const countriesChange = args.countries ? await args.countries(db, previous) : undefined;
     const countries = await readShopCountries(db);
     const values = typeof args.values === 'function' ? args.values(previous) : args.values;
     const settings = { ...previous, ...values };
@@ -461,6 +489,20 @@ async function writeSettings(args: {
       await db.$executeRaw`select * from cartlify.newsletter_reset_locale(${locale})`;
     }
 
+    const audit = args.audit ?? SETTINGS_AUDIT;
+    await writeAdminAuditLog(db, {
+      actorId: args.actorId,
+      actorRole: 'ROOT',
+      entityType: audit.entityType,
+      entityId: countriesChange ? (countriesChange.entityId ?? null) : null,
+      action: audit.action,
+      event: audit.event,
+      changes: [
+        ...(countriesChange ? countriesChange.changes : []),
+        ...changed.map((key) => ({ field: key, old: previous[key], new: settings[key] })),
+      ],
+    });
+
     return { settings, previous, countries };
   });
 
@@ -477,7 +519,11 @@ export async function writeShopSettings(args: {
     | Partial<WritableShopSettings>
     | ((previous: ShopSettingsValues) => Partial<WritableShopSettings>);
   check?: (next: ShopSettingsValues, countries: ShopCountriesState) => void;
-  countries?: (db: Prisma.TransactionClient, previous: ShopSettingsValues) => Promise<void>;
+  countries?: (
+    db: Prisma.TransactionClient,
+    previous: ShopSettingsValues,
+  ) => Promise<CountriesChange | void>;
+  audit?: SettingsAudit;
 }): Promise<ShopSettingsValues> {
   return (await writeSettings(args)).settings;
 }
@@ -493,6 +539,7 @@ export async function writeShopLogo(args: {
   const { settings, previous } = await writeSettings({
     actorId: args.actorId,
     values: { logoUrl: args.logoUrl, logoPublicId: args.logoPublicId },
+    audit: { ...SETTINGS_AUDIT, event: 'shop_settings.logo' },
   });
   return { settings, oldLogoPublicId: previous.logoPublicId };
 }

@@ -301,5 +301,21 @@ describe('the tax groups', () => {
     const removed = await call('DELETE', `/api/root/tax-groups/${group.id}`);
     expect(removed.statusCode).toBe(204);
     expect(shopCountry(FR)!.rates.some((r) => r.group === group.id)).toBe(false);
+
+    // each step of root is a line of the admin log about the group, the refused ones none
+    const lines = await asAdmin((tx) =>
+      tx.adminAuditLog.findMany({
+        where: { entityType: 'tax_group', entityId: group.id },
+        orderBy: { id: 'asc' },
+        select: { actorId: true, action: true, event: true },
+      }),
+    );
+    expect(lines).toEqual(
+      ['tax.group_create', 'tax.group_rename', 'tax.group_delete'].map((event) => ({
+        actorId: root.id,
+        action: 'TAX_CHANGE',
+        event,
+      })),
+    );
   });
 });
