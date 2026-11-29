@@ -223,10 +223,17 @@ async function eraseAccount(
 
       await setUserContext(db, { userId: systemActorId, role: 'ROOT' });
 
-      // open chats leave the admin queue, the messages stay
+      // open chats leave the admin queue, the messages stay; a chat closed with its account has a
+      // time and no outcome (no one closed it)
       await db.chatThread.updateMany({
         where: { userId, status: 'open' },
-        data: { status: 'closed', unreadCount: 0, adminRequestedAt: null, adminUnreadSince: null },
+        data: {
+          status: 'closed',
+          closedAt: new Date(),
+          unreadCount: 0,
+          adminRequestedAt: null,
+          adminUnreadSince: null,
+        },
       });
 
       // every session ends, and the second step of the login of an admin with it (the secret, the
@@ -263,8 +270,16 @@ async function eraseAccount(
         select: { id: true },
       });
 
-      // the logins of the account take the email it has now; the rest of the log stays as it is
-      await db.$executeRaw`select cartlify.anonymize_login_logs(${userId}::int)`;
+      // the lines of the account log take the email the account has now; the rest of the log stays
+      // as it is
+      await db.$executeRaw`select cartlify.anonymize_account_log(${userId}::int)`;
+      // the avatar, the words of its reviews taken down and the notes on its chats in the admin log;
+      // the lines of its orders and statements follow the terms of the privacy policy
+      await db.$executeRaw`select cartlify.anonymize_admin_audit_person(${userId}::int)`;
+
+      // a text an admin searched in a list that found the account may be its email or phone: it goes
+      // from the access log, who saw the account stays
+      await db.$executeRaw`select cartlify.anonymize_person_access_search(${userId}::int)`;
 
       // the heaviest step of root keeps a line in the admin log, with nothing of the person in
       // it; the user who deletes their own account is no admin and writes none

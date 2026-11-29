@@ -16,7 +16,7 @@ import { asAdmin } from '../../../helpers/db.js';
 import { resetShopSettings, setShopSettings } from '../../../helpers/shopSettings.js';
 import {
   closeSessions,
-  createLoginLog,
+  createAccountLog,
   createProduct,
   createUser,
   stockOf,
@@ -48,7 +48,7 @@ const newUser = async (opts: Parameters<typeof createUser>[0] = {}) => {
 // an account of google with a login the given time ago
 const newGoogleUser = async (loggedInAgoMs: number | null) => {
   const user = await newUser({ authProvider: 'GOOGLE', providerSub: `google-${uniqueTag()}` });
-  if (loggedInAgoMs !== null) await createLoginLog(user, new Date(Date.now() - loggedInAgoMs));
+  if (loggedInAgoMs !== null) await createAccountLog(user, new Date(Date.now() - loggedInAgoMs));
   return user;
 };
 
