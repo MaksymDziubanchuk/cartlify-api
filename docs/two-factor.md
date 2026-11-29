@@ -68,10 +68,14 @@ name and the dates), never the secret or the codes.
 
 ## The journals and the mails
 
-The admin journal (`OTHER`, the entity is the account): `two_factor.enable`, `two_factor.replace`,
-`two_factor.recovery_login`, `two_factor.recovery_renew`, `two_factor.device_forget`,
-`two_factor.reset`. The login journal gets its line when the session opens, with the event of the
-first step (`login.password`, `login.google`, ...).
+The account log keeps what an account does to its own second step: `two_factor.enable`,
+`two_factor.replace`, `two_factor.recovery_login` (with the codes left and the session),
+`two_factor.recovery_renew`, `two_factor.device_forget`, and a wrong code
+(`two_factor.failed_code`). The admin log keeps what root does: `two_factor.reset`. The account log
+gets the line of the login when the session opens, with the event of the first step
+(`login.password`, `login.google`, ...). The last login with a recovery code and its session stay on
+the row of the second step, so a term of the journal changes nothing of the login
+([Journals](journals.md)).
 
 The owner gets a mail when a recovery code lets a login in (with the codes left) and when root
 resets the second step.
