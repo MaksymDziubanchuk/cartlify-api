@@ -7,7 +7,14 @@
 {{/reasonLine}}{{#extendedLine}}{{extendedLine}}
 {{/extendedLine}}
 {{#items}}- {{name}} x {{quantity}}
-{{/items}}{{#note}}
+{{/items}}{{#sendBack}}
+{{sendBackLine}}
+{{addressLine}}
+{{#payerLine}}{{payerLine}}
+{{/payerLine}}{{proofLine}}
+{{/sendBack}}
+{{moneyLine}}
+{{#note}}
 {{noteLabel}}: {{note}}
 {{/note}}
 {{seeOrderTxt}}

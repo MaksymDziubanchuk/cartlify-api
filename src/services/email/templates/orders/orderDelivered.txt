@@ -4,7 +4,9 @@
 {{/items}}
 {{#deliveryLine}}{{deliveryLabel}}: {{deliveryLine}}
 {{/deliveryLine}}{{totalHeader}}: {{total}}
-{{#noRightLine}}
+{{#restLine}}
+{{restLine}}
+{{/restLine}}{{#noRightLine}}
 {{noRightLine}}
 {{/noRightLine}}{{#noRightItems}}- {{name}}: {{reason}}
 {{/noRightItems}}{{#shippingAddress}}{{deliveredToLabel}}: {{shippingAddress}}

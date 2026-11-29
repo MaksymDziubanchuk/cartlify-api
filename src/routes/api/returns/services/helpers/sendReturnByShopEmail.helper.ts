@@ -9,6 +9,7 @@ import { webPageUrl } from '@helpers/webOrigin.js';
 import { sendEmail } from '@routes/api/auth/services/helpers/sendEmail.helper.js';
 import { itemNameOf } from '@routes/api/orders/services/helpers/itemName.helper.js';
 import { buildReturnByShopTemplate } from '@services/email/templates/returns/returnByShop.template.js';
+import { shopCurrency } from '@providers/payments/index.js';
 
 export type ReturnMailLogger = {
   warn: (obj: unknown, msg?: string) => void;
@@ -46,6 +47,7 @@ function loadReturn(returnId: number) {
       orderBy: { id: 'asc' },
       select: {
         quantity: true,
+        amount: true,
         orderItem: {
           select: { productName: true, variantId: true, product: { select: { name: true } } },
         },
@@ -54,10 +56,26 @@ function loadReturn(returnId: number) {
 
     const buyer = await tx.order.findUnique({
       where: { id: row.orderId },
-      select: { user: { select: { deletedAt: true, name: true, locale: true } } },
+      select: {
+        returnShippingPaidBy: true,
+        user: { select: { deletedAt: true, name: true, locale: true } },
+      },
     });
 
-    return { ...row, items, buyer: buyer?.user ?? null };
+    // the address the goods go back to is the one of the contract in force now
+    const contract = await tx.legalDocument.findFirst({
+      where: { kind: 'contract' },
+      orderBy: { version: 'desc' },
+      select: { returnAddress: true },
+    });
+
+    return {
+      ...row,
+      items,
+      buyer: buyer?.user ?? null,
+      shippingPaidBy: buyer?.returnShippingPaidBy ?? null,
+      returnAddress: contract?.returnAddress ?? null,
+    };
   });
 }
 
@@ -93,6 +111,11 @@ export async function sendReturnByShopEmail(
       orderUrl: orderPage(row.orderId),
       items: [...units].map(([name, quantity]) => ({ name, quantity })),
       reason: row.reason,
+      // in cents, so the rows add up without float math
+      amount: row.items.reduce((sum, item) => sum + Math.round(Number(item.amount) * 100), 0) / 100,
+      currency: shopCurrency(),
+      returnAddress: row.returnAddress,
+      shippingPaidBy: row.shippingPaidBy,
       description: row.description,
       statedAt: row.statedAt,
       supportEmail: shopSettings().emailReplyTo,

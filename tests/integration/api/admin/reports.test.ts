@@ -85,6 +85,7 @@ const NO_KINDS = {
   damaged: NO_RETURNS,
   goodwill: NO_RETURNS,
   shop_cancel: NO_RETURNS,
+  not_delivered: NO_RETURNS,
   other: NO_RETURNS,
 };
 const NO_STOCK = {

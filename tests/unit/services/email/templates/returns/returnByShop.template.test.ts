@@ -17,6 +17,10 @@ const registered = (
     { name: 'Notebook', quantity: 1 },
   ],
   reason: 'defect',
+  amount: '59.90',
+  currency: 'eur',
+  returnAddress: 'Calle de la Paz 1, 46003 Valencia',
+  shippingPaidBy: 'buyer',
   statedAt: new Date('2026-11-02T10:05:00Z'),
   supportEmail: 'support@shop.example.com',
   ...overrides,
@@ -52,9 +56,14 @@ describe('buildReturnByShopTemplate', () => {
     expect(html).toContain(words);
   });
 
-  it('leaves the reason out when there is none to say', () => {
+  it('leaves the reason out when there is none to say, and for goods that never reached the buyer', () => {
     const { reason: _given, ...none } = registered();
-    for (const args of [none, registered({ reason: null }), registered({ reason: 'other' })]) {
+    for (const args of [
+      none,
+      registered({ reason: null }),
+      registered({ reason: 'other' }),
+      registered({ reason: 'not_delivered' }),
+    ]) {
       expect(buildReturnByShopTemplate(args).text).not.toContain('Reason:');
     }
   });
@@ -119,6 +128,42 @@ describe('buildReturnByShopTemplate', () => {
     expect(html).not.toContain('<script>');
     expect(html).not.toContain('<i>Anna</i>');
     expect(html).toContain('&lt;b&gt;Lamp&lt;/b&gt;');
+  });
+
+  // the buyer learns what comes next, never why: the money for goods they do not have, or the
+  // goods first
+  it.each(['not_delivered', 'refused', 'shop_cancel'] as const)(
+    'tells of the money and asks nothing back for %s',
+    (reason) => {
+      const { text, html } = buildReturnByShopTemplate(registered({ reason }));
+
+      expect(text).toContain(
+        'The money for these items, €59.90, goes back the way you paid. We will write to you again when we send it.',
+      );
+      expect(html).toContain('€59.90');
+      expect(text).not.toContain('Please send the goods back');
+    },
+  );
+
+  it.each(['defect', 'wrong_item', 'damaged', 'goodwill', 'other'] as const)(
+    'asks for the goods back first for %s: where, who pays, how to tell of the parcel',
+    (reason) => {
+      const { text } = buildReturnByShopTemplate(registered({ reason }));
+
+      expect(text).toContain('Please send the goods back to us.');
+      expect(text).toContain('Send them to: Calle de la Paz 1, 46003 Valencia');
+      expect(text).toContain('You pay the carrier for sending them back.');
+      expect(text).toContain('write the carrier and the number in your order');
+      expect(text).toContain(
+        'We send you the money for these items, €59.90, as soon as we receive the goods or the number of the parcel you sent them in.',
+      );
+    },
+  );
+
+  it('asks the buyer to write for the address when the contract has none', () => {
+    const { text } = buildReturnByShopTemplate(registered({ returnAddress: null }));
+
+    expect(text).toContain('Write to us for the address to send them to.');
   });
 
   it('greets the user by name, or without one', () => {

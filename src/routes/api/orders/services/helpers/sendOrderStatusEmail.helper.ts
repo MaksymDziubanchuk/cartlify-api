@@ -12,6 +12,7 @@ import { buildOrderDeliveredTemplate } from '@services/email/templates/orders/or
 import { sendEmail } from '@routes/api/auth/services/helpers/sendEmail.helper.js';
 import { sendOrderNoticeEmail } from './sendOrderNoticeEmail.helper.js';
 import { shopCurrency } from '@providers/payments/index.js';
+import { returnCodeOf } from '@helpers/returns.js';
 import { itemNameOf } from './itemName.helper.js';
 import { withdrawalEndsOf, withdrawalPeriodDaysOf } from './withdrawal.helper.js';
 
@@ -118,7 +119,55 @@ function loadOrder(orderId: number) {
       backOf.set(row.orderItemId, (backOf.get(row.orderItemId) ?? 0) + row.quantity);
     }
 
-    return { ...order, user, endsAt, backOf, shipments: sends };
+    // an order the delivery provider carried is delivered by its parcels: what the parcels that
+    // reached the buyer hold is what the buyer got (the others are lost or back at the shop, and a
+    // return holds their units); none for an order sent by hand
+    const parcels = await tx.orderShipment.findMany({
+      where: {
+        orderId,
+        returnId: null,
+        direction: 'to_buyer',
+        rolledBackAt: null,
+        providerParcelId: { not: null },
+        state: { notIn: ['void_pending', 'voided'] },
+      },
+      select: { id: true, state: true },
+    });
+    let reachedOf: Map<number, number> | null = null;
+    let restCodes: string[] = [];
+    if (parcels.length) {
+      const boxes = await tx.shipmentBox.findMany({
+        where: {
+          shipmentId: {
+            in: parcels.filter((one) => one.state === 'delivered').map((one) => one.id),
+          },
+        },
+        select: { items: true },
+      });
+      const reached = new Map<number, number>();
+      for (const box of boxes) {
+        for (const line of box.items as { orderItemId: number; quantity: number }[]) {
+          reached.set(line.orderItemId, (reached.get(line.orderItemId) ?? 0) + line.quantity);
+        }
+      }
+      reachedOf = reached;
+
+      // the returns that hold the units that did not reach the buyer, by their codes
+      const short = order.items
+        .filter((item) => (reached.get(item.id) ?? 0) < item.quantity)
+        .map((item) => item.id);
+      if (short.length) {
+        const rows = await tx.orderReturnItem.findMany({
+          where: { orderItemId: { in: short }, money: { not: 'refused' } },
+          select: { return: { select: { basis: true, number: true } } },
+        });
+        restCodes = [
+          ...new Set(rows.map((row) => returnCodeOf(row.return.basis, orderId, row.return.number))),
+        ].sort();
+      }
+    }
+
+    return { ...order, user, endsAt, backOf, shipments: sends, reachedOf, restCodes };
   });
 }
 
@@ -152,9 +201,16 @@ export async function sendOrderStatusEmail(
     }
 
     // what really travels (7.2): the units of each item less those statements brought back
-    // before, the price of the units that stay; an item all of whose units came back is no line
+    // before, the price of the units that stay; an item all of whose units came back is no line.
+    // An order the provider delivered by its parcels is what those that reached the buyer hold
+    const delivered = status === 'delivered' && order.reachedOf !== null;
     const sent = order.items
-      .map((item) => ({ item, units: item.quantity - (order.backOf.get(item.id) ?? 0) }))
+      .map((item) => ({
+        item,
+        units: delivered
+          ? (order.reachedOf!.get(item.id) ?? 0)
+          : item.quantity - (order.backOf.get(item.id) ?? 0),
+      }))
       .filter((line) => line.units > 0);
     const deliveryPrice =
       order.delivery && sendsToAddress(order.delivery.method)
@@ -165,12 +221,13 @@ export async function sendOrderStatusEmail(
         ? cents(line.item.totalPrice.toString())
         : cents(line.item.unitPrice.toString()) * line.units;
     // the total of an order nothing came back from is what was paid; otherwise what travels
-    const total = order.backOf.size
-      ? (
-          (sent.reduce((sum, line) => sum + priceCents(line), 0) + cents(deliveryPrice ?? '0')) /
-          100
-        ).toFixed(2)
-      : order.total.toString();
+    const total =
+      order.backOf.size || sent.some((line) => line.units !== line.item.quantity)
+        ? (
+            (sent.reduce((sum, line) => sum + priceCents(line), 0) + cents(deliveryPrice ?? '0')) /
+            100
+          ).toFixed(2)
+        : order.total.toString();
 
     const locale = mailLocaleOf(order.user.locale);
 
@@ -201,6 +258,7 @@ export async function sendOrderStatusEmail(
       currency: shopCurrency(),
       ...(order.user.name ? { userName: order.user.name } : {}),
       ...deliveryMailParts(order.delivery, locale),
+      ...(delivered && order.restCodes.length ? { restCodes: order.restCodes } : {}),
       ...(status === 'shipped' ? { parcels: order.shipments } : {}),
       // the link of the page of withdrawal, with the code of the order after the #
       withdrawalUrl: withdrawalLinkOf(order.id),

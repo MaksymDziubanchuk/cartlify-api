@@ -48,6 +48,17 @@
                   </tr>{{/items}}
                 </table>
 
+                {{#sendBack}}<div style="font-size:14px;color:#111827;line-height:1.5;margin:18px 0 0 0;">
+                  {{sendBackLine}}<br>
+                  {{addressLine}}
+                  {{#payerLine}}<br>{{payerLine}}{{/payerLine}}
+                  <br>{{proofLine}}
+                </div>{{/sendBack}}
+
+                <div style="font-size:14px;color:#111827;line-height:1.5;margin:18px 0 0 0;">
+                  {{moneyLine}}
+                </div>
+
                 {{#note}}<div style="font-size:14px;color:#111827;line-height:1.5;margin:18px 0 0 0;">
                   <span style="font-size:12px;color:#6b7280;">{{noteLabel}}</span><br>
                   {{note}}
