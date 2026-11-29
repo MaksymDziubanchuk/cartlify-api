@@ -23,8 +23,10 @@ let drafter: TestUser;
 let limitBefore: { count: number; days: number };
 
 const DAY = 24 * 60 * 60 * 1000;
-// a year of its own, far away and different for every run, as the tests of the routes take theirs
-const year = 2100 + Math.floor(Math.random() * 6000);
+// a year of its own, far away and different for every run, above the years every other file of the
+// newsletters draws (the schedule and the pass from 2100 to about 8200, the other flows from 8300 to
+// about 9800): their campaigns stay scheduled, and one in the window of the limit would hold this back
+const year = 9850 + Math.floor(Math.random() * 140);
 const start = Date.UTC(year, 5, 1, 12, 0, 0);
 const iso = (ms: number) => new Date(ms).toISOString();
 
