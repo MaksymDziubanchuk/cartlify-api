@@ -17,7 +17,7 @@ Current REST modules exposed by the application:
 - `api/orders/*`
 - `api/delivery/*` (the methods and the zones of the shop; `POST /api/delivery/shippypro/webhook` is the webhook ShippyPro posts the events of the parcels to, checked by the secret of the header `X-Webhook-Secret` and outside the request rate limit; see [delivery](delivery.md))
 - `api/reviews/*`
-- `api/admin/*` (the directory of manufacturers and persons responsible in the EU is `api/admin/parties`, the directory of documents is `api/admin/documents`, the directory of characteristics is `api/admin/attribute-groups`, `api/admin/attributes` and `api/admin/attributes/:attributeId/options`; the journals are `api/admin/audit-log`, `api/admin/stock-log`, `api/admin/money-log`, `api/admin/price-log`, `api/admin/login-log` and `api/admin/consent-log`, their events `api/admin/log-events`)
+- `api/admin/*` (the directory of manufacturers and persons responsible in the EU is `api/admin/parties`, the directory of documents is `api/admin/documents`, the directory of characteristics is `api/admin/attribute-groups`, `api/admin/attributes` and `api/admin/attributes/:attributeId/options`; the journals are `api/admin/audit-log`, `api/admin/stock-log`, `api/admin/money-log`, `api/admin/price-log`, `api/admin/account-log` and `api/admin/consent-log`, their events `api/admin/log-events`)
 - `api/root/*`
 - `api/chat/*`
 - `api/legal/*`
@@ -233,8 +233,9 @@ Main chat flow:
 2. The client connects to the WebSocket endpoint.
 3. The client joins a thread with a `thread:join` event.
 4. Messages are sent with `message:send`.
-5. New messages are broadcast as `message:new` events.
+5. New messages are broadcast as `message:new` events; a message of the server itself has `senderType: system` (an agent joined, the chat closes soon, the chat is closed).
 6. Read state is handled through `thread:read`.
+7. A closed chat is told with `thread:closed` (`{ threadId, closedAt }`); the client opens the current chat again and gets a new one with the assistant.
 
 Implemented chat behavior:
 
@@ -251,4 +252,6 @@ Implemented chat behavior:
 - the bot knows the orders of a signed-in customer, with their statements of withdrawal and return: whether the customer may still withdraw, until when, for which units, and where the money is; it never files or promises a return (the customer uses the button "Withdraw from the contract here" in the order) and leaves to an admin an order whose transfer of money failed, an order something holds from its sending and an order with an open dispute of its payment
 - the button "call an admin": when the bot cannot answer a user with a confirmed email (the model gives no answer, the limit of the shop or the limit of the customer is used up), `GET /api/chat/thread/current` has `adminCallAvailable: true` and the socket sends `thread:admin-call` (`{ threadId, available }`); `POST /api/chat/threads/{threadId}/call-admin` then gives the chat to the admins. The button comes back every time the bot is down and goes away when the bot answers again; the mark behind it lives 30 minutes in redis
 
-The side of the admins (the queue, the replies, the call of an admin) is covered by the integration tests of the chat and by a flow of a customer and an admin, like the rest of the API.
+- the close of a chat of the support with how it ended, a note of the staff and the order or the statement it went on with; the close by the system when the customer gives no answer (`chatAutoCloseMinutes`), with a warning before; the list of the own chats of the support in `GET /api/users/me` (`supportChats`) and the conversation as a text file (`GET /api/chat/threads/{threadId}/transcript`). The customer sees the assistant and the support, never the word "bot"
+
+The side of the admins (the queue, the replies, the call of an admin, the close) is covered by the integration tests of the chat and by a flow of a customer and an admin, like the rest of the API.

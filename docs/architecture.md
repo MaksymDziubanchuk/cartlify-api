@@ -19,30 +19,30 @@ Cartlify was built to demonstrate backend engineering decisions that are relevan
 
 ## Technology Stack
 
-| Area                          | Technologies                                                                                                                                   | Status      |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| Runtime                       | Node.js, TypeScript                                                                                                                            | Implemented |
-| Web framework                 | Fastify                                                                                                                                        | Implemented |
-| Database access               | PostgreSQL, Prisma                                                                                                                             | Implemented |
-| DB hardening layer            | raw SQL scripts for roles, schema, RLS, views, functions, triggers, indexes                                                                    | Implemented |
-| Authentication                | JWT, HttpOnly cookies, refresh flow, a second step for the admins and root ([two-factor](two-factor.md))                                       | Implemented |
-| Authorization                 | RBAC + PostgreSQL RLS context                                                                                                                  | Implemented |
-| API documentation             | Swagger / OpenAPI                                                                                                                              | Implemented |
-| Realtime chat                 | WebSocket chat endpoint and event-based messaging                                                                                              | Implemented |
-| AI assistant                  | OpenAI-powered chatbot service with product/support context                                                                                    | Implemented |
-| Payments                      | Stripe payment pages (card with Google Pay and Apple Pay, PayPal, Bizum) and webhook, a money journal, refunds, disputes followed to their end | Implemented |
-| Delivery                      | ShippyPro: the carriers priced for an address, the parcels with their labels, their voids and the events of the webhook                        | Implemented |
-| Taxes                         | the own tax of the shop: the tax of a sale by the country of the buyer, thresholds, invoices and credit notes in PDF, a VAT report             | Implemented |
-| Fiscal receipts               | fiskaly SIGN ES (Verifactu, Spain), or none for a shop whose sales need no receipt                                                             | Implemented |
-| Media                         | Cloudinary                                                                                                                                     | Implemented |
-| Email                         | SendGrid: a stream for the orders, one of its own for the newsletters                                                                          | Implemented |
-| Captcha                       | Cloudflare Turnstile on the forms that mail or open an account                                                                                 | Implemented |
-| OAuth                         | Google, GitHub, LinkedIn                                                                                                                       | Implemented |
-| Cache / background processing | Redis, order timeout worker, the money worker, the worker of the parcel voids, the worker of the receipts, the lock of the newsletter pass     | Implemented |
-| Internationalization          | i18next, a dictionary file per language (`src/locales/`)                                                                                       | Implemented |
-| Lint / formatting             | ESLint, Prettier                                                                                                                               | Implemented |
-| Testing                       | Jest unit and integration tests, PostgreSQL and Redis in Docker                                                                                | Implemented |
-| CI utilities                  | GitHub Actions for tests, DB migration, SQL execution and the check of the DB structure against its snapshot                                   | Implemented |
+| Area                          | Technologies                                                                                                                                                                       | Status      |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| Runtime                       | Node.js, TypeScript                                                                                                                                                                | Implemented |
+| Web framework                 | Fastify                                                                                                                                                                            | Implemented |
+| Database access               | PostgreSQL, Prisma                                                                                                                                                                 | Implemented |
+| DB hardening layer            | raw SQL scripts for roles, schema, RLS, views, functions, triggers, indexes                                                                                                        | Implemented |
+| Authentication                | JWT, HttpOnly cookies, refresh flow, a second step for the admins and root ([two-factor](two-factor.md))                                                                           | Implemented |
+| Authorization                 | RBAC + PostgreSQL RLS context                                                                                                                                                      | Implemented |
+| API documentation             | Swagger / OpenAPI                                                                                                                                                                  | Implemented |
+| Realtime chat                 | WebSocket chat endpoint and event-based messaging                                                                                                                                  | Implemented |
+| AI assistant                  | OpenAI-powered chatbot service with product/support context                                                                                                                        | Implemented |
+| Payments                      | Stripe payment pages (card with Google Pay and Apple Pay, PayPal, Bizum) and webhook, a money journal, refunds, disputes followed to their end                                     | Implemented |
+| Delivery                      | ShippyPro: the carriers priced for an address, the parcels with their labels, their voids and the events of the webhook                                                            | Implemented |
+| Taxes                         | the own tax of the shop: the tax of a sale by the country of the buyer, thresholds, invoices and credit notes in PDF, a VAT report                                                 | Implemented |
+| Fiscal receipts               | fiskaly SIGN ES (Verifactu, Spain), or none for a shop whose sales need no receipt                                                                                                 | Implemented |
+| Media                         | Cloudinary                                                                                                                                                                         | Implemented |
+| Email                         | SendGrid: a stream for the orders, one of its own for the newsletters                                                                                                              | Implemented |
+| Captcha                       | Cloudflare Turnstile on the forms that mail or open an account                                                                                                                     | Implemented |
+| OAuth                         | Google, GitHub, LinkedIn                                                                                                                                                           | Implemented |
+| Cache / background processing | Redis, order timeout worker, the money worker, the worker of the parcel voids, the worker of the receipts, the worker of the chats of the support, the lock of the newsletter pass | Implemented |
+| Internationalization          | i18next, a dictionary file per language (`src/locales/`)                                                                                                                           | Implemented |
+| Lint / formatting             | ESLint, Prettier                                                                                                                                                                   | Implemented |
+| Testing                       | Jest unit and integration tests, PostgreSQL and Redis in Docker                                                                                                                    | Implemented |
+| CI utilities                  | GitHub Actions for tests, DB migration, SQL execution and the check of the DB structure against its snapshot                                                                       | Implemented |
 
 ## Project Structure
 

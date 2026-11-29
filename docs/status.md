@@ -14,7 +14,8 @@
 | ↩️ [Returns](returns.md)                                           | the EU withdrawal by the account or a public form, every parcel of a return, the goods taken back, the money back through the provider or outside the app (in parts when the payment holds less), what each statement still owes                                                                                                         |
 | 🔐 [Accounts and security](two-factor.md)                          | JWT with refresh, OAuth (Google, GitHub, LinkedIn), a second step at the login of the staff (an authenticator app, recovery codes, trusted browsers), roles, CSRF, request limits, a captcha, row level security                                                                                                                         |
 | 📣 [Newsletters](newsletters.md)                                   | a double opt-in, campaigns in several languages, a sending pass with retries, a webhook for bounces and complaints                                                                                                                                                                                                                       |
-| 💬 Support                                                         | WebSocket chat, an OpenAI assistant that knows the catalog, a hand-over to an admin                                                                                                                                                                                                                                                      |
+| 💬 Support                                                         | WebSocket chat, an OpenAI assistant that knows the catalog, a hand-over to an admin, a close with how it ended, the conversation kept as a file                                                                                                                                                                                          |
+| 🧭 [Journals](journals.md)                                         | an admin log of every change of the staff, an account log of every login and session, a system log of what the automation did and why, an access log of who of the staff saw whose data, a term for each journal                                                                                                                         |
 | 📊 Admin                                                           | journals filtered by every column with their sums and groups, alerts, statistics, the product safety data of the EU (GPSR)                                                                                                                                                                                                               |
 | ⚖️ Terms and privacy                                               | versioned terms, contract and privacy policy with consents, terms of keeping personal data, an export of the data                                                                                                                                                                                                                        |
 | 🧾 [Taxes](taxes.md)                                               | VAT of a shop of almost any country by the rules root sets: the countries, thresholds by a year or the last 12 months, limits of a parcel, tax groups; invoices and credit notes (one for each real movement of the money), fiscal receipts (fiskaly in Spain), the tax number on a parcel across customs, a report for the declarations |
@@ -24,14 +25,13 @@
 
 ## 🔄 Next Up
 
-- a full audit trail
+- a catalog in several languages
 
 ## ⏭️ Later
 
-1. a catalog in several languages
-2. readiness for heavy traffic and growth
-3. a review of the whole code base and the full documentation
-4. production infrastructure and automation
+1. readiness for heavy traffic and growth
+2. a review of the whole code base and the full documentation
+3. production infrastructure and automation
 
 ## 🌱 Built to Grow
 

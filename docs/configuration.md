@@ -281,6 +281,15 @@ WITHDRAWAL_CODE_SECRET=
 # Use another value on dev than on prod. Changing it makes every secret unreadable: each admin and
 # root then needs a reset of the second step (docs/two-factor.md)
 TWO_FACTOR_SECRET_KEY=
+# the terms of the journals in days: npm run journals:cleanup removes the older lines. A positive
+# whole number up to 36500, or empty to keep a journal for good. What each journal holds and what
+# goes with its old lines: docs/journals.md (the money, the stock and the consents have no term)
+JOURNAL_ADMIN_KEEP_DAYS=
+JOURNAL_ACCOUNT_KEEP_DAYS=
+JOURNAL_SYSTEM_KEEP_DAYS=
+JOURNAL_ACCESS_KEEP_DAYS=
+JOURNAL_PRICE_KEEP_DAYS=
+
 # the currency of the shop, of the prices of the catalog and the one every payment provider charges in:
 # a three letter code of a currency with cents (eur unless given); jpy, kwd and the like stop the start
 SHOP_CURRENCY=eur

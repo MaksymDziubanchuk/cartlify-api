@@ -27,6 +27,12 @@ npm start
 # Run it by hand, or from the service of periodic tasks on a schedule (every few minutes)
 npm run newsletter:run
 
+# one run of the terms of the journals (after npm run build): each journal with a term in
+# JOURNAL_*_KEEP_DAYS loses its lines older than it, one by one, so a failure of one does not keep
+# the others from theirs; the run is one line of the system log with the counts (docs/journals.md).
+# Exit code 1 when a journal failed. Run it from the service of periodic tasks once a day
+npm run journals:cleanup
+
 # generate prisma client
 npm run prisma:generate
 
