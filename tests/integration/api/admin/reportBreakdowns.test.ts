@@ -1294,6 +1294,7 @@ describe('GET /api/admin/reports/accounting', () => {
         damaged: NO_RETURNS,
         goodwill: NO_RETURNS,
         shop_cancel: { units: 2, revenue: 20, cost: 4 },
+        not_delivered: NO_RETURNS,
         other: NO_RETURNS,
       },
     });

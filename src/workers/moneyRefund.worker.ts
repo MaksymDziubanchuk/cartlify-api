@@ -1,4 +1,5 @@
-import { failureOf } from '@helpers/failureOf.js';
+import { failureCodeOf, failureOf } from '@helpers/failureOf.js';
+import { asAutomation, writeSystemFailure } from '@db/systemLog.helper.js';
 import { followDisputes } from '../routes/api/payments/services/followDisputes.service.js';
 import { settleRefundsInTransit } from '../routes/api/payments/services/settleRefundsInTransit.service.js';
 
@@ -18,9 +19,11 @@ let currentRun: Promise<void> | null = null;
 
 async function sweep(log: WorkerLogger): Promise<void> {
   try {
-    const settled = await settleRefundsInTransit(log);
-    // the disputes whose step did not finish when their event came
-    const followed = await followDisputes(log);
+    const { settled, followed } = await asAutomation('worker.money_refund', async () => ({
+      settled: await settleRefundsInTransit(log),
+      // the disputes whose step did not finish when their event came
+      followed: await followDisputes(log),
+    }));
 
     // log only when something was done
     if (settled > 0 || followed > 0) {
@@ -29,6 +32,19 @@ async function sweep(log: WorkerLogger): Promise<void> {
   } catch (err: unknown) {
     // a failure of the sweep is logged and the next run tries again; the refunds stay in transit
     log.error(failureOf(err), 'money refund worker failed');
+    await writeSystemFailure(
+      {
+        entityType: 'task',
+        entityId: null,
+        action: 'TASK_RUN',
+        event: 'worker.failed',
+        changes: [{ field: 'run', old: null, new: 'money_refund' }],
+      },
+      failureCodeOf(err),
+      'worker.money_refund',
+    ).catch((logErr: unknown) =>
+      log.error(failureOf(logErr), 'the failure was not written to the system log'),
+    );
   }
 }
 

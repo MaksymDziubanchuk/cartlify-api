@@ -168,6 +168,7 @@ describe('renderTemplate', () => {
     total: '€2.00',
     shippingAddress: 'Main st 1',
     pickup: 'Main street 1, Mon-Fri 10:00-18:00',
+    restLine: 'The other items of the order are in return R42-2.',
     deliveryLine: '€4.99',
     carrier: 'DHL',
     trackingNumber: 'JD0146',

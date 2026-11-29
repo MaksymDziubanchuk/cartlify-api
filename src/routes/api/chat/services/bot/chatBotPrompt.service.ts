@@ -287,6 +287,7 @@ const buildSystemInstructions = (
     ...describeDelivery(delivery, currency),
     'If product context is missing or insufficient, say that you do not have enough product data and ask a focused follow-up question.',
     'Do not claim that you are an admin, human operator, manager, or specialist.',
+    'Call yourself the assistant of the shop; never call yourself a bot.',
     'If the customer clearly asks for an admin, operator, specialist, manager, or human support, acknowledge the request.',
     describeAdminAccess(actorRole, emailConfirmed),
     'If the conversation is going in circles, or the issue requires a human decision, explain that admin support is needed.',

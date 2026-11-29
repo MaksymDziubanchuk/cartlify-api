@@ -11,7 +11,7 @@ import type { LoginResponseDto } from 'types/dto/auth.dto.js';
 import type { UserId } from 'types/ids.js';
 
 import { migrateGuestDataToUser } from './guestMigration.helper.js';
-import { insertLoginLog } from './loginLogs.helper.js';
+import { insertAccountLog } from './accountLog.helper.js';
 import { issueTokensOnLogin } from './tokenRotation.helper.js';
 
 export type OpenedSession = { result: LoginResponseDto; accessToken: string; refreshToken: string };
@@ -63,10 +63,8 @@ export async function openSession(
 
   assertEmail(user.email);
 
-  await insertLoginLog(tx, {
+  await insertAccountLog(tx, {
     userId: userId as UserId,
-    email: user.email,
-    role,
     event: args.event,
     ...(args.ip !== undefined ? { ip: args.ip } : {}),
     ...(args.userAgent !== undefined ? { userAgent: args.userAgent } : {}),

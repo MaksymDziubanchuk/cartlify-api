@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 
 import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
-import { failureOf } from '@helpers/failureOf.js';
+import { failureCodeOf, failureOf } from '@helpers/failureOf.js';
 
 import { getPaymentProvider } from '@providers/payments/index.js';
 import { settleHandRefund } from './helpers/handRefunds.helper.js';
@@ -11,6 +11,7 @@ import { settleMoneyRefund } from './helpers/settleMoneyRefund.helper.js';
 
 import type { PaymentProviderName, RefundAnswer } from '@providers/payments/types.js';
 import type { PaymentRefundMailLogger } from './helpers/paymentRefundMails.helper.js';
+import { writeSystemFailure } from '@db/systemLog.helper.js';
 
 type WorkerLogger = PaymentRefundMailLogger & { info: (obj: unknown, msg?: string) => void };
 
@@ -180,6 +181,7 @@ export async function settleRefundsInTransit(
       if (changed) settled += 1;
     } catch (err) {
       log.error({ ...failureOf(err), key: refund.key }, 'refund check failed');
+      await refundCheckFailed(err, [{ field: 'transferKey', old: null, new: refund.key }], log);
     }
   }
 
@@ -227,8 +229,24 @@ export async function settleRefundsInTransit(
       settled += 1;
     } catch (err) {
       log.error({ ...failureOf(err), refundId: one.refundId }, 'refund check failed');
+      await refundCheckFailed(err, [{ field: 'refundId', old: null, new: one.refundId }], log);
     }
   }
 
   return settled;
+}
+
+// a refund the provider was not asked about: a line of the system log with the code, the next sweep
+// asks again
+async function refundCheckFailed(
+  err: unknown,
+  changes: { field: string; old: unknown; new: unknown }[],
+  log: { error: (obj: unknown, msg?: string) => void },
+): Promise<void> {
+  await writeSystemFailure(
+    { entityType: 'payment', entityId: null, action: 'PAYMENT_CHANGE', event: 'payment.refund_settled', changes },
+    failureCodeOf(err),
+  ).catch((logErr: unknown) =>
+    log.error(failureOf(logErr), 'the failure was not written to the system log'),
+  );
 }

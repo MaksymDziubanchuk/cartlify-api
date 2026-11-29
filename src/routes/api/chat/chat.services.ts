@@ -3,6 +3,7 @@ import { closeAdminChatThreadService } from './services/closeAdminChatThread.ser
 import { getAdminChatThreadService } from './services/getAdminChatThread.service.js';
 import { getAdminChatThreadsService } from './services/getAdminChatThreads.service.js';
 import { getChatThreadMessagesService } from './services/getChatThreadMessages.service.js';
+import { getChatTranscriptService } from './services/getChatTranscript.service.js';
 import { getCurrentChatService } from './services/getCurrentChat.service.js';
 import { markChatThreadReadService } from './services/markChatThreadRead.service.js';
 import { sendChatMessageService } from './services/sendChatMessage.service.js';
@@ -10,6 +11,7 @@ import { sendChatMessageService } from './services/sendChatMessage.service.js';
 export const chatsServices = {
     getCurrentChatService,
     getChatThreadMessagesService,
+    getChatTranscriptService,
     getAdminChatThreadsService,
     getAdminChatThreadService,
     closeAdminChatThreadService,

@@ -19,6 +19,7 @@ import { cancelBySystem } from './helpers/systemCancel.helper.js';
 
 import type { PaymentDispute, PaymentProviderName } from '@providers/payments/types.js';
 import type { PaymentRefundMailLogger } from './helpers/paymentRefundMails.helper.js';
+import { writeSystemLog } from '@db/systemLog.helper.js';
 
 // The disputes of a payment at the bank, an inquiry of the bank included.
 // Every event of a dispute (and the
@@ -128,7 +129,26 @@ export async function followDispute(
   const synced = await tx(async (db) => {
     await setAdminContext(db);
     await db.$executeRawUnsafe(`SET LOCAL lock_timeout = '1500ms'`);
-    return syncOf(db, provider, dispute);
+    const before = await db.paymentDispute.findFirst({
+      where: { provider, providerDisputeId: dispute.id },
+      select: { status: true },
+    });
+    const kept = await syncOf(db, provider, dispute);
+    // a dispute seen again with the same state changes nothing
+    if (!kept.foreign && !kept.stale && before?.status !== kept.status) {
+      await writeSystemLog(db, {
+        entityType: kept.orderId ? 'order' : 'payment',
+        entityId: kept.orderId,
+        action: 'PAYMENT_CHANGE',
+        event: 'payment.dispute_synced',
+        changes: [
+          { field: 'disputeId', old: null, new: dispute.id },
+          { field: 'status', old: before?.status ?? null, new: kept.status },
+          { field: 'reason', old: null, new: dispute.reason.slice(0, 60) },
+        ],
+      });
+    }
+    return kept;
   }, TX_OPTIONS);
   if (synced.foreign) return { skipped: 'NOT_AN_ORDER' };
 
@@ -188,6 +208,13 @@ async function draftEvidence(
     await db.$queryRaw(
       Prisma.sql`select cartlify.mark_dispute_drafted(${synced.id}::int) as marked`,
     );
+    await writeSystemLog(db, {
+      entityType: synced.orderId ? 'order' : 'payment',
+      entityId: synced.orderId,
+      action: 'PAYMENT_CHANGE',
+      event: 'payment.dispute_drafted',
+      changes: [{ field: 'disputeId', old: null, new: dispute.id }],
+    });
   }, TX_OPTIONS);
 }
 

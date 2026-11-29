@@ -80,10 +80,22 @@ model User {
   // database, and it goes off by itself when the account stops being an ADMIN (db/05, db/06)
   canManageMoney Boolean @default(false)
 
+  // how many times an admin or root took the avatar of this account away, and deleted a review of
+  // it: past the limit of the shop settings the mail asks the person to delete the account. Only the
+  // database counts them, with the removal itself (db/05); the journals are no count, they are
+  // cleaned after their term
+  avatarRemovals Int       @default(0)
+  reviewRemovals Int       @default(0)
+  // the last login of the account; the database sets it with the line of the account log (db/05)
+  lastLoginAt    DateTime?
+
   userTokens              UserToken[]
   // the second step of the login of an ADMIN or ROOT, once it is set up
   twoFactor               UserTwoFactor?
-  loginLogs               LoginLog[]
+  accountLogs             AccountLog[]
+  // the lines of the access log: what this admin or root saw, and who saw the data of this account
+  accessesDone            PersonAccessLog[]             @relation("PersonAccessActor")
+  accessesOf              PersonAccessLog[]             @relation("PersonAccessPerson")
   reviews                 Review[]
   votes                   ReviewVote[]
   favorites               Favorite[]
@@ -110,7 +122,9 @@ model User {
   returnItemsSet          OrderReturnItem[]             @relation("ReturnItemGoodsSetter")
   shipmentsRecorded       OrderShipment[]               @relation("ShipmentRecorder")
   shipmentsConfirmed      OrderShipment[]               @relation("ShipmentConfirmer")
-  chatThreads             ChatThread[]
+  chatThreads             ChatThread[]                  @relation("ChatThreadOwner")
+  // the chats of the support this admin or root closed
+  chatThreadsClosed       ChatThread[]                  @relation("ChatThreadCloser")
   chatMessages            ChatMessage[]
   // the newsletter subscriptions of this account, the subscriptions of the form that ended with this
   // account, the events an admin caused in their journals, the campaigns it made or edited, the
@@ -189,6 +203,12 @@ model UserTwoFactor {
   failedCodes Int       @default(0)
   pausedUntil DateTime?
 
+  // the last login with a recovery code and the session it opened: that session moves to a new app
+  // without another proof for a while (the account log keeps the line too, but it goes after its
+  // term and is no state)
+  recoveryLoginAt        DateTime?
+  recoveryLoginSessionId String?   @db.Uuid
+
   createdAt DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -200,26 +220,36 @@ model UserTwoFactor {
 // exceptions are the placeholder email that a deleted account gives its lines
 // (anonymize_login_logs) and the address and browser, which are emptied after the keeping time
 // (cleanup_login_log_addresses).
-model LoginLog {
+// The account log: what happened to the access of an account - the logins and the failed ones, the
+// logouts and the sessions closed, the password changed or reset, the second step of the login set
+// up or used. A line is never changed but by the clean-ups (db/03, db/05), and goes after the term of
+// JOURNAL_ACCOUNT_KEEP_DAYS.
+model AccountLog {
   id        Int      @id @default(autoincrement())
-  userId    Int
-  // the email and the role of the account at the time of the login
-  email     String
-  role      Role
+  // the account; empty only for the line that counts the failed logins of an hour on emails no
+  // account has (login.failed_unknown): such a line keeps no email and no address
+  userId    Int?
+  // the email and the role of the account at the time of the line
+  email     String?
+  role      Role?
   // the address and the browser of the request
   ipAddress String?
   userAgent String?
-  // how the person came in: login.password, login.google, login.github, login.linkedin (the list is
-  // src/config/journalEvents.ts)
+  // what happened (the list is src/config/journalEvents.ts), and what changed, a list of
+  // { field, old, new } (the second step of the login: the codes left, the browser forgotten)
   event     String   @db.VarChar(60)
+  meta      Json?
+  // how many times it happened: 1, more only on the line of the failed logins of an hour on unknown
+  // emails
+  count     Int      @default(1)
   createdAt DateTime @default(now())
 
-  user User @relation(fields: [userId], references: [id])
+  user User? @relation(fields: [userId], references: [id], onDelete: Restrict)
 
   @@index([userId, createdAt])
   @@index([email, createdAt])
   @@index([event, createdAt])
-  @@map("login_logs")
+  @@map("account_log")
 }
 
 // -----------------------------------------------------------------------------
@@ -950,6 +980,9 @@ model Order {
   // set them (db/03, db/06)
   paidAt               DateTime?
   cancelledAt          DateTime?
+  // when an admin last took a step of the shipping back (shipped to paid, delivered to shipped):
+  // only the database sets it, with the step back (db/05). The bot leaves such an order to an admin
+  stepBackAt           DateTime?
   // when the order became delivered: only the database sets it, with the step to delivered, and
   // takes it away with the step back (db/05). The days of the withdrawal count from it
   deliveredAt          DateTime?
@@ -979,22 +1012,24 @@ model Order {
   updatedAt DateTime @default(now()) @updatedAt
 
   // where and to whom the order goes, written with the confirmation
-  delivery         OrderDelivery?
-  taxDocuments     TaxDocument[]
+  delivery          OrderDelivery?
+  taxDocuments      TaxDocument[]
   // the sends of the order; the one with rolledBackAt empty is the current send
-  shipments        OrderShipment[]
-  items            OrderItem[]
+  shipments         OrderShipment[]
+  items             OrderItem[]
   // the batches the paid order took units from
-  allocations      OrderBatchAllocation[]
+  allocations       OrderBatchAllocation[]
   // the lines of the stock log: the sale at the payment and the units back at the cancel
-  stockLogs        StockLog[]
+  stockLogs         StockLog[]
   // the versions of the terms and of the contract the order was confirmed with
-  legalAcceptances LegalAcceptance[]
+  legalAcceptances  LegalAcceptance[]
   // the statements of withdrawal and of return of the order
-  returns          OrderReturn[]
+  returns           OrderReturn[]
   // the money of the order and the disputes of its payment
-  moneyLogs        MoneyLog[]
-  disputes         PaymentDispute[]
+  moneyLogs         MoneyLog[]
+  disputes          PaymentDispute[]
+  // the chats of the support handed over with this order
+  chatThreadsClosed ChatThread[]
 
   @@index([userId, createdAt])
   @@index([userId, updatedAt])
@@ -1292,6 +1327,9 @@ enum ReturnReason {
   goodwill
   shop_cancel
   refused
+  // the shop: the goods never reached the buyer (a parcel lost or coming back to the shop); the
+  // buyer has nothing to send back
+  not_delivered
   other
   // system: the bank decided a dispute against the shop, or the money of the whole payment of an
   // order not sent was sent back by hand in the dashboard of the provider
@@ -1444,12 +1482,14 @@ model OrderReturn {
   // a trigger sets it on every change (db/05)
   updatedAt DateTime @default(now()) @updatedAt
 
-  items     OrderReturnItem[]
+  items             OrderReturnItem[]
   // the parcels of the statement: the goods back to the shop, the goods not accepted back to the
   // buyer (db/05)
-  parcels   OrderShipment[]
+  parcels           OrderShipment[]
   // the lines of the money journal of the statement
-  moneyLogs MoneyLog[]
+  moneyLogs         MoneyLog[]
+  // the chats of the support handed over with this statement
+  chatThreadsClosed ChatThread[]
 
   @@unique([orderId, number])
   @@index([extendsId])
@@ -1784,7 +1824,7 @@ enum PriceChangeMode {
 }
 
 // The kind of row a line of the admin journal is about.
-enum AdminAuditEntityType {
+enum AuditEntityType {
   user
   product
   // a variant of a product: its price, its sale, its stock and its own edits
@@ -1803,12 +1843,24 @@ enum AdminAuditEntityType {
   newsletter_campaign
   newsletter_subscriber
   newsletter_block
+  // a setting of the shop, a version of a legal document, a country the shop sells to with its tax
+  // rule, a tax group of the products
+  shop_settings
+  legal_document
+  tax_country
+  tax_group
+  // a receipt or an invoice of an order, a payment at the provider, a run of a task of the app
+  tax_document
+  payment
+  task
+  // a chat of the support (its id is a uuid: the line names it in the changes, entityId is null)
+  chat
   other
 }
 
-// What an admin did. A line also has an event (see AdminAuditLog) that names the route or the
-// condition when one action has several.
-enum AdminAuditAction {
+// What an admin, root or the system did. A line also has an event (see AdminAuditLog, SystemLog)
+// that names the route or the condition when one action has several.
+enum AuditAction {
   USER_ROLE_CHANGE
   PRODUCT_CREATE
   PRODUCT_UPDATE
@@ -1838,6 +1890,21 @@ enum AdminAuditAction {
   NEWSLETTER_SUBSCRIBER_DELETE
   // an address added to the list of those blocked for the public form, or taken off it
   NEWSLETTER_BLOCK_CHANGE
+  // root: the settings of the shop and its logo, a version of a legal document, the countries and
+  // the tax groups
+  SHOP_SETTINGS_CHANGE
+  LEGAL_DOCUMENT_PUBLISH
+  TAX_CHANGE
+  // the system: a payment or its money at the provider, a receipt or an invoice, the state of a
+  // newsletter subscriber, a run of a task, a request from outside refused
+  PAYMENT_CHANGE
+  RECEIPT_CHANGE
+  NEWSLETTER_SUBSCRIBER_CHANGE
+  TASK_RUN
+  INCOMING_REJECTED
+  // a chat of the support closed by an admin or by the system, and the warning before the system
+  // closes one
+  CHAT_CLOSE
   // everything else: an avatar removed, an account deleted, a late payment refunded, a category
   // created or deleted
   OTHER
@@ -1898,13 +1965,13 @@ model AdminAuditLog {
   actorRole Role
 
   // the kind and the id of the row the line is about
-  entityType AdminAuditEntityType
+  entityType AuditEntityType
   entityId   Int?
 
-  action AdminAuditAction
+  action AuditAction
   // what made the line, finer than the action: the route or the condition (product.update_batch,
   // order.ship_bulk, ...); the list is src/config/journalEvents.ts
-  event  String           @db.VarChar(60)
+  event  String      @db.VarChar(60)
   // the changes, a list of { field, old, new }
   meta   Json?
 
@@ -1916,10 +1983,101 @@ model AdminAuditLog {
 
   @@index([actorId, createdAt])
   @@index([entityType, entityId])
-  // the reports read the lines of one action in a period, for example the write-offs of a month
   @@index([action, createdAt])
   @@index([event, createdAt])
   @@map("admin_audit_log")
+}
+
+// how a line of the system log ended: done, failed (the change did not happen, errorCode says why),
+// or a request from outside refused (a wrong signature, an unknown event; one line counts an hour)
+enum SystemOutcome {
+  done
+  failed
+  rejected
+}
+
+// The system log: what the automation of the app did by itself - the webhooks of the providers, the
+// workers, the tasks. The one who starts an action owns its line: an action of a person goes into
+// the admin log, an action of the automation here, never both; what the triggers do in the same
+// transaction is part of that line. Money and stock keep their own journals (the movement), a line
+// here says what happened and why. Written only by the system (db/03), never changed but the count
+// of a refused line of its hour, goes after the term of JOURNAL_SYSTEM_KEEP_DAYS.
+model SystemLog {
+  id Int @id @default(autoincrement())
+
+  // what did it: stripe.webhook, delivery.webhook, worker.order_timeout, periodic.<task>, ...
+  // (src/config/journalEvents.ts)
+  source String @db.VarChar(60)
+
+  // the kind and the id of the thing the line is about
+  entityType AuditEntityType
+  entityId   Int?
+
+  action AuditAction
+  event  String      @db.VarChar(60)
+  // the changes, a list of { field, old, new }, and why
+  meta   Json?
+
+  outcome   SystemOutcome @default(done)
+  // the code of the failure or of the refusal
+  errorCode String?       @db.VarChar(100)
+  // how many times: 1, more only on a refused line of its hour
+  count     Int           @default(1)
+
+  createdAt DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([source, createdAt])
+  @@index([event, createdAt])
+  @@index([outcome, createdAt])
+  @@map("system_log")
+}
+
+// a card of one person, or a list or a search that showed people
+enum AccessKind {
+  card
+  list
+}
+
+// The access log: who of the admins and root saw the data of which person, and where. One line a
+// day for an admin and a person (a card: what was seen is added to items) or for an admin, a list
+// and its filter (the pages: the people shown are added to personIds); a line only grows by the
+// end of its day and never loses what it has (db/05). Only root reads it. People without an
+// account are not written. Goes after the term of JOURNAL_ACCESS_KEEP_DAYS.
+model PersonAccessLog {
+  id Int @id @default(autoincrement())
+
+  actorId   Int
+  actor     User @relation("PersonAccessActor", fields: [actorId], references: [id], onDelete: Restrict)
+  actorRole Role
+
+  kind AccessKind
+  // the day of the line, by the clock of the database (UTC)
+  day  DateTime   @db.Date
+
+  // a card: the person, and what of them was seen, a list of { place, id, at }
+  personId Int?
+  person   User? @relation("PersonAccessPerson", fields: [personId], references: [id], onDelete: Restrict)
+  items    Json  @default("[]")
+
+  // a list: where (users, orders, returns, ...), the filter without the page and the order, the
+  // text searched (an email or a phone; emptied when an account it found is deleted), the key of
+  // the filter and the text, and the people of all the pages seen
+  place     String? @db.VarChar(60)
+  filter    Json?
+  search    String?
+  filterKey String? @db.VarChar(64)
+  personIds Int[]   @default([])
+
+  createdAt DateTime @default(now())
+
+  @@unique([actorId, personId, day])
+  @@unique([actorId, place, filterKey, day])
+  @@index([personId, day])
+  @@index([personIds], type: Gin)
+  @@index([actorId, day])
+  @@index([day])
+  @@map("person_access_log")
 }
 
 // The setting of one kind of alerts for one admin or root, each their own: whether they follow the
@@ -1959,18 +2117,31 @@ enum ChatType {
   admin
 }
 
-// Who wrote a message: a user or an admin (an account), a guest (no account) or the bot.
+// Who wrote a message: a user or an admin (an account), a guest (no account), the bot, or the
+// server itself (system: an agent joined, the chat closes soon, the chat is closed).
 enum ChatMessageSenderType {
   user
   admin
   bot
   guest
+  system
+}
+
+// How a chat of the support ended: the question solved, handed over to an order or a statement of
+// return (with its id), the customer gave no answer (the system closes it by itself too), spam or
+// nothing for the shop.
+enum ChatCloseOutcome {
+  resolved
+  handed_over
+  no_reply
+  spam
 }
 
 // A chat of a user or of a guest: exactly one of userId and guestId is set, and a person has at
 // most one open chat (db/06). It starts with the bot; when the bot hands it to the admins its type
 // becomes admin. An open admin chat always has adminRequestedAt or adminUnreadSince, a bot chat
-// and a closed chat have neither (db/06).
+// and a closed chat have neither (db/06). A closed chat stays closed; the customer reads it and
+// starts a new one with the bot.
 model ChatThread {
   id String @id @db.Uuid
 
@@ -1978,7 +2149,7 @@ model ChatThread {
   // the guest id from the cookie
   guestId String? @db.Uuid
 
-  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user User? @relation("ChatThreadOwner", fields: [userId], references: [id], onDelete: Cascade)
 
   type   ChatType
   status ChatStatus @default(open)
@@ -1996,6 +2167,27 @@ model ChatThread {
   // the first 120 characters of the latest message
   lastMessagePreview String?
 
+  // the first message of an admin in the chat: the customer saw that an agent joined
+  adminJoinedAt     DateTime?
+  // the warning that the chat closes soon without an answer, for the wait after the latest message
+  // of an admin (a warning older than that message is of a wait before)
+  autoCloseWarnedAt DateTime?
+
+  // how the chat of the support ended (db/06: a closed admin chat closed by an admin or by the
+  // system has it, a chat closed with its deleted account has none), the note of the staff (needed
+  // when an admin closes it unsolved), the order or the statement it was handed over to, when it
+  // closed and who closed it (null: the system, or the account that closed it is gone). Set once,
+  // with the close (db/05)
+  closeOutcome  ChatCloseOutcome?
+  closeNote     String?
+  closeOrderId  Int?
+  closeOrder    Order?            @relation(fields: [closeOrderId], references: [id], onDelete: SetNull)
+  closeReturnId Int?
+  closeReturn   OrderReturn?      @relation(fields: [closeReturnId], references: [id], onDelete: SetNull)
+  closedAt      DateTime?
+  closedById    Int?
+  closedBy      User?             @relation("ChatThreadCloser", fields: [closedById], references: [id], onDelete: SetNull)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @default(now()) @updatedAt
 
@@ -2004,6 +2196,9 @@ model ChatThread {
   @@index([userId, status, type, lastMessageAt])
   @@index([guestId, status, type, lastMessageAt])
   @@index([status, adminUnreadSince])
+  @@index([type, status, closedAt])
+  @@index([closeOrderId])
+  @@index([closeReturnId])
   @@map("chat_threads")
 }
 

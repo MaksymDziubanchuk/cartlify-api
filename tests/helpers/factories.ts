@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { AuthProvider, Role, WithdrawalRule } from '@prisma/client';
 
-import { setUserContext } from '@db/dbContext.service.js';
+import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
 import { createPlaceholder } from '@helpers/placeholder.js';
 import { hashPass } from '@helpers/safePass.js';
 import { hashToken } from '@helpers/tokenHash.js';
 
 import { asAdmin, testTx } from './db.js';
+import { inOwnerTx } from './ownerDb.js';
 import type { TestApp } from './twoFactor.js';
 
 let counter = 0;
@@ -115,7 +116,7 @@ export function createReviewVote(userId: number, reviewId: number, action: 'UP' 
 
 // a chat of the user with one message of theirs; an open admin chat waits for an admin.
 // A user has one open chat at a time. A closed chat is made the way one gets closed: it is open
-// while the user writes, then it closes (a closed chat takes no new message)
+// while the user writes, then the system closes it (a closed chat takes no new message)
 export function createChatThread(
   userId: number,
   opts: { type?: 'bot' | 'admin'; status?: 'open' | 'closed' } = {},
@@ -140,10 +141,20 @@ export function createChatThread(
       data: { threadId: id, senderId: userId, senderType: 'user', content: 'Where is my order?' },
     });
 
+    // the system closes an admin chat the customer gave no answer in; a bot chat closes only with
+    // its account, without an outcome
     if (opts.status === 'closed') {
+      await setAdminContext(tx);
       await tx.chatThread.update({
         where: { id },
-        data: { status: 'closed', unreadCount: 0, adminRequestedAt: null, adminUnreadSince: null },
+        data: {
+          status: 'closed',
+          closedAt: new Date(),
+          ...(type === 'admin' ? { closeOutcome: 'no_reply' as const } : {}),
+          unreadCount: 0,
+          adminRequestedAt: null,
+          adminUnreadSince: null,
+        },
       });
     }
 
@@ -165,19 +176,35 @@ export const createFavorite = async (userId: number, product: number | VariantRe
 };
 
 // a line of the login log the way a login writes it, at the given time
-export function createLoginLog(user: { id: number; email: string }, createdAt: Date) {
-  return testTx(async (tx) => {
-    await setUserContext(tx, { userId: user.id, role: 'USER' });
-    await tx.loginLog.create({
-      data: {
-        userId: user.id,
-        email: user.email,
-        role: 'USER',
-        event: 'login.password',
-        createdAt,
-      },
-    });
-  });
+// a login of a time in the past: only the functions of the database write the account log, and
+// they take the time of now, so the line goes in as the owner, the way such a function writes it
+export function createAccountLog(
+  user: { id: number; email: string },
+  createdAt: Date,
+  line: {
+    event?: string;
+    role?: Role;
+    ipAddress?: string | null;
+    userAgent?: string | null;
+  } = {},
+) {
+  return inOwnerTx(
+    (db) =>
+      db.rows(
+        `insert into cartlify.account_log
+           ("userId", email, role, event, "ipAddress", "userAgent", "createdAt")
+         values ($1, $2, $3::cartlify."Role", $4, $5, $6, ($7::timestamptz AT TIME ZONE 'UTC'))`,
+        user.id,
+        user.email,
+        line.role ?? 'USER',
+        line.event ?? 'login.password',
+        line.ipAddress ?? null,
+        line.userAgent ?? null,
+        // the columns keep utc without a zone, the way prisma writes them
+        createdAt.toISOString(),
+      ),
+    { commit: true },
+  );
 }
 
 // closes every session of the users, the part of a user a test can clean up

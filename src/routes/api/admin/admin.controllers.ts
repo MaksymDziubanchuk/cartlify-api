@@ -19,14 +19,16 @@ import type {
   AdminStockLogGroupDto,
   AdminMoneyLogGroupDto,
   AdminConsentLogQueryDto,
-  AdminLoginLogQueryDto,
+  AdminAccountLogQueryDto,
   AdminPriceLogQueryDto,
   GetAdminAlertsResponseDto,
   GetAdminAuditLogResponseDto,
   GetAdminStockLogResponseDto,
   GetAdminMoneyLogResponseDto,
   GetAdminConsentLogResponseDto,
-  GetAdminLoginLogResponseDto,
+  GetAdminAccountLogResponseDto,
+  AdminSystemLogQueryDto,
+  GetAdminSystemLogResponseDto,
   GetAdminLogEventsResponseDto,
   GetAdminPriceLogResponseDto,
   AdminAccountingQueryDto,
@@ -57,7 +59,8 @@ import { auditLogArgsOf } from './services/auditLog.service.js';
 import { stockGroupsArgsOf, stockLogArgsOf } from './services/stockLog.service.js';
 import { moneyGroupsArgsOf, moneyLogArgsOf } from './services/moneyLog.service.js';
 import { priceLogArgsOf } from './services/priceLog.service.js';
-import { loginLogArgsOf } from './services/loginLog.service.js';
+import { accountLogArgsOf } from './services/accountLog.service.js';
+import { systemLogArgsOf } from './services/systemLog.service.js';
 import { consentLogArgsOf } from './services/consentLog.service.js';
 import { buildVatReport } from './services/vatReport.service.js';
 
@@ -419,19 +422,34 @@ const getPriceLog: ControllerRouter<
   return reply.code(200).send(await adminServices.listPriceLog(args));
 };
 
-// the log of logins, the same way
-const getLoginLog: ControllerRouter<
+// the system log, the same way
+const getSystemLog: ControllerRouter<
   {},
   {},
-  AdminLoginLogQueryDto,
-  GetAdminLoginLogResponseDto
+  AdminSystemLogQueryDto,
+  GetAdminSystemLogResponseDto
 > = async (req, reply) => {
   if (!req.user) throw new UnauthorizedError('LOGIN_REQUIRED');
 
-  const args = loginLogArgsOf(req.query, req.user);
-  if (req.query.format === 'csv') return sendCsv(reply, await adminServices.loginLogCsv(args));
+  const args = systemLogArgsOf(req.query, req.user);
+  if (req.query.format === 'csv') return sendCsv(reply, await adminServices.systemLogCsv(args));
 
-  return reply.code(200).send(await adminServices.listLoginLog(args));
+  return reply.code(200).send(await adminServices.listSystemLog(args));
+};
+
+// the account log, the same way
+const getAccountLog: ControllerRouter<
+  {},
+  {},
+  AdminAccountLogQueryDto,
+  GetAdminAccountLogResponseDto
+> = async (req, reply) => {
+  if (!req.user) throw new UnauthorizedError('LOGIN_REQUIRED');
+
+  const args = accountLogArgsOf(req.query, req.user);
+  if (req.query.format === 'csv') return sendCsv(reply, await adminServices.accountLogCsv(args));
+
+  return reply.code(200).send(await adminServices.listAccountLog(args));
 };
 
 // the log of consents, the same way
@@ -606,7 +624,8 @@ export const adminController = {
   getStockLogGroups,
   getMoneyLogGroups,
   getPriceLog,
-  getLoginLog,
+  getAccountLog,
+  getSystemLog,
   getConsentLog,
   getLogEvents,
   getAlerts,

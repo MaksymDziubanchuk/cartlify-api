@@ -549,7 +549,12 @@ const returnsCreateBodySchema = {
       enum: [...RETURN_REASONS],
       description:
         'Why the admin makes it: defect, wrong_item, damaged, goodwill, shop_cancel (a cancel of a ' +
-        'paid order by the shop), refused (a parcel refused at the door), other.',
+        'paid order by the shop), refused (a parcel refused at the door), not_delivered (goods of a ' +
+        'sent order that never reached the buyer: a parcel lost or back at the shop; nothing comes ' +
+        'back from the buyer, so the admin confirms the statement in place of a proof with POST ' +
+        '/api/returns/{returnId}/proof/confirm before the money goes), other. The mail to the buyer ' +
+        'never says not_delivered: it says that the money of the items goes back, where the others ' +
+        'ask for the goods first.',
     },
     description: {
       type: 'string',

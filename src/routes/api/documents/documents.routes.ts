@@ -21,6 +21,7 @@ export default async function documentsRouter(app: FastifyInstance) {
   app.get(
     '/',
     {
+      config: { personalData: { kind: 'none', why: 'the documents of the products' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: documentsSchema.getDocumentsSchema,
     },
@@ -29,6 +30,7 @@ export default async function documentsRouter(app: FastifyInstance) {
   app.get(
     '/:documentId',
     {
+      config: { personalData: { kind: 'none', why: 'a document of the products' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('documentId')],
       schema: documentsSchema.getDocumentSchema,
     },

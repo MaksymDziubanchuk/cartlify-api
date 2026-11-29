@@ -12,7 +12,7 @@ export const PROFILE_LISTS = [
   'reviews',
   'favorites',
   'votes',
-  'loginLogs',
+  'accountLog',
   'consents',
 ] as const;
 
@@ -129,8 +129,8 @@ export async function loadProfileLists(
         }));
         break;
       }
-      case 'loginLogs':
-        result.loginLogs = await tx.loginLog.findMany({
+      case 'accountLog':
+        result.accountLog = await tx.accountLog.findMany({
           where: { userId, createdAt },
           orderBy: newestFirst,
           select: { id: true, createdAt: true, ipAddress: true, userAgent: true, event: true },

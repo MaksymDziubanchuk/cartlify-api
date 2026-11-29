@@ -6,6 +6,9 @@ import { sellerLineOf } from '@services/email/seller.js';
 
 export type ReturnByShopItem = { name: string; quantity: number };
 
+// the reasons whose goods are not with the buyer: nothing to send back, the money follows
+const MONEY_FOLLOWS = ['not_delivered', 'refused', 'shop_cancel'];
+
 // the reasons a return.js understands (src/locales, returnReasons.*); none for other
 const REASON_KEYS = ['defect', 'wrong_item', 'damaged', 'goodwill', 'shop_cancel', 'refused'];
 
@@ -14,8 +17,17 @@ export type ReturnByShopTemplateArgs = {
   // the order page of the frontend
   orderUrl: string;
   items: ReturnByShopItem[];
-  // the reason an admin gave, none or other says nothing
+  // the reason an admin gave, none or other says nothing (not_delivered is not told either: the
+  // buyer learns what the shop does, not why)
   reason?: string | null;
+  // what the units of the statement cost the buyer, the money that goes back for them
+  amount: number | string;
+  // the currency checkout charges in, for example "eur"
+  currency: string;
+  // where the goods go back, the address of the contract in force; none: the buyer asks
+  returnAddress?: string | null;
+  // who pays the carrier for sending the goods back (the contract of the order)
+  shippingPaidBy?: 'buyer' | 'shop' | null;
   // the words of the admin
   description?: string | null;
   // the moment the statement states
@@ -63,6 +75,14 @@ export function buildReturnByShopTemplate(args: ReturnByShopTemplateArgs): {
   const orderId = String(args.orderId);
   const code = args.code?.trim() || '';
 
+  // what comes next: the money for goods the buyer does not have, or the goods first
+  const amount = new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency: args.currency.trim().toUpperCase(),
+  }).format(Number(args.amount));
+  const moneyFollows = MONEY_FOLLOWS.includes(args.reason ?? '');
+  const address = args.returnAddress?.trim() || '';
+
   const values = {
     appName,
     orderId,
@@ -71,6 +91,21 @@ export function buildReturnByShopTemplate(args: ReturnByShopTemplateArgs): {
     items: args.items.map((item) => ({ name: item.name.trim(), quantity: String(item.quantity) })),
     reasonLine: reasonWords ? t('returnByShop.reasonLine', locale, { reasonWords }) : '',
     note: args.description?.trim() || '',
+    moneyLine: moneyFollows
+      ? t('returnByShop.moneyBack', locale, { amount })
+      : t('returnByShop.moneyAfterGoods', locale, { amount }),
+    sendBack: moneyFollows ? '' : 'yes',
+    sendBackLine: t('returnReceived.sendBackOutcome', locale),
+    addressLine: address
+      ? t('returnReceived.addressLine', locale, { address })
+      : t('returnReceived.noAddressLine', locale),
+    payerLine:
+      args.shippingPaidBy === 'buyer'
+        ? t('returnReceived.payerBuyer', locale)
+        : args.shippingPaidBy === 'shop'
+          ? t('returnReceived.payerShop', locale)
+          : '',
+    proofLine: t('returnReceived.proofLineAccountNoProof', locale),
     statedAt,
     extendedLine: args.extended ? t('returnByShop.extendedLine', locale) : '',
     supportEmail: args.supportEmail.trim(),

@@ -10,6 +10,7 @@ import { refundAnswerOf } from './stripeRefund.helper.js';
 
 import type Stripe from 'stripe';
 import type { PaymentRefundMailLogger } from '@routes/api/payments/services/helpers/paymentRefundMails.helper.js';
+import { writeSystemLog } from '@db/systemLog.helper.js';
 
 // why a refund event was taken without anything done:
 // UNKNOWN_REFUND - the key has the form of the app, but no refund of the app has it or the id
@@ -59,10 +60,22 @@ export async function settleStripeRefundEvent(
 async function keepBankReference(refundId: string, reference: string): Promise<void> {
   await tx(async (db) => {
     await setAdminContext(db);
-    await db.$queryRaw(Prisma.sql`
+    const [row] = await db.$queryRaw<{ kept: { changed: boolean } }[]>(Prisma.sql`
       select cartlify.record_refund_bank_reference(
         ${refundId}::text, ${reference.slice(0, 100)}::text
       ) as kept
     `);
+    if (row?.kept.changed) {
+      await writeSystemLog(db, {
+        entityType: 'payment',
+        entityId: null,
+        action: 'PAYMENT_CHANGE',
+        event: 'payment.bank_reference',
+        changes: [
+          { field: 'refundId', old: null, new: refundId },
+          { field: 'bankReference', old: null, new: 'kept' },
+        ],
+      });
+    }
   });
 }

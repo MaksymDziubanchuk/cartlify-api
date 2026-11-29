@@ -17,7 +17,7 @@ import { subscribeAtRegistration } from '@routes/api/newsletters/services/helper
 import { avatarOf } from '@utils/avatar.util.js';
 
 import { migrateGuestDataToUser } from './helpers/guestMigration.helper.js';
-import { insertLoginLog } from './helpers/loginLogs.helper.js';
+import { insertAccountLog } from './helpers/accountLog.helper.js';
 import { issueTokensOnLogin } from './helpers/tokenRotation.helper.js';
 import { upsertOAuthUserByEmail } from './helpers/oauthUserUpsert.helper.js';
 import { acceptedOfState, takeConsentAtOAuthLogin } from './helpers/oauthConsent.helper.js';
@@ -131,10 +131,8 @@ export async function oauthCallback(
 
       await migrateGuestDataToUser(tx, guestId, { id: u.id, role: u.role as Role });
 
-      await insertLoginLog(tx, {
-        userId: u.id as any,
-        email,
-        role: u.role as any,
+      await insertAccountLog(tx, {
+        userId: u.id,
         event: `login.${provider.name}`,
         ip: ip ?? null,
         userAgent: userAgent ?? null,

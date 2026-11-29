@@ -3,10 +3,11 @@ import pino from 'pino';
 import { loggerOptions } from '@config/logger.js';
 import { loadShopSettings } from '@config/shopSettings.js';
 import { prisma } from '@db/client.js';
-import { failureOf } from '@helpers/failureOf.js';
+import { failureCodeOf, failureOf } from '@helpers/failureOf.js';
 import { closeRedis, connectRedis, isRedisReady } from '@redis/client.js';
 
 import { runNewsletterPass } from './newsletterPass.job.js';
+import { asAutomation, writeSystemFailure, writeSystemRun } from '@db/systemLog.helper.js';
 
 // The command that runs one pass of the newsletters and exits (`npm run newsletter:run`, built to
 // dist/jobs/newsletterRun.js). The service of periodic tasks calls it on a schedule; until that exists
@@ -31,13 +32,53 @@ async function run(): Promise<number> {
     await Promise.race([connectRedis(log).catch(() => undefined), sleep(REDIS_WAIT_MS)]);
     if (!isRedisReady()) {
       log.error('redis is unavailable, the pass of the newsletters does not run without its lock');
+      await writeSystemFailure(
+        {
+          entityType: 'task',
+          entityId: null,
+          action: 'TASK_RUN',
+          event: 'task.failed',
+          changes: [{ field: 'run', old: null, new: 'newsletter_run' }],
+        },
+        'REDIS_UNAVAILABLE',
+        'job.newsletter_run',
+      ).catch(() => undefined);
       return 1;
     }
 
-    const summary = await runNewsletterPass({ log });
-    return summary.reason === 'halted' ? 1 : 0;
+    const summary = await asAutomation('job.newsletter_run', () => runNewsletterPass({ log }));
+    await writeSystemRun('job.newsletter_run', 'newsletter.run', [
+      { field: 'reason', old: null, new: summary.reason },
+      { field: 'launched', old: null, new: summary.launched },
+      { field: 'sent', old: null, new: summary.sent },
+      { field: 'rejected', old: null, new: summary.rejected },
+    ]);
+    if (summary.reason !== 'halted') return 0;
+    await writeSystemFailure(
+      {
+        entityType: 'task',
+        entityId: null,
+        action: 'TASK_RUN',
+        event: 'task.failed',
+        changes: [{ field: 'run', old: null, new: 'newsletter_run' }],
+      },
+      'NEWSLETTER_PASS_HALTED',
+      'job.newsletter_run',
+    ).catch(() => undefined);
+    return 1;
   } catch (err) {
     log.error(failureOf(err), 'newsletter pass failed');
+    await writeSystemFailure(
+      {
+        entityType: 'task',
+        entityId: null,
+        action: 'TASK_RUN',
+        event: 'task.failed',
+        changes: [{ field: 'run', old: null, new: 'newsletter_run' }],
+      },
+      failureCodeOf(err),
+      'job.newsletter_run',
+    ).catch(() => undefined);
     return 1;
   } finally {
     await closeRedis().catch(() => undefined);

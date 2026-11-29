@@ -8,10 +8,13 @@ import { updateAdmin } from './services/updateAdmin.service.js';
 
 import { resetAdminTwoFactor } from './services/resetTwoFactor.service.js';
 
+import { getAccessLog } from './services/accessLog.service.js';
+
 export const rootServices = {
   findAdmins,
   addAdmin,
   updateAdmin,
   removeAdmin,
   resetAdminTwoFactor,
+  getAccessLog,
 };

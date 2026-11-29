@@ -96,7 +96,7 @@ export async function markChatThreadReadService({
                     shouldClearAdminUnreadState = true;
                 }
 
-                // user reads bot/admin messages in own thread
+                // user reads the messages of the bot, of the admins and of the server in own thread
                 else if (actorRole === 'USER') {
                     if (lockedThread.userId !== toUserId(actorId)) {
                         throw new ForbiddenError('CHAT_THREAD_FORBIDDEN');
@@ -105,6 +105,7 @@ export async function markChatThreadReadService({
                     senderTypesToRead = [
                         ChatMessageSenderType.bot,
                         ChatMessageSenderType.admin,
+                        ChatMessageSenderType.system,
                     ];
                 }
 

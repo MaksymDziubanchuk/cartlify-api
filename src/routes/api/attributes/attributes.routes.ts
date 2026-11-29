@@ -19,7 +19,11 @@ export default async function attributesRouter(app: FastifyInstance) {
   );
   app.get(
     '/attribute-groups',
-    { preHandler: admin, schema: schema.getGroups },
+    {
+      config: { personalData: { kind: 'none', why: 'the groups of the characteristics' } },
+      preHandler: admin,
+      schema: schema.getGroups,
+    },
     controller.getGroups,
   );
   app.put(
@@ -51,12 +55,20 @@ export default async function attributesRouter(app: FastifyInstance) {
   );
   app.get(
     '/attributes',
-    { preHandler: admin, schema: schema.getAttributes },
+    {
+      config: { personalData: { kind: 'none', why: 'the characteristics' } },
+      preHandler: admin,
+      schema: schema.getAttributes,
+    },
     controller.getAttributes,
   );
   app.get(
     '/attributes/:attributeId',
-    { preHandler: withId('attributeId'), schema: schema.getAttribute },
+    {
+      config: { personalData: { kind: 'none', why: 'a characteristic' } },
+      preHandler: withId('attributeId'),
+      schema: schema.getAttribute,
+    },
     controller.getAttribute,
   );
   app.patch(
@@ -78,7 +90,11 @@ export default async function attributesRouter(app: FastifyInstance) {
   );
   app.get(
     '/attributes/:attributeId/options',
-    { preHandler: withId('attributeId'), schema: schema.getOptions },
+    {
+      config: { personalData: { kind: 'none', why: 'the values of a characteristic' } },
+      preHandler: withId('attributeId'),
+      schema: schema.getOptions,
+    },
     controller.getOptions,
   );
   app.put(

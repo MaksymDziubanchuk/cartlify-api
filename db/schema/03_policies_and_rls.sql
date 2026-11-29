@@ -90,8 +90,9 @@ WITH
   -- the columns an update may change: trg_users_update_columns (db/05)
   CHECK (true);
 
--- UPDATE for remove_user_avatar: the avatar of an account goes (avatarUrl and publicId empty),
--- nothing else of the row changes but updatedAt
+-- UPDATE for the steps of the database: remove_user_avatar (the avatar goes and its count goes up),
+-- reviews_after_delete (the count of the reviews taken away), account_log_after_insert (the last
+-- login); trg_users_update_columns says which columns
 CREATE POLICY users_update_owner_avatar ON cartlify.users
 FOR UPDATE
   TO cartlify_owner USING (true)
@@ -268,48 +269,75 @@ CREATE POLICY user_two_factor_delete ON cartlify.user_two_factor FOR DELETE USIN
 );
 
 ----------------------------------------
--- LOGIN LOGS
+-- ACCOUNT LOG
 ----------------------------------------
--- The history of sign-ins. Read: the account itself, admin/root. Write: an account adds the line
--- of its own sign-in. No role changes or removes a line (the *_deny policies), except the two
--- narrow exceptions for system functions below.
-ALTER TABLE cartlify.login_logs ENABLE ROW LEVEL SECURITY;
+-- What happened to the access of an account: the logins and the failed ones, the logouts and the
+-- sessions closed, the password changed or reset, the second step of the login. Read: the account
+-- itself, admin/root. Write: only the system functions log_account_event (the account itself, a
+-- guest in the steps of a login, the system) and log_failed_login_unknown (the count of the failed
+-- logins on unknown emails of an hour). No role
+-- changes or removes a line (the *_deny policies), except the narrow exceptions for the system
+-- functions below; the guard trg_account_log_update_columns (db/05) says which columns.
+ALTER TABLE cartlify.account_log ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE cartlify.login_logs FORCE ROW LEVEL SECURITY;
+ALTER TABLE cartlify.account_log FORCE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS login_logs_select ON cartlify.login_logs;
+-- the policies of the table before its rename (login_logs); drop when dev and prod have run this
+-- script once
+DROP POLICY IF EXISTS login_logs_select ON cartlify.account_log;
 
-DROP POLICY IF EXISTS login_logs_insert ON cartlify.login_logs;
+DROP POLICY IF EXISTS login_logs_insert ON cartlify.account_log;
 
-DROP POLICY IF EXISTS login_logs_update_deny ON cartlify.login_logs;
+DROP POLICY IF EXISTS login_logs_update_deny ON cartlify.account_log;
 
-DROP POLICY IF EXISTS login_logs_update_owner ON cartlify.login_logs;
+DROP POLICY IF EXISTS login_logs_update_owner ON cartlify.account_log;
 
-DROP POLICY IF EXISTS login_logs_update_owner_network ON cartlify.login_logs;
+DROP POLICY IF EXISTS login_logs_update_owner_network ON cartlify.account_log;
 
-DROP POLICY IF EXISTS login_logs_delete_deny ON cartlify.login_logs;
+DROP POLICY IF EXISTS login_logs_delete_deny ON cartlify.account_log;
 
--- SELECT: the account itself, admin/root
-CREATE POLICY login_logs_select ON cartlify.login_logs FOR
+DROP POLICY IF EXISTS account_log_select ON cartlify.account_log;
+
+DROP POLICY IF EXISTS account_log_select_owner ON cartlify.account_log;
+
+DROP POLICY IF EXISTS account_log_insert ON cartlify.account_log;
+
+DROP POLICY IF EXISTS account_log_insert_owner ON cartlify.account_log;
+
+DROP POLICY IF EXISTS account_log_update_deny ON cartlify.account_log;
+
+DROP POLICY IF EXISTS account_log_update_owner ON cartlify.account_log;
+
+DROP POLICY IF EXISTS account_log_update_owner_network ON cartlify.account_log;
+
+DROP POLICY IF EXISTS account_log_update_owner_count ON cartlify.account_log;
+
+DROP POLICY IF EXISTS account_log_delete_deny ON cartlify.account_log;
+
+DROP POLICY IF EXISTS account_log_delete_owner ON cartlify.account_log;
+
+-- SELECT: the account itself, admin/root (the count of the unknown emails: admin/root only)
+CREATE POLICY account_log_select ON cartlify.account_log FOR
 SELECT
   USING (cartlify.is_owner_or_admin ("userId"));
 
--- INSERT: the own line only
-CREATE POLICY login_logs_insert ON cartlify.login_logs FOR INSERT
+-- INSERT: only log_account_event and log_failed_login_unknown (the owner), they check the caller
+-- themselves
+CREATE POLICY account_log_insert_owner ON cartlify.account_log FOR INSERT TO cartlify_owner
 WITH
-  CHECK (cartlify.is_owner ("userId"));
+  CHECK (true);
 
--- UPDATE: denied to every role. Policies are joined with OR, so the two narrow policies below
--- still let their functions through.
-CREATE POLICY login_logs_update_deny ON cartlify.login_logs
+-- UPDATE: denied to every role. Policies are joined with OR, so the narrow policies below still let
+-- their functions through.
+CREATE POLICY account_log_update_deny ON cartlify.account_log
 FOR UPDATE
   USING (false)
 WITH
   CHECK (false);
 
--- UPDATE exception 1, for anonymize_login_logs: a line of a deleted account takes the email the
+-- UPDATE exception 1, for anonymize_account_log: a line of a deleted account takes the email the
 -- account has now, nothing else of the line changes
-CREATE POLICY login_logs_update_owner ON cartlify.login_logs
+CREATE POLICY account_log_update_owner ON cartlify.account_log
 FOR UPDATE
   TO cartlify_owner USING (
     EXISTS (
@@ -318,17 +346,17 @@ FOR UPDATE
       FROM
         cartlify.users AS u
       WHERE
-        u.id = login_logs."userId"
+        u.id = account_log."userId"
         AND u."deletedAt" IS NOT NULL
     )
   )
 WITH
-  -- the columns an update may change: trg_login_logs_update_columns (db/05)
+  -- the columns an update may change: trg_account_log_update_columns (db/05)
   CHECK (true);
 
--- UPDATE exception 2, for cleanup_login_log_addresses: the address and the browser of an old
--- login are emptied, nothing else changes (the guard trg_login_logs_update_columns)
-CREATE POLICY login_logs_update_owner_network ON cartlify.login_logs
+-- UPDATE exception 2, for cleanup_account_log_addresses: the address and the browser of an old
+-- line are emptied, nothing else changes (the guard trg_account_log_update_columns)
+CREATE POLICY account_log_update_owner_network ON cartlify.account_log
 FOR UPDATE
   TO cartlify_owner USING (
     "ipAddress" IS NOT NULL
@@ -337,8 +365,22 @@ FOR UPDATE
 WITH
   CHECK (true);
 
--- DELETE: denied to every role
-CREATE POLICY login_logs_delete_deny ON cartlify.login_logs FOR DELETE USING (false);
+-- UPDATE exception 3, for log_failed_login_unknown: the count of the line of an hour goes up
+CREATE POLICY account_log_update_owner_count ON cartlify.account_log
+FOR UPDATE
+  TO cartlify_owner USING ("userId" IS NULL)
+WITH
+  CHECK ("userId" IS NULL);
+
+-- the functions of the owner read the line of the hour they count (an insert that meets it updates it)
+CREATE POLICY account_log_select_owner ON cartlify.account_log FOR
+SELECT
+  TO cartlify_owner USING ("userId" IS NULL);
+
+-- DELETE: denied to every role but the owner (cleanup_account_log, the term of the journal)
+CREATE POLICY account_log_delete_deny ON cartlify.account_log FOR DELETE USING (false);
+
+CREATE POLICY account_log_delete_owner ON cartlify.account_log FOR DELETE TO cartlify_owner USING (true);
 
 ----------------------------------------
 -- CATEGORIES
@@ -1887,6 +1929,8 @@ SELECT
 -- - admin/root writes as 'admin' with the own id, in an admin thread only
 -- - the messages of the bot are stored by the server in the context of the customer, in a bot
 --   thread only
+-- - the messages of the server itself (an agent joined, the chat closes soon, it is closed) are
+--   stored in the context of the admin or of the system, in an admin thread only
 CREATE POLICY chat_messages_insert ON cartlify.chat_messages FOR INSERT
 WITH
   CHECK (
@@ -1928,12 +1972,18 @@ WITH
             AND chat_messages."senderType" = 'admin'
             AND chat_messages."senderId" = cartlify.current_actor_id ()
           )
+          OR (
+            cartlify.current_actor_role () IN ('ADMIN', 'ROOT')
+            AND t.type = 'admin'
+            AND chat_messages."senderType" = 'system'
+            AND chat_messages."senderId" IS NULL
+          )
         )
     )
   );
 
 -- UPDATE: the reader marks messages as read. Admin/root: the messages of users and guests in an
--- admin thread. A user: the messages of the bot and of admins in the own threads. A guest: the
+-- admin thread. A user: the messages of the bot, of admins and of the server in the own threads. A guest: the
 -- messages of the bot in the own bot thread. CHECK demands isRead = true, and
 -- trg_chat_messages_before_update refuses a change of any other column.
 CREATE POLICY chat_messages_update ON cartlify.chat_messages
@@ -1954,7 +2004,7 @@ FOR UPDATE
     )
     OR (
       cartlify.current_actor_role () = 'USER'
-      AND "senderType" IN ('bot', 'admin')
+      AND "senderType" IN ('bot', 'admin', 'system')
       AND EXISTS (
         SELECT
           1
@@ -1999,7 +2049,7 @@ WITH
       )
       OR (
         cartlify.current_actor_role () = 'USER'
-        AND "senderType" IN ('bot', 'admin')
+        AND "senderType" IN ('bot', 'admin', 'system')
         AND EXISTS (
           SELECT
             1
@@ -2049,6 +2099,8 @@ DROP POLICY IF EXISTS ppcl_update_deny ON cartlify.product_price_change_logs;
 
 DROP POLICY IF EXISTS ppcl_delete_deny ON cartlify.product_price_change_logs;
 
+DROP POLICY IF EXISTS ppcl_delete_owner ON cartlify.product_price_change_logs;
+
 CREATE POLICY ppcl_select ON cartlify.product_price_change_logs FOR
 SELECT
   USING (cartlify.is_admin ());
@@ -2077,6 +2129,9 @@ WITH
 
 -- DELETE: denied to every role
 CREATE POLICY ppcl_delete_deny ON cartlify.product_price_change_logs FOR DELETE USING (false);
+
+-- DELETE for cleanup_price_change_log (the term of the journal)
+CREATE POLICY ppcl_delete_owner ON cartlify.product_price_change_logs FOR DELETE TO cartlify_owner USING (true);
 
 ----------------------------------------
 -- ADMIN ALERT SETTINGS
@@ -2220,9 +2275,11 @@ CREATE POLICY legal_acceptances_delete_deny ON cartlify.legal_acceptances FOR DE
 ----------------------------------------
 -- ADMIN AUDIT LOG
 ----------------------------------------
--- The log of what admins and root do (and of what the system does for a customer). Read:
--- admin/root. A line is never removed or changed, but by the cleanup of the retention terms (the
--- owner): it empties the address and the browser of a line the buyer caused
+-- The log of what the people do: admins and root, and the steps of a buyer in a statement of
+-- return (written in the name of the buyer, by the buyer or by the system for the public form).
+-- Read: admin/root. A line is never changed, but by the cleanup of the retention terms (the owner):
+-- it empties the address and the browser of a line the buyer caused; it goes only by
+-- cleanup_admin_audit_log, after the term of the journal
 -- (trg_admin_audit_log_update_columns says which columns, db/05).
 ALTER TABLE cartlify.admin_audit_log ENABLE ROW LEVEL SECURITY;
 
@@ -2237,6 +2294,8 @@ DROP POLICY IF EXISTS aal_update_deny ON cartlify.admin_audit_log;
 DROP POLICY IF EXISTS aal_update_owner ON cartlify.admin_audit_log;
 
 DROP POLICY IF EXISTS aal_delete_deny ON cartlify.admin_audit_log;
+
+DROP POLICY IF EXISTS aal_delete_owner ON cartlify.admin_audit_log;
 
 CREATE POLICY aal_select ON cartlify.admin_audit_log FOR
 SELECT
@@ -2271,6 +2330,106 @@ WITH
 
 -- DELETE: denied to every role
 CREATE POLICY aal_delete_deny ON cartlify.admin_audit_log FOR DELETE USING (false);
+
+-- DELETE for cleanup_admin_audit_log (the term of the journal)
+CREATE POLICY aal_delete_owner ON cartlify.admin_audit_log FOR DELETE TO cartlify_owner USING (true);
+
+----------------------------------------
+-- SYSTEM LOG
+----------------------------------------
+-- What the automation of the app did by itself (the webhooks, the workers, the tasks). Read:
+-- admin/root. Write: the system only (log_system_action runs with the rights of the caller); the
+-- count of a refused request of an hour is kept by log_system_rejection (the owner). A line is never
+-- changed but that count (trg_system_log_update_columns, db/05), and goes only by cleanup_system_log.
+ALTER TABLE cartlify.system_log ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE cartlify.system_log FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS system_log_select ON cartlify.system_log;
+
+DROP POLICY IF EXISTS system_log_insert ON cartlify.system_log;
+
+DROP POLICY IF EXISTS system_log_insert_owner ON cartlify.system_log;
+
+DROP POLICY IF EXISTS system_log_update_deny ON cartlify.system_log;
+
+DROP POLICY IF EXISTS system_log_update_owner ON cartlify.system_log;
+
+DROP POLICY IF EXISTS system_log_delete_deny ON cartlify.system_log;
+
+DROP POLICY IF EXISTS system_log_delete_owner ON cartlify.system_log;
+
+CREATE POLICY system_log_select ON cartlify.system_log FOR
+SELECT
+  USING (cartlify.is_admin ());
+
+CREATE POLICY system_log_insert ON cartlify.system_log FOR INSERT
+WITH
+  CHECK (cartlify.is_system ());
+
+CREATE POLICY system_log_insert_owner ON cartlify.system_log FOR INSERT TO cartlify_owner
+WITH
+  CHECK (outcome = 'rejected');
+
+CREATE POLICY system_log_update_deny ON cartlify.system_log
+FOR UPDATE
+  USING (false)
+WITH
+  CHECK (false);
+
+CREATE POLICY system_log_update_owner ON cartlify.system_log
+FOR UPDATE
+  TO cartlify_owner USING (outcome = 'rejected')
+WITH
+  CHECK (outcome = 'rejected');
+
+CREATE POLICY system_log_delete_deny ON cartlify.system_log FOR DELETE USING (false);
+
+CREATE POLICY system_log_delete_owner ON cartlify.system_log FOR DELETE TO cartlify_owner USING (true);
+
+----------------------------------------
+-- PERSON ACCESS LOG
+----------------------------------------
+-- Who of the admins and root saw the data of which person. Read: root only. Write: only the system
+-- functions log_person_access_card and log_person_access_list (the owner; they take the actor from
+-- the context, so nobody writes in the name of another), and anonymize_person_access_search empties
+-- the text searched when an account it found is deleted. A line only grows by the end of its day
+-- (trg_person_access_log_update_columns, db/05), and goes only by cleanup_person_access_log.
+ALTER TABLE cartlify.person_access_log ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE cartlify.person_access_log FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS pal_select ON cartlify.person_access_log;
+
+DROP POLICY IF EXISTS pal_select_owner ON cartlify.person_access_log;
+
+DROP POLICY IF EXISTS pal_insert_owner ON cartlify.person_access_log;
+
+DROP POLICY IF EXISTS pal_update_owner ON cartlify.person_access_log;
+
+DROP POLICY IF EXISTS pal_delete_owner ON cartlify.person_access_log;
+
+CREATE POLICY pal_select ON cartlify.person_access_log FOR
+SELECT
+  USING (cartlify.is_root ());
+
+-- the functions of the owner read the line they add to (an insert that meets the line of the day
+-- updates it)
+CREATE POLICY pal_select_owner ON cartlify.person_access_log FOR
+SELECT
+  TO cartlify_owner USING (true);
+
+CREATE POLICY pal_insert_owner ON cartlify.person_access_log FOR INSERT TO cartlify_owner
+WITH
+  CHECK (true);
+
+CREATE POLICY pal_update_owner ON cartlify.person_access_log
+FOR UPDATE
+  TO cartlify_owner USING (true)
+WITH
+  CHECK (true);
+
+CREATE POLICY pal_delete_owner ON cartlify.person_access_log FOR DELETE TO cartlify_owner USING (true);
 
 ----------------------------------------
 -- STOCK LOG

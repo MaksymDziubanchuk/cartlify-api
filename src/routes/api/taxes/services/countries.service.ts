@@ -12,6 +12,7 @@ import {
 import { shopSettings, writeShopSettings } from '@config/shopSettings.js';
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
+import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { settingsRefusalOf } from '@helpers/settingsRefusal.js';
 import { BadRequestError, NotFoundError } from '@utils/errors.js';
 
@@ -185,11 +186,13 @@ export async function putShopCountry(args: {
       values: (previous) => ({
         deliveryZones: zonesWith(previous.deliveryZones, country, body.zone),
       }),
+      audit: { entityType: 'tax_country', action: 'TAX_CHANGE', event: 'tax.country_set' },
       countries: async (db) => {
         const data = recordData(
           body,
           initialFromOf(body, shopCountry(country)?.threshold, new Date()),
         );
+        const before = await db.shopCountry.findUnique({ where: { country } });
         if (body.threshold?.group) {
           await db.shopCountry.updateMany({
             where: { thresholdGroup: body.threshold.group, country: { not: country } },
@@ -202,11 +205,12 @@ export async function putShopCountry(args: {
             },
           });
         }
-        await db.shopCountry.upsert({
+        const after = await db.shopCountry.upsert({
           where: { country },
           create: { country, ...data },
           update: data,
         });
+        return { changes: [{ field: 'country', old: before, new: after }] };
       },
       check: checkSettings,
     });
@@ -226,9 +230,12 @@ export async function deleteShopCountry(args: { actorId: UserId; country: string
       values: (previous) => ({
         deliveryZones: zonesWith(previous.deliveryZones, args.country, null),
       }),
+      audit: { entityType: 'tax_country', action: 'TAX_CHANGE', event: 'tax.country_delete' },
       countries: async (db) => {
-        const removed = await db.shopCountry.deleteMany({ where: { country: args.country } });
-        if (removed.count === 0) throw new NotFoundError('SHOP_COUNTRY_NOT_FOUND');
+        const before = await db.shopCountry.findUnique({ where: { country: args.country } });
+        if (!before) throw new NotFoundError('SHOP_COUNTRY_NOT_FOUND');
+        await db.shopCountry.deleteMany({ where: { country: args.country } });
+        return { changes: [{ field: 'country', old: before, new: null }] };
       },
       check: checkSettings,
     });
@@ -250,11 +257,25 @@ export async function copyShopCountryExceptions(args: {
     await setUserContext(db, { userId: args.actorId, role: 'ROOT' });
     const record = await db.shopCountry.findUnique({ where: { country: args.country } });
     if (!record) throw new NotFoundError('SHOP_COUNTRY_NOT_FOUND');
-    return db.$executeRaw`
+    const copied = await db.$executeRaw`
       update cartlify.products
       set "taxExceptions" = "taxExceptions" || jsonb_build_object(${args.country}::text, "taxExceptions" -> ${args.from}::text)
       where "taxExceptions" ? ${args.from}::text
     `;
+    await writeAdminAuditLog(db, {
+      actorId: args.actorId,
+      actorRole: 'ROOT',
+      entityType: 'tax_country',
+      entityId: null,
+      action: 'TAX_CHANGE',
+      event: 'tax.exceptions_copy',
+      changes: [
+        { field: 'country', old: null, new: args.country },
+        { field: 'from', old: null, new: args.from },
+        { field: 'products', old: null, new: copied },
+      ],
+    });
+    return copied;
   });
 
   return { products };

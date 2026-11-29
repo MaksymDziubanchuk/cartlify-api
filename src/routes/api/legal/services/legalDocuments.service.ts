@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 
 import { prisma } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
+import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
 import { BadRequestError, NotFoundError } from '@utils/errors.js';
 
@@ -111,7 +112,7 @@ export async function publishLegalDocument(
 
   const row = await prisma.$transaction(async (db) => {
     await setUserContext(db, { userId: args.actorId, role: args.actorRole });
-    return db.legalDocument.create({
+    const created = await db.legalDocument.create({
       data: {
         kind: args.kind,
         title,
@@ -124,6 +125,20 @@ export async function publishLegalDocument(
       },
       select: legalDocumentSelect,
     });
+    // the line names the version; its text and its terms are the row itself
+    await writeAdminAuditLog(db, {
+      actorId: args.actorId,
+      actorRole: args.actorRole,
+      entityType: 'legal_document',
+      entityId: created.id,
+      action: 'LEGAL_DOCUMENT_PUBLISH',
+      event: 'legal.document_publish',
+      changes: [
+        { field: 'kind', old: null, new: created.kind },
+        { field: 'version', old: null, new: created.version },
+      ],
+    });
+    return created;
   });
 
   return legalDocumentOf(row);

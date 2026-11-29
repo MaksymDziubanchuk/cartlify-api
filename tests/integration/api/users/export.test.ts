@@ -11,7 +11,7 @@ import {
   closeSessions,
   createChatThread,
   createFavorite,
-  createLoginLog,
+  createAccountLog,
   createProduct,
   createReview,
   createUser,
@@ -68,7 +68,7 @@ async function personWithData(): Promise<{
   await createFavorite(user.id, product.id);
   await createReview(user.id, product.id, { rating: 5, comment: 'Good mug' });
   await createChatThread(user.id, { type: 'bot' });
-  await createLoginLog(user, new Date(Date.now() - 60_000));
+  await createAccountLog(user, new Date(Date.now() - 60_000));
 
   return { user, orderId, product, productName };
 }
@@ -138,7 +138,9 @@ describe('GET /api/users/me/export', () => {
           ],
         }),
       ],
-      logins: [expect.objectContaining({ createdAt: expect.any(String) })],
+      accountLog: [
+        expect.objectContaining({ createdAt: expect.any(String), event: expect.any(String) }),
+      ],
     });
     expect(Array.isArray(data.reviewVotes)).toBe(true);
     expect(Array.isArray(data.sessions)).toBe(true);

@@ -102,6 +102,7 @@ export default async function authRouter(app: FastifyInstance) {
   app.get(
     '/sessions',
     {
+      config: { personalData: { kind: 'none', why: 'the own sessions' } },
       preHandler: [authGuard, requireRole(['USER', 'ADMIN', 'ROOT'])],
       schema: authSchema.getSessionsSchema,
     },
@@ -161,7 +162,11 @@ export default async function authRouter(app: FastifyInstance) {
   };
   app.get(
     '/two-factor',
-    { ...staffOnly, schema: twoFactorSchema.getTwoFactorSchema },
+    {
+      config: { personalData: { kind: 'none', why: 'the own second step of the login' } },
+      ...staffOnly,
+      schema: twoFactorSchema.getTwoFactorSchema,
+    },
     twoFactorController.getStatus,
   );
   app.delete(

@@ -57,6 +57,7 @@ export default async function ordersRouter(app: FastifyInstance) {
   app.get(
     '/:orderId/parcels/draft',
     {
+      config: { personalData: { kind: 'card', place: 'parcel_draft' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('orderId')],
       schema: ordersSchema.getParcelsDraftSchema,
     },
@@ -66,6 +67,7 @@ export default async function ordersRouter(app: FastifyInstance) {
   app.get(
     '/:orderId/carriers',
     {
+      config: { personalData: { kind: 'none', why: 'the carriers for the order, no address' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('orderId')],
       schema: ordersSchema.getOrderCarriersSchema,
     },
@@ -117,6 +119,7 @@ export default async function ordersRouter(app: FastifyInstance) {
   app.get(
     '/:orderId/shipments/:shipmentId/customs-invoice',
     {
+      config: { personalData: { kind: 'card', place: 'customs_invoice' } },
       preHandler: [
         authGuard,
         requireRole(['ADMIN', 'ROOT']),
@@ -140,6 +143,7 @@ export default async function ordersRouter(app: FastifyInstance) {
   app.get(
     '/',
     {
+      config: { personalData: { kind: 'list', place: 'orders' } },
       preHandler: [authGuard, requireRole(['USER', 'ADMIN', 'ROOT'])],
       schema: ordersSchema.getOrdersSchema,
     },
@@ -149,6 +153,7 @@ export default async function ordersRouter(app: FastifyInstance) {
   app.get(
     '/:orderId',
     {
+      config: { personalData: { kind: 'card', place: 'order' } },
       preHandler: [authGuard, requireRole(['USER', 'ADMIN', 'ROOT']), validateId('orderId')],
       schema: ordersSchema.getOrderByIdSchema,
     },
@@ -159,6 +164,7 @@ export default async function ordersRouter(app: FastifyInstance) {
   app.get(
     '/:orderId/documents',
     {
+      config: { personalData: { kind: 'card', place: 'tax_documents' } },
       preHandler: [authGuard, requireRole(['USER', 'ADMIN', 'ROOT']), validateId('orderId')],
       schema: ordersSchema.getOrderDocumentsSchema,
     },
@@ -167,6 +173,7 @@ export default async function ordersRouter(app: FastifyInstance) {
   app.get(
     '/:orderId/documents/:documentId/pdf',
     {
+      config: { personalData: { kind: 'card', place: 'tax_document' } },
       preHandler: [
         authGuard,
         requireRole(['USER', 'ADMIN', 'ROOT']),

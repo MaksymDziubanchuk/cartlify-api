@@ -41,6 +41,7 @@ const VALUE_KEYS = [
   'logoUrl',
   'reservationMinutes',
   'paymentPageMinutes',
+  'chatAutoCloseMinutes',
   'reviewCheckEnabled',
   'avatarRemovalsLimit',
   'reviewRemovalsLimit',

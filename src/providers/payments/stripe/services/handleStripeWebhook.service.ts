@@ -27,6 +27,8 @@ import type {
   StripeWebhookResponseDto,
   StripeWebhookSkip,
 } from '../stripe.dto.js';
+import { failureCodeOf } from '@helpers/failureOf.js';
+import { asAutomation, writeSystemFailure, writeSystemRejection } from '@db/systemLog.helper.js';
 
 type WebhookLogger = {
   warn: (obj: unknown, msg?: string) => void;
@@ -215,9 +217,51 @@ async function reviewChanged(
     : { received: true };
 }
 
-export async function handleStripeWebhook(
+// the event is handled as the automation of the payments: the steps it takes write the system log;
+// an event skipped and a wrong signature are counted there as refused, a failure is a line of its own
+export function handleStripeWebhook(
+  dto: HandleStripeWebhookDto,
+  log: WebhookLogger,
+): Promise<StripeWebhookResponseDto> {
+  return asAutomation('payment.webhook', async () => {
+    let eventType: string | null = null;
+    try {
+      const answer = await handleEvent(dto, log, (type) => {
+        eventType = type;
+      });
+      if (answer.skipped) {
+        await writeSystemRejection('payment.webhook', 'webhook.event_skipped', answer.skipped);
+      }
+      return answer;
+    } catch (err) {
+      if (isAppError(err) && err.errorCode === 'STRIPE_SIGNATURE_INVALID') {
+        await writeSystemRejection('payment.webhook', 'webhook.signature_invalid', err.errorCode);
+      } else {
+        await writeSystemFailure(
+          {
+            entityType: 'other',
+            entityId: null,
+            action: 'OTHER',
+            event: 'webhook.failed',
+            changes: [{ field: 'eventType', old: null, new: eventType }],
+          },
+          failureCodeOf(err),
+        ).catch((logErr: unknown) =>
+          log.error(
+            { code: failureCodeOf(logErr) },
+            'the failure was not written to the system log',
+          ),
+        );
+      }
+      throw err;
+    }
+  });
+}
+
+async function handleEvent(
   { stripeSignature, rawBody }: HandleStripeWebhookDto,
   log: WebhookLogger,
+  seen: (eventType: string) => void,
 ): Promise<StripeWebhookResponseDto> {
   // require webhook secret config
   if (!env.STRIPE_WEBHOOK_SECRET) {
@@ -235,6 +279,7 @@ export async function handleStripeWebhook(
     } catch (err) {
       throw new UnauthorizedError('STRIPE_SIGNATURE_INVALID', { cause: err });
     }
+    seen(event.type);
 
     switch (stripeEventRouteOf(event.type)) {
       case 'page_paid':

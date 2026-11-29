@@ -3,9 +3,11 @@ import type { Role } from 'types/user.js';
 
 export type ChatStatus = 'open' | 'closed';
 export type ChatType = 'bot' | 'admin';
-export type ChatSenderType = 'user' | 'admin' | 'bot' | 'guest';
-// waiting: no admin took it; active: an admin took it; unread: both, with a message unread
-export type AdminChatQueue = 'waiting' | 'active' | 'unread';
+export type ChatSenderType = 'user' | 'admin' | 'bot' | 'guest' | 'system';
+// waiting: no admin took it; active: an admin took it; unread: both, with a message unread;
+// closed: the closed chats of the support
+export type AdminChatQueue = 'waiting' | 'active' | 'unread' | 'closed';
+export type ChatCloseOutcome = 'resolved' | 'handed_over' | 'no_reply' | 'spam';
 
 // common
 
@@ -26,6 +28,18 @@ export interface ChatThreadItemDto {
     lastMessagePreview: string | null;
     createdAt: Date;
     updatedAt: Date;
+}
+
+// a chat as the staff sees it, with how a chat of the support ended
+export interface AdminChatThreadItemDto extends ChatThreadItemDto {
+    adminJoinedAt: Date | null;
+    autoCloseWarnedAt: Date | null;
+    closeOutcome: ChatCloseOutcome | null;
+    closeNote: string | null;
+    closeOrderId: number | null;
+    closeReturnId: number | null;
+    closedAt: Date | null;
+    closedById: number | null;
 }
 
 export interface ChatMessageItemDto {
@@ -92,12 +106,20 @@ export interface ChatThreadMessagesResponseDto {
     nextCursor: string | null;
 }
 
+// GET /threads/:threadId/transcript
+
+export interface GetChatTranscriptDto extends ChatThreadIdParamsDto {
+    actorId: UserId;
+    actorRole: Role;
+}
+
 // GET /admin/threads
 
 export interface AdminChatThreadsQueryDto {
     page?: number;
     limit?: number;
     queue?: AdminChatQueue;
+    outcome?: ChatCloseOutcome;
 }
 
 export interface FindAdminChatThreadsDto {
@@ -106,9 +128,10 @@ export interface FindAdminChatThreadsDto {
     page: number;
     limit: number;
     queue: AdminChatQueue;
+    outcome?: ChatCloseOutcome;
 }
 export interface AdminChatThreadsResponseDto {
-    items: ChatThreadItemDto[];
+    items: AdminChatThreadItemDto[];
     page: number;
     limit: number;
     total: number;
@@ -122,21 +145,30 @@ export interface FindAdminChatThreadDto extends ChatThreadIdParamsDto {
 }
 
 export interface AdminChatThreadResponseDto {
-    thread: ChatThreadItemDto;
+    thread: AdminChatThreadItemDto;
     messages: ChatMessageItemDto[];
     nextCursor: string | null;
-    previousThreads: ChatThreadItemDto[];
+    previousThreads: AdminChatThreadItemDto[];
 }
 
 // PATCH /admin/threads/:threadId/close
 
-export interface CloseChatThreadDto extends ChatThreadIdParamsDto {
+export interface CloseChatThreadBodyDto {
+    outcome: ChatCloseOutcome;
+    note?: string;
+    orderId?: number;
+    returnId?: number;
+}
+
+export interface CloseChatThreadDto extends ChatThreadIdParamsDto, CloseChatThreadBodyDto {
     actorId: UserId;
     actorRole: Role;
 }
 
 export interface CloseChatThreadResponseDto {
-    thread: ChatThreadItemDto;
+    thread: AdminChatThreadItemDto;
+    // what the server wrote in the chat: it is closed, with its number
+    message: ChatMessageItemDto;
 }
 
 // WS /ws

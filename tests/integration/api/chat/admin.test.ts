@@ -9,7 +9,14 @@ import { startApp, stopApp } from '../../../helpers/app.js';
 import { closeChatSockets, openChatSocket, type ChatSocket } from '../../../helpers/chatSocket.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { asAdmin, testTx } from '../../../helpers/db.js';
-import { createChatThread, createUser, type TestUser } from '../../../helpers/factories.js';
+import {
+  createChatThread,
+  createProduct,
+  createUser,
+  type TestUser,
+} from '../../../helpers/factories.js';
+import { placeOrder } from '../../../helpers/orders.js';
+import { returnFlows } from '../../../helpers/returnFlows.js';
 
 // the work of an admin in the support chat: the queues, a chat opened, answered, read and closed,
 // and what the sockets of the chat hear of it
@@ -63,20 +70,42 @@ const openChat = (threadId: string, actor: TestUser = admin) =>
     headers: { cookie: accessCookie(actor) },
   });
 
-const closeChat = (threadId: string, actor: TestUser = admin) =>
+const closeChat = (
+  threadId: string,
+  actor: TestUser = admin,
+  payload: Record<string, unknown> = { outcome: 'resolved' },
+) =>
   app.inject({
     method: 'PATCH',
     url: `/api/chat/admin/threads/${threadId}/close`,
     headers: withCsrf(csrf, accessCookie(actor)),
+    payload,
   });
 
+const flows = returnFlows({ app: () => app, csrf: () => csrf, admin: () => admin });
+
+// the lines of the admin log about a chat
+const closeLinesOf = (threadId: string) =>
+  asAdmin((tx) =>
+    tx.adminAuditLog.findMany({
+      where: {
+        entityType: 'chat',
+        meta: { array_contains: [{ field: 'threadId', old: null, new: threadId }] },
+      },
+      select: { actorId: true, action: true, event: true, meta: true },
+    }),
+  );
+
 // every chat of a queue, page by page: other files write chats at the same time
-async function queueOf(queue: 'waiting' | 'active' | 'unread'): Promise<string[]> {
+async function queueOf(
+  queue: 'waiting' | 'active' | 'unread' | 'closed',
+  filter = '',
+): Promise<string[]> {
   const ids: string[] = [];
   for (let page = 1; ; page++) {
     const res = await app.inject({
       method: 'GET',
-      url: `/api/chat/admin/threads?queue=${queue}&limit=100&page=${page}`,
+      url: `/api/chat/admin/threads?queue=${queue}&limit=100&page=${page}${filter}`,
       headers: { cookie: accessCookie(admin) },
     });
     expect(res.statusCode).toBe(200);
@@ -169,6 +198,36 @@ describe('GET /api/chat/admin/threads', () => {
     });
 
     expect(res.statusCode).toBe(400);
+  });
+
+  it('gives the closed queue the closed chats with how each ended, by an outcome when asked', async () => {
+    const solved = await createChatThread((await customer()).id);
+    const spam = await createChatThread((await customer()).id);
+    await closeChat(solved.id);
+    await closeChat(spam.id, admin, { outcome: 'spam', note: 'An advert' });
+
+    const closed = await queueOf('closed');
+    const spamOnly = await queueOf('closed', '&outcome=spam');
+
+    expect(closed).toEqual(expect.arrayContaining([solved.id, spam.id]));
+    // the latest closed first
+    expect(closed.indexOf(spam.id)).toBeLessThan(closed.indexOf(solved.id));
+    expect(spamOnly).toContain(spam.id);
+    expect(spamOnly).not.toContain(solved.id);
+    expect(await queueOf('active')).not.toContain(spam.id);
+  });
+
+  it('refuses an outcome for the queues of the open chats', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/chat/admin/threads?queue=active&outcome=spam',
+      headers: { cookie: accessCookie(admin) },
+    });
+
+    expect({ status: res.statusCode, code: res.json().errorCode }).toEqual({
+      status: 400,
+      code: 'CHAT_OUTCOME_WITHOUT_CLOSED',
+    });
   });
 
   it('refuses a user', async () => {
@@ -287,15 +346,148 @@ describe('PATCH /api/chat/admin/threads/:threadId/close', () => {
       unreadCount: 0,
       adminRequestedAt: null,
       adminUnreadSince: null,
+      closeOutcome: 'resolved',
+      closeNote: null,
+      closedById: admin.id,
     });
-    expect((await socket.take('thread:closed')).payload.thread.id).toBe(chat.id);
+    expect(res.json().message).toMatchObject({
+      senderType: 'system',
+      senderId: null,
+      content: `This conversation is closed. Conversation number: ${chat.id}.`,
+    });
+    // the customer reads that it is closed with its number, and when; how it ended is not theirs
+    expect((await socket.take('message:new')).payload.senderType).toBe('system');
+    expect((await socket.take('thread:closed')).payload).toEqual({
+      threadId: chat.id,
+      closedAt: res.json().thread.closedAt,
+    });
 
     const code = await errorAfter(socket, {
       type: 'message:send',
       payload: { threadId: chat.id, content: 'Are you there?' },
     });
     expect(['THREAD_NOT_JOINED', 'CHAT_THREAD_CLOSED']).toContain(code);
-    expect(await messagesOf(chat.id)).toHaveLength(1);
+    expect((await messagesOf(chat.id)).map((m) => m.senderType)).toEqual(['user', 'system']);
+  });
+
+  it('keeps the close in the admin log: the chat, its customer, how it ended and the note', async () => {
+    const user = await customer();
+    const chat = await createChatThread(user.id);
+
+    const res = await closeChat(chat.id, admin, { outcome: 'spam', note: '  An advert  ' });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().thread.closeNote).toBe('An advert');
+    expect(await closeLinesOf(chat.id)).toEqual([
+      {
+        actorId: admin.id,
+        action: 'CHAT_CLOSE',
+        event: 'chat.close',
+        meta: [
+          { field: 'threadId', old: null, new: chat.id },
+          { field: 'customerId', old: null, new: user.id },
+          { field: 'outcome', old: null, new: 'spam' },
+          { field: 'note', old: null, new: 'An advert' },
+        ],
+      },
+    ]);
+  });
+
+  it('writes the message of the close in the language of the customer', async () => {
+    const user = await createUser({ locale: 'uk' });
+    const chat = await createChatThread(user.id);
+
+    const res = await closeChat(chat.id);
+
+    expect(res.json().message.content).toBe(`Розмову завершено. Номер розмови: ${chat.id}.`);
+  });
+
+  it.each([
+    [
+      'a chat closed unsolved without the note',
+      { outcome: 'no_reply' },
+      'CHAT_CLOSE_NOTE_REQUIRED',
+    ],
+    ['a note of spaces only', { outcome: 'spam', note: '   ' }, 'CHAT_CLOSE_NOTE_REQUIRED'],
+    [
+      'a chat handed over without its order or statement',
+      { outcome: 'handed_over', note: 'To the returns' },
+      'CHAT_CLOSE_LINK_REQUIRED',
+    ],
+    [
+      'a solved chat that names an order',
+      { outcome: 'resolved', orderId: 1 },
+      'CHAT_CLOSE_LINK_FORBIDDEN',
+    ],
+  ])('refuses %s', async (_case, payload, code) => {
+    const chat = await createChatThread((await customer()).id);
+
+    const res = await closeChat(chat.id, admin, payload);
+
+    expect({ status: res.statusCode, code: res.json().errorCode }).toEqual({ status: 400, code });
+    expect((await threadOf(chat.id)).status).toBe('open');
+  });
+
+  it('hands a chat over to an order and a statement of its customer', async () => {
+    const user = await customer();
+    const product = await createProduct({ price: 10, stock: 5 });
+    const sent = await flows.shippedOrder(user, product, 1);
+    const returnId = await flows.withdrawFromAccount(user, sent.orderId);
+    const chat = await createChatThread(user.id);
+
+    const res = await closeChat(chat.id, admin, {
+      outcome: 'handed_over',
+      note: 'The buyer sends it back',
+      orderId: sent.orderId,
+      returnId,
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().thread).toMatchObject({
+      closeOutcome: 'handed_over',
+      closeOrderId: sent.orderId,
+      closeReturnId: returnId,
+    });
+  });
+
+  it('refuses an order or a statement that is not of the customer of the chat', async () => {
+    const other = await customer();
+    const product = await createProduct({ price: 10, stock: 5 });
+    const sent = await flows.shippedOrder(other, product, 1);
+    const returnId = await flows.withdrawFromAccount(other, sent.orderId);
+    const chat = await createChatThread((await customer()).id);
+    const handOver = (link: Record<string, number>) =>
+      closeChat(chat.id, admin, { outcome: 'handed_over', note: 'Elsewhere', ...link });
+
+    const order = await handOver({ orderId: sent.orderId });
+    const statement = await handOver({ returnId });
+
+    expect([order, statement].map((res) => [res.statusCode, res.json().errorCode])).toEqual([
+      [404, 'CHAT_CLOSE_ORDER_NOT_FOUND'],
+      [404, 'CHAT_CLOSE_RETURN_NOT_FOUND'],
+    ]);
+    expect((await threadOf(chat.id)).status).toBe('open');
+  });
+
+  it('refuses a statement of another order of the customer than the one named', async () => {
+    const user = await customer();
+    const product = await createProduct({ price: 10, stock: 5 });
+    const sent = await flows.shippedOrder(user, product, 1);
+    const returnId = await flows.withdrawFromAccount(user, sent.orderId);
+    const otherOrder = await placeOrder(app, csrf, user, product, 'waiting');
+    const chat = await createChatThread(user.id);
+
+    const res = await closeChat(chat.id, admin, {
+      outcome: 'handed_over',
+      note: 'Elsewhere',
+      orderId: otherOrder,
+      returnId,
+    });
+
+    expect([res.statusCode, res.json().errorCode]).toEqual([
+      400,
+      'CHAT_CLOSE_RETURN_OF_OTHER_ORDER',
+    ]);
   });
 
   it('answers 409 for a chat closed already', async () => {
@@ -442,16 +634,22 @@ describe('the chat socket of an admin', () => {
     });
     await userSocket.take('message:new', (e) => e.payload?.senderType === 'admin');
 
-    // the answer of the admin waits for the customer until they read it
+    // the answer of the admin, and the server saying an agent joined, wait for the customer until
+    // they read them
     expect(await messagesOf(chat.id)).toEqual([
       { senderType: 'user', isRead: true, content: 'Where is my order?' },
+      {
+        senderType: 'system',
+        isRead: false,
+        content: `An agent has joined the chat. Conversation number: ${chat.id}.`,
+      },
       { senderType: 'admin', isRead: false, content: 'On its way.' },
     ]);
 
     userSocket.send({ type: 'thread:read', payload: { threadId: chat.id } });
     await adminSocket.take('thread:read', (e) => e.payload?.readerRole === 'USER');
 
-    expect((await messagesOf(chat.id)).map((m) => m.isRead)).toEqual([true, true]);
+    expect((await messagesOf(chat.id)).map((m) => m.isRead)).toEqual([true, true, true]);
   });
 
   it('brings the answer of the admin to the customer: nothing waits for an admin then', async () => {
@@ -464,12 +662,18 @@ describe('the chat socket of an admin', () => {
 
     adminSocket.send({ type: 'message:send', payload: { threadId: chat.id, content: 'Hello!' } });
 
+    // the server says first that an agent joined, with the number of the chat
+    const joined = await userSocket.take('message:new', (e) => e.payload?.senderType === 'system');
+    expect(joined.payload.content).toBe(
+      `An agent has joined the chat. Conversation number: ${chat.id}.`,
+    );
     const answer = await userSocket.take('message:new', (e) => e.payload?.senderType === 'admin');
     expect(answer.payload).toMatchObject({
       threadId: chat.id,
       content: 'Hello!',
       senderId: admin.id,
     });
+    expect(answer.payload.id).toBeGreaterThan(joined.payload.id);
     const thread = await threadOf(chat.id);
     expect({
       unreadCount: thread.unreadCount,
@@ -481,6 +685,26 @@ describe('the chat socket of an admin', () => {
       adminUnreadSince: null,
     });
     expect(await queueOf('unread')).not.toContain(chat.id);
+  });
+
+  it('says once that an agent joined: before the first answer of an admin, not the next ones', async () => {
+    const user = await customer();
+    const chat = await createChatThread(user.id);
+    const adminSocket = await socketOf(admin);
+    await adminSocket.join(chat.id);
+
+    for (const content of ['Hello!', 'Let me check.']) {
+      adminSocket.send({ type: 'message:send', payload: { threadId: chat.id, content } });
+      await adminSocket.take('message:new', (e) => e.payload?.content === content);
+    }
+
+    expect((await messagesOf(chat.id)).map((m) => m.senderType)).toEqual([
+      'user',
+      'system',
+      'admin',
+      'admin',
+    ]);
+    expect((await threadOf(chat.id)).adminJoinedAt).not.toBeNull();
   });
 
   it('lets the admin answer a chat whose customer has not described the problem yet', async () => {

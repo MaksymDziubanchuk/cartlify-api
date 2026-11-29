@@ -122,7 +122,7 @@ describe('resolveProfilePeriod', () => {
 describe('parseProfileLists', () => {
   it('knows the six lists of the profile', () => {
     expect([...PROFILE_LISTS].sort()).toEqual(
-      ['consents', 'favorites', 'loginLogs', 'orders', 'reviews', 'votes'].sort(),
+      ['consents', 'favorites', 'accountLog', 'orders', 'reviews', 'votes'].sort(),
     );
   });
 
@@ -132,7 +132,7 @@ describe('parseProfileLists', () => {
   });
 
   it('gives the checked lists once each, in the order they come', () => {
-    expect(parseProfileLists('loginLogs,orders,loginLogs')).toEqual(['loginLogs', 'orders']);
+    expect(parseProfileLists('accountLog,orders,accountLog')).toEqual(['accountLog', 'orders']);
   });
 
   it('leaves out a name that is no list', () => {

@@ -263,6 +263,11 @@ export async function writeAdminAuditLog(
       | 'newsletter_campaign'
       | 'newsletter_subscriber'
       | 'newsletter_block'
+      | 'shop_settings'
+      | 'legal_document'
+      | 'tax_country'
+      | 'tax_group'
+      | 'chat'
       | 'other';
     // null for a line that is about no one thing, such as a delivery of many variants (other)
     entityId: number | null;
@@ -287,6 +292,10 @@ export async function writeAdminAuditLog(
       | 'NEWSLETTER_CAMPAIGN_CHANGE'
       | 'NEWSLETTER_SUBSCRIBER_DELETE'
       | 'NEWSLETTER_BLOCK_CHANGE'
+      | 'SHOP_SETTINGS_CHANGE'
+      | 'LEGAL_DOCUMENT_PUBLISH'
+      | 'TAX_CHANGE'
+      | 'CHAT_CLOSE'
       | 'OTHER';
     changes: AuditChange[];
   },
@@ -300,9 +309,9 @@ export async function writeAdminAuditLog(
     select cartlify.log_admin_action(
       ${args.actorId}::int,
       ${args.actorRole}::cartlify."Role",
-      ${args.entityType}::cartlify."AdminAuditEntityType",
+      ${args.entityType}::cartlify."AuditEntityType",
       ${args.entityId}::int,
-      ${args.action}::cartlify."AdminAuditAction",
+      ${args.action}::cartlify."AuditAction",
       ${args.event},
       ${changesJson}::jsonb
     )
@@ -412,9 +421,9 @@ export async function writeAdminAuditLogs(
     select cartlify.log_admin_action(
       ${args.actorId}::int,
       ${args.actorRole}::cartlify."Role",
-      ${args.entityType}::cartlify."AdminAuditEntityType",
+      ${args.entityType}::cartlify."AuditEntityType",
       line."entityId",
-      ${args.action}::cartlify."AdminAuditAction",
+      ${args.action}::cartlify."AuditAction",
       ${args.event},
       line.changes
     )

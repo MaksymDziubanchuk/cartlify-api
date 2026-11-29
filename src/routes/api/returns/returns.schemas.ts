@@ -186,7 +186,8 @@ const postReturnSchema = {
         '(RETURN_EXTENDS_INVALID), a moment of the future or before the order was paid ' +
         '(RETURN_STATED_AT_INVALID), no name or email of the buyer to answer to ' +
         '(RETURN_CONTACT_REQUIRED), a reason that does not go with the basis ' +
-        '(RETURN_REASON_INVALID: shop_cancel needs the basis other, refused the basis withdrawal).',
+        '(RETURN_REASON_INVALID: shop_cancel and not_delivered need the basis other, refused the basis ' +
+        'withdrawal).',
       $ref: 'errorResponseSchema#',
     },
     404: {
@@ -198,8 +199,8 @@ const postReturnSchema = {
     409: {
       description:
         'The order is not paid, shipped or delivered, or not in the state the reason needs ' +
-        '(RETURN_ORDER_NOT_RETURNABLE: shop_cancel is for a paid order, refused for a shipped ' +
-        'one); more units ' +
+        '(RETURN_ORDER_NOT_RETURNABLE: shop_cancel is for a paid order, refused and not_delivered for a ' +
+        'sent one); more units ' +
         'than are left (RETURN_QUANTITY_EXCEEDED); a statement of withdrawal for an item that has ' +
         'no right of withdrawal (RETURN_ITEM_NOT_RETURNABLE); a withdrawal after the period of a ' +
         'delivered order (RETURN_PERIOD_OVER).',

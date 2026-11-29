@@ -1,6 +1,9 @@
+import { MAX_ID } from '@schemas/idPathParam.js';
+
 const chatStatusSchema = ['open', 'closed'] as const;
 const chatTypeSchema = ['bot', 'admin'] as const;
-const chatSenderTypeSchema = ['user', 'admin', 'bot', 'guest'] as const;
+const chatSenderTypeSchema = ['user', 'admin', 'bot', 'guest', 'system'] as const;
+export const chatCloseOutcomes = ['resolved', 'handed_over', 'no_reply', 'spam'] as const;
 
 const chatThreadIdParamsSchema = {
   $id: 'chatThreadIdParamsSchema',
@@ -36,14 +39,56 @@ const adminChatThreadsQuerySchema = {
     },
     queue: {
       type: 'string',
-      enum: ['waiting', 'active', 'unread'],
+      enum: ['waiting', 'active', 'unread', 'closed'],
       description:
         'waiting (default): the chats no admin took yet whose customer described the problem, ' +
         'the longest waiting first; active: every chat an admin took, read or not, the latest ' +
         'first; unread: every chat with a message no admin has read, taken or not, the longest ' +
-        'unread first.',
+        'unread first; closed: the closed chats of the support, the latest closed first.',
+    },
+    outcome: {
+      type: 'string',
+      enum: chatCloseOutcomes,
+      description:
+        'Only with queue=closed: the chats that ended so (CHAT_OUTCOME_WITHOUT_CLOSED otherwise).',
     },
   },
+} as const;
+
+const closeChatThreadBodySchema = {
+  $id: 'closeChatThreadBodySchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    outcome: {
+      type: 'string',
+      enum: chatCloseOutcomes,
+      description:
+        'How the chat ended: resolved, handed_over (to an order or a statement of return), ' +
+        'no_reply (the customer gave no answer), spam (or nothing for the shop).',
+    },
+    note: {
+      type: 'string',
+      maxLength: 2000,
+      description:
+        'The note of the staff, never shown to the customer: needed unless the chat is resolved ' +
+        '(CHAT_CLOSE_NOTE_REQUIRED).',
+    },
+    orderId: {
+      type: 'integer',
+      minimum: 1,
+      maximum: MAX_ID,
+      description: 'Only with handed_over: the order of the customer the question went on with.',
+    },
+    returnId: {
+      type: 'integer',
+      minimum: 1,
+      maximum: MAX_ID,
+      description:
+        'Only with handed_over: the statement of return of the customer the question went on with.',
+    },
+  },
+  required: ['outcome'],
 } as const;
 
 const chatThreadItemSchema = {
@@ -84,6 +129,69 @@ const chatThreadItemSchema = {
     'lastMessagePreview',
     'createdAt',
     'updatedAt',
+  ],
+} as const;
+
+// a chat as the staff sees it: with how a chat of the support ended (the customer sees only when
+// it closed, in GET /api/users/me)
+const adminChatThreadItemSchema = {
+  $id: 'adminChatThreadItemSchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    ...chatThreadItemSchema.properties,
+    adminJoinedAt: {
+      type: 'string',
+      format: 'date-time',
+      nullable: true,
+      description: 'The first message of an admin: the customer saw that an agent joined.',
+    },
+    autoCloseWarnedAt: {
+      type: 'string',
+      format: 'date-time',
+      nullable: true,
+      description:
+        'The latest warning of the system that the chat closes soon without an answer of the customer.',
+    },
+    closeOutcome: {
+      type: ['string', 'null'],
+      enum: [...chatCloseOutcomes, null],
+      description:
+        'How the chat of the support ended; empty while it is open and for a chat closed with its ' +
+        'deleted account.',
+    },
+    closeNote: {
+      type: 'string',
+      nullable: true,
+      description: 'The note of the staff on the close.',
+    },
+    closeOrderId: {
+      type: 'integer',
+      nullable: true,
+      description: 'The order the chat was handed over to.',
+    },
+    closeReturnId: {
+      type: 'integer',
+      nullable: true,
+      description: 'The statement of return the chat was handed over to.',
+    },
+    closedAt: { type: 'string', format: 'date-time', nullable: true },
+    closedById: {
+      type: 'integer',
+      nullable: true,
+      description: 'The admin or root who closed it; empty when the system closed it.',
+    },
+  },
+  required: [
+    ...chatThreadItemSchema.required,
+    'adminJoinedAt',
+    'autoCloseWarnedAt',
+    'closeOutcome',
+    'closeNote',
+    'closeOrderId',
+    'closeReturnId',
+    'closedAt',
+    'closedById',
   ],
 } as const;
 
@@ -177,7 +285,7 @@ const adminChatThreadsResponseSchema = {
   properties: {
     items: {
       type: 'array',
-      items: { $ref: 'chatThreadItemSchema#' },
+      items: { $ref: 'adminChatThreadItemSchema#' },
     },
     page: { type: 'number' },
     limit: { type: 'number' },
@@ -191,7 +299,7 @@ const adminChatThreadResponseSchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    thread: { $ref: 'chatThreadItemSchema#' },
+    thread: { $ref: 'adminChatThreadItemSchema#' },
     messages: {
       type: 'array',
       description: 'The newest 50 messages, oldest first.',
@@ -204,7 +312,8 @@ const adminChatThreadResponseSchema = {
     },
     previousThreads: {
       type: 'array',
-      items: { $ref: 'chatThreadItemSchema#' },
+      description: 'The other chats of the customer, with how each one ended.',
+      items: { $ref: 'adminChatThreadItemSchema#' },
     },
   },
   required: ['thread', 'messages', 'nextCursor', 'previousThreads'],
@@ -229,16 +338,22 @@ const closeChatThreadResponseSchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    thread: { $ref: 'chatThreadItemSchema#' },
+    thread: { $ref: 'adminChatThreadItemSchema#' },
+    message: {
+      $ref: 'chatMessageItemSchema#',
+      description: 'What the server wrote in the chat: it is closed, with its number.',
+    },
   },
-  required: ['thread'],
+  required: ['thread', 'message'],
 } as const;
 
 export const chatsDtoSchemas = [
   chatThreadIdParamsSchema,
   chatPaginationQuerySchema,
   adminChatThreadsQuerySchema,
+  closeChatThreadBodySchema,
   chatThreadItemSchema,
+  adminChatThreadItemSchema,
   chatMessageItemSchema,
   chatWsInfoSchema,
   currentChatResponseSchema,

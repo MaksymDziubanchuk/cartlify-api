@@ -37,7 +37,7 @@ export type ExportPersonResponseDto = {
   reviews: Record<string, unknown>[];
   reviewVotes: Record<string, unknown>[];
   chats: Record<string, unknown>[];
-  logins: Record<string, unknown>[];
+  accountLog: Record<string, unknown>[];
   sessions: Record<string, unknown>[];
   // the second step of the login of an admin or root: when it was set up and the browsers trusted
   // (the name, the dates); never the secret or the codes. Null for an account without it
@@ -55,7 +55,7 @@ export type ExportPersonResponseDto = {
 // everything the shop keeps of the person, read with the rights of whoever asks (rls shows a person
 // their own rows only, root all): the profile, the orders with what they held, where they went and
 // the statements of return made on them, the favorites, the reviews and votes, the chats with their
-// messages, the logins, the open sessions, the consents to the terms and the contract, the
+// messages, the account log (the logins and what happened to the access), the open sessions, the consents to the terms and the contract, the
 // subscriptions to the newsletter on the address of the account with their journal (the fields
 // are agreed by name, see exportNewsletter.helper.ts), and every movement of the money of the
 // person (the money journal: what it was, its part, the sum, the currency, the time, the state and
@@ -388,10 +388,10 @@ export async function exportPerson({
         },
       });
 
-      const logins = await tx.loginLog.findMany({
+      const accountLog = await tx.accountLog.findMany({
         where: { userId },
         orderBy: { id: 'desc' },
-        select: { createdAt: true, ipAddress: true, userAgent: true, event: true },
+        select: { createdAt: true, ipAddress: true, userAgent: true, event: true, meta: true },
       });
 
       const sessions = await tx.userToken.findMany({
@@ -511,7 +511,7 @@ export async function exportPerson({
         reviews,
         reviewVotes,
         chats,
-        logins,
+        accountLog,
         sessions: sessions.map((session) => ({
           device: session.userAgent,
           lastUsedAt: session.createdAt,

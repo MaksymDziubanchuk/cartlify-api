@@ -53,6 +53,7 @@ export default async function productsRouter(app: FastifyInstance) {
   app.get(
     '/:productId/price-history',
     {
+      config: { personalData: { kind: 'none', why: 'the prices of a product' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('productId')],
       schema: productSchemas.getPriceHistoryRouterSchema,
     },

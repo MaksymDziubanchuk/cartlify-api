@@ -13,8 +13,20 @@ import { rootTaxesSchemas } from '../taxes/taxes.schemas.js';
 
 export default async function rootRouter(app: FastifyInstance) {
   app.get(
+    '/access-log',
+    {
+      // the journal of who saw whom: reading it is no access to the data of a person
+      config: { personalData: { kind: 'none', why: 'who of the staff saw whom' } },
+      preHandler: [authGuard, requireRole(['ROOT'])],
+      schema: rootAdminsSchemas.getRootAccessLogSchema,
+    },
+    rootAdminsController.getAccessLog,
+  );
+
+  app.get(
     '/admins',
     {
+      config: { personalData: { kind: 'list', place: 'admins', itemsAreAccounts: true } },
       preHandler: [authGuard, requireRole(['ROOT'])],
       schema: rootAdminsSchemas.getRootAdminsSchema,
     },
@@ -67,6 +79,7 @@ export default async function rootRouter(app: FastifyInstance) {
   app.get(
     '/legal-documents',
     {
+      config: { personalData: { kind: 'none', why: 'the versions of the legal documents' } },
       preHandler: [authGuard, requireRole(['ROOT'])],
       schema: rootLegalSchemas.getRootLegalDocumentsSchema,
     },
@@ -94,6 +107,7 @@ export default async function rootRouter(app: FastifyInstance) {
   app.get(
     '/shop-settings/history',
     {
+      config: { personalData: { kind: 'none', why: 'the settings of the shop' } },
       preHandler: [authGuard, requireRole(['ROOT'])],
       schema: rootShopSettingsSchemas.getShopSettingsHistorySchema,
     },
@@ -103,6 +117,7 @@ export default async function rootRouter(app: FastifyInstance) {
   app.get(
     '/shop-settings/locale-counts',
     {
+      config: { personalData: { kind: 'none', why: 'counts of the languages' } },
       preHandler: [authGuard, requireRole(['ROOT'])],
       schema: rootShopSettingsSchemas.getShopLocaleCountsSchema,
     },
@@ -132,12 +147,20 @@ export default async function rootRouter(app: FastifyInstance) {
   const root = { preHandler: [authGuard, requireRole(['ROOT'])] };
   app.get(
     '/countries',
-    { ...root, schema: rootTaxesSchemas.getShopCountriesSchema },
+    {
+      config: { personalData: { kind: 'none', why: 'the countries of the shop' } },
+      ...root,
+      schema: rootTaxesSchemas.getShopCountriesSchema,
+    },
     taxesController.getCountries,
   );
   app.get(
     '/countries/:country',
-    { ...root, schema: rootTaxesSchemas.getShopCountrySchema },
+    {
+      config: { personalData: { kind: 'none', why: 'a country of the shop' } },
+      ...root,
+      schema: rootTaxesSchemas.getShopCountrySchema,
+    },
     taxesController.getCountry,
   );
   app.put(
@@ -157,7 +180,11 @@ export default async function rootRouter(app: FastifyInstance) {
   );
   app.get(
     '/tax-groups',
-    { ...root, schema: rootTaxesSchemas.getTaxGroupsSchema },
+    {
+      config: { personalData: { kind: 'none', why: 'the tax groups' } },
+      ...root,
+      schema: rootTaxesSchemas.getTaxGroupsSchema,
+    },
     taxesController.getGroups,
   );
   app.post(

@@ -135,7 +135,8 @@
     "deliveredToLabel": "Delivered to",
     "collectedAtLabel": "Collected at",
     "ratingsIntro": "How is it? Rate what you bought, it helps other buyers choose:",
-    "rateButton": "Rate {{name}}"
+    "rateButton": "Rate {{name}}",
+    "restLine": "The other items of the order are in return {{codes}}."
   },
   "orderPaid": {
     "subject": "{{appName}} — Order #{{orderId}} is paid",
@@ -251,7 +252,9 @@
     "body": "The shop registered a return for your order #{{orderId}}.",
     "reasonLine": "Reason: {{reasonWords}}.",
     "extendedLine": "It extends your earlier statement.",
-    "registeredOn": "Registered on {{statedAt}}"
+    "registeredOn": "Registered on {{statedAt}}",
+    "moneyBack": "The money for these items, {{amount}}, goes back the way you paid. We will write to you again when we send it.",
+    "moneyAfterGoods": "We send you the money for these items, {{amount}}, as soon as we receive the goods or the number of the parcel you sent them in."
   },
   "returnClosed": {
     "subject": "{{appName}} — Return of order #{{orderId}} is closed",
@@ -457,8 +460,21 @@
     "dailyLimitWithAdminHint": "I have answered as many messages as I can today. Please come back tomorrow. If you need help now, ask to talk to a real person.",
     "adminGuestFallback": "Only logged-in customers with a confirmed email can talk to an admin. Please log in, or create an account and confirm your email, then ask again.",
     "adminUnconfirmedFallback": "Only customers with a confirmed email can talk to an admin. Please confirm your email with the link we sent you, then ask again.",
-    "adminAllowedFallback": "Please describe your issue for the admin. An admin will be able to reply here later. The bot will stop replying in this thread now.",
+    "adminAllowedFallback": "Please describe your issue for the admin. An admin will be able to reply here later. The assistant will stop replying in this chat now.",
     "loopAssistance": "I may be repeating myself. Could you clarify what exactly you want to know, or do you want admin support?"
+  },
+  "chatSupport": {
+    "agentJoined": "An agent has joined the chat. Conversation number: {{threadId}}.",
+    "closed": "This conversation is closed. Conversation number: {{threadId}}.",
+    "closeWarning_one": "This conversation will be closed in {{count}} minute if there is no reply.",
+    "closeWarning_other": "This conversation will be closed in {{count}} minutes if there is no reply.",
+    "transcriptTitle": "Conversation {{threadId}}",
+    "transcriptStarted": "Started: {{date}}",
+    "transcriptClosed": "Closed: {{date}}",
+    "transcriptTimes": "Times are in UTC.",
+    "senderYou": "You",
+    "senderAssistant": "Assistant",
+    "senderSupport": "Support"
   },
   "taxDocument": {
     "invoice": "Invoice",

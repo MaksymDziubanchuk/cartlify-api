@@ -6,6 +6,7 @@ import { failureOf } from '@helpers/failureOf.js';
 import { giveMoneyBack } from '@routes/api/returns/services/refundReturn.service.js';
 
 import type { PaymentRefundMailLogger } from './paymentRefundMails.helper.js';
+import type { Role } from 'types/user.js';
 
 // The statements whose money goes by itself (the app sends it without a person) while the goods are
 // still in the shop, and the step that sends it once what
@@ -68,9 +69,11 @@ export async function waitingStatementsOf(orderId: number): Promise<number[]> {
 export async function sendStatementMoney(
   returnId: number,
   log: PaymentRefundMailLogger,
+  // the person whose decision lets the money go (its line in the admin log); none: the automation
+  startedBy?: { id: number; role: Role },
 ): Promise<void> {
   try {
-    await giveMoneyBack({ returnId, actor: null, log });
+    await giveMoneyBack({ returnId, actor: null, ...(startedBy ? { startedBy } : {}), log });
   } catch (err) {
     const code = (err as { errorCode?: string }).errorCode;
     if (code && NOTHING_TO_SEND.has(code)) return;
@@ -85,8 +88,9 @@ export async function sendStatementMoney(
 export async function sendWaitingStatements(
   orderId: number,
   log: PaymentRefundMailLogger,
+  startedBy?: { id: number; role: Role },
 ): Promise<void> {
   for (const returnId of await waitingStatementsOf(orderId)) {
-    await sendStatementMoney(returnId, log);
+    await sendStatementMoney(returnId, log, startedBy);
   }
 }

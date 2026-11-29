@@ -1,3 +1,4 @@
+import env from '@config/env.js';
 import { Prisma } from '@prisma/client';
 
 import { isAvailableLocale } from '@config/locales.js';
@@ -8,6 +9,7 @@ import { setUserContext } from '@db/dbContext.service.js';
 import { askMoneyManager, isMoneyManager } from '@db/moneyManager.helper.js';
 import { askNewsletterManager, isNewsletterManager } from '@db/newsletterManager.helper.js';
 import { shopToday } from '@helpers/shopDay.js';
+import { parseShopTime } from '@helpers/shopTime.js';
 import { readDeliveryProviderDown } from '@providers/delivery/index.js';
 import { receiptProvider } from '@providers/receipts/index.js';
 import { BadRequestError, NotFoundError } from '@utils/errors.js';
@@ -678,11 +680,15 @@ async function redisCasesOf(
       const total = counted.reduce((sum, entry) => sum + entry.count, 0);
       if (total < setting.threshold!) continue;
       refusals.ids!.push(country);
+      // the case is as new as the start of its latest day in the time zone of the shop: the midnight
+      // of utc would be a time ahead of now in the hours the shop is a day ahead, and a case closed
+      // then would come back
+      const latest = counted
+        .map((entry) => entry.day)
+        .sort()
+        .at(-1)!;
       refusals.times!.push(
-        `${counted
-          .map((entry) => entry.day)
-          .sort()
-          .at(-1)}T00:00:00.000Z`,
+        (parseShopTime(`${latest}T00:00`, env.SHOP_TIME_ZONE) ?? new Date(now)).toISOString(),
       );
     }
   }

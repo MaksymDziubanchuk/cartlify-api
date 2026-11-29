@@ -125,7 +125,7 @@ export async function decideMoneyUse({
 
   // the statements of the order whose money goes by itself waited for the decision: they go on,
   // the shares first
-  await sendWaitingStatements(decided.orderId, log);
+  await sendWaitingStatements(decided.orderId, log, { id: Number(actorId), role: actorRole });
 
   return decided;
 }

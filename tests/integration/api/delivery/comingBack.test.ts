@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
 
 import { DELIVERY_WEBHOOK_PATH, deliveryProvider } from '@providers/delivery/index.js';
+import { asAutomation } from '@db/systemLog.helper.js';
 import { applyDeliveryEvents } from '@routes/api/delivery/services/deliveryEvents.service.js';
 
 import { accessCookie } from '../../../helpers/actors.js';
@@ -123,20 +124,23 @@ async function event(kind: DeliveryEventKind, parcel: Parcel, at?: Date) {
   expect(res.statusCode).toBe(200);
 }
 
-// what another provider tells: the parcel goes back because the buyer refused it
+// what another provider tells: the parcel goes back because the buyer refused it; the events of
+// a provider are the automation of the delivery, as its webhook runs them
 const refusedBy = (parcel: Parcel, at: Date) =>
-  applyDeliveryEvents(
-    [
-      {
-        parcelId: parcel.parcelId,
-        reference: parcel.reference,
-        kind: 'returning',
-        at,
-        trackingNumber: parcel.trackingNumber,
-        refused: true,
-      },
-    ],
-    { info: jest.fn(), warn: jest.fn(), error: jest.fn() } as never,
+  asAutomation('delivery.webhook', () =>
+    applyDeliveryEvents(
+      [
+        {
+          parcelId: parcel.parcelId,
+          reference: parcel.reference,
+          kind: 'returning',
+          at,
+          trackingNumber: parcel.trackingNumber,
+          refused: true,
+        },
+      ],
+      { info: jest.fn(), warn: jest.fn(), error: jest.fn() } as never,
+    ),
   );
 
 const stateOf = async (shipmentId: number) =>
@@ -321,6 +325,22 @@ describe('a parcel that goes back to the shop', () => {
       },
     ]);
     expect(mails.filter((mail) => mail.to.includes(buyer.email))).toHaveLength(1);
+    // the statement is the work of the system: a line of the system log, beside the one of the parcel
+    const made = await asAdmin((tx) =>
+      tx.systemLog.findMany({
+        where: { entityType: 'order', entityId: orderId, event: 'return.system_create' },
+        select: { source: true, meta: true },
+      }),
+    );
+    expect(made).toEqual([
+      {
+        source: 'delivery.webhook',
+        meta: [
+          { field: 'returnId', old: null, new: expect.any(Number) },
+          { field: 'reason', old: null, new: 'refused' },
+        ],
+      },
+    ]);
 
     // the same event again: nothing more
     await refusedBy(parcels[0]!, paidAt);
@@ -374,15 +394,121 @@ describe('an order whose parcels end differently', () => {
     // the lost mug is in no statement yet: the admin has to tell what became of it
     expect(await statusOf(orderId)).toBe('shipped');
 
+    const mails = watchMail();
     const res = await asStaff('/api/returns', {
       orderId,
       items: [{ orderItemId: mugItem, quantity: 1 }],
       basis: 'other',
-      reason: 'other',
+      reason: 'not_delivered',
     });
 
     expect(res.statusCode).toBe(201);
     expect(await statusOf(orderId)).toBe('delivered');
+    // the delivery is the step of the admin: the line of the statement says so, no other line
+    const lines = await asAdmin((tx) =>
+      tx.adminAuditLog.findMany({
+        where: { entityType: 'order', entityId: orderId, event: 'return.create' },
+        select: { actorId: true, meta: true },
+      }),
+    );
+    expect(lines).toEqual([
+      expect.objectContaining({
+        actorId: admin.id,
+        meta: expect.arrayContaining([{ field: 'status', old: 'shipped', new: 'delivered' }]),
+      }),
+    ]);
+
+    // the buyer reads that the money of the lost mug comes back, and that the lamp is delivered,
+    // the mug in the return, never why
+    const code = res.json().code as string;
+    const statement = mails.find((mail) => mail.subject.includes('Return of order'))!;
+    expect(statement.text).toContain('goes back the way you paid');
+    expect(statement.text).not.toContain('Please send the goods back');
+    expect(statement.text).not.toContain('Reason:');
+    const delivered = mails.find((mail) => mail.subject.includes('is delivered'))!;
+    expect(delivered.text.split('\n').filter((line) => / x \d+ = /.test(line))).toHaveLength(1);
+    expect(delivered.text).toContain(`The other items of the order are in return ${code}.`);
+  });
+
+  it('keeps an order no parcel of which reached the buyer sent, and cancels it once its money is back', async () => {
+    const { orderId, mugItem, lampItem, parcels } = await sentOrder(true);
+    await event('lost', parcels[0]!);
+    await event('lost', parcels[1]!);
+
+    const res = await asStaff('/api/returns', {
+      orderId,
+      items: [
+        { orderItemId: mugItem, quantity: 1 },
+        { orderItemId: lampItem, quantity: 1 },
+      ],
+      basis: 'other',
+      reason: 'not_delivered',
+    });
+    expect(res.statusCode).toBe(201);
+    expect(await statusOf(orderId)).toBe('shipped');
+
+    // nothing comes back from the buyer: the admin confirms the statement in place of a proof of a
+    // parcel (the decision is theirs), root gives the money back outside the app, the admin says the
+    // goods are lost: the statement closes, the whole order is back, it is cancelled
+    const returnId = res.json().id as number;
+    const confirmed = await asStaff(`/api/returns/${returnId}/proof/confirm`, { buyerPaid: 0 });
+    expect(confirmed.statusCode).toBe(200);
+    const root = await createUser({ role: 'ROOT' });
+    userIds.push(root.id);
+    const back = await app.inject({
+      method: 'POST',
+      url: `/api/returns/${returnId}/refund/outside`,
+      headers: withCsrf(csrf, accessCookie(root)),
+      payload: { method: 'bank_transfer', note: 'NOT-DELIVERED-1', at: new Date().toISOString() },
+    });
+    expect(back.statusCode).toBe(200);
+    expect(await statusOf(orderId)).toBe('shipped');
+    const lost = await asStaff(`/api/returns/${returnId}/receive`, {
+      results: (back.json().items as { id: number; quantity: number }[]).map((item) => ({
+        itemId: item.id,
+        quantity: item.quantity,
+        goods: 'lost',
+      })),
+    });
+    expect(lost.statusCode).toBe(200);
+    expect(await statusOf(orderId)).toBe('cancelled');
+  });
+});
+
+describe('a statement of goods that never reached the buyer', () => {
+  it('refuses a withdrawal: the shop says it, the buyer withdrew nothing', async () => {
+    const { orderId, mugItem } = await sentOrder();
+
+    const res = await asStaff('/api/returns', {
+      orderId,
+      items: [{ orderItemId: mugItem, quantity: 1 }],
+      basis: 'withdrawal',
+      reason: 'not_delivered',
+    });
+
+    expect([res.statusCode, res.json().errorCode]).toEqual([400, 'RETURN_REASON_INVALID']);
+  });
+
+  // the goods of an order not sent are on the shelf: that is a cancel of the shop (shop_cancel)
+  it('refuses an order that was not sent', async () => {
+    setShopSettings(CARRIER_SHOP);
+    const mug = await createProduct({ price: 10, stock: 5, ...SIZED });
+    const { buyer, orderId } = await carrierOrder(app, csrf, [
+      { variantId: mug.variantId, quantity: 1 },
+    ]);
+    userIds.push(buyer.id);
+    const item = await asAdmin((tx) =>
+      tx.orderItem.findFirstOrThrow({ where: { orderId }, select: { id: true } }),
+    );
+
+    const res = await asStaff('/api/returns', {
+      orderId,
+      items: [{ orderItemId: item.id, quantity: 1 }],
+      basis: 'other',
+      reason: 'not_delivered',
+    });
+
+    expect([res.statusCode, res.json().errorCode]).toEqual([409, 'RETURN_ORDER_NOT_RETURNABLE']);
   });
 });
 

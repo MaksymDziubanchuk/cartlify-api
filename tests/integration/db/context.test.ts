@@ -17,7 +17,7 @@ import {
   createChatThread,
   createDocument,
   createFavorite,
-  createLoginLog,
+  createAccountLog,
   createProduct,
   createResetToken,
   createReview,
@@ -130,7 +130,7 @@ beforeAll(async () => {
     }),
   );
   await createChatThread(owner.id);
-  await createLoginLog(owner, new Date());
+  await createAccountLog(owner, new Date());
   await createResetToken(owner.id);
 
   orderId = await testTx(async (tx) => {
@@ -203,8 +203,8 @@ beforeAll(async () => {
   await testTx(async (tx) => {
     await setUserContext(tx, { userId: admin.id, role: 'ADMIN' });
     await tx.$executeRaw`select cartlify.log_admin_action(
-      ${admin.id}::int, 'ADMIN'::cartlify."Role", 'product'::cartlify."AdminAuditEntityType",
-      ${product.id}::int, 'OTHER'::cartlify."AdminAuditAction", 'product.update', '[]'::jsonb)`;
+      ${admin.id}::int, 'ADMIN'::cartlify."Role", 'product'::cartlify."AuditEntityType",
+      ${product.id}::int, 'OTHER'::cartlify."AuditAction", 'product.update', '[]'::jsonb)`;
     await tx.$executeRaw`select cartlify.log_variant_price_change(
       ${product.variantId}::int, 10, 12, 'fixed'::cartlify."PriceChangeMode", 2, 'price.set')`;
     // a setting of an alert of the admin
@@ -475,6 +475,19 @@ describe('without a context', () => {
           `insert into cartlify.user_two_factor ("userId", "secretEnc") values ($1, 'v1:a:b:c')`,
           admin.id,
         );
+        // the admin saw the profile of the owner: root reads it, nobody else
+        await db.rows(
+          `select 1 as done from cartlify.log_person_access_card($1::int, 'profile', null)`,
+          owner.id,
+        );
+        // a line of what the automation did: an admin and root read it, nobody else
+        await db.as({ role: 'ADMIN' });
+        await db.rows(
+          `select 1 as done from cartlify.log_system_action(
+             'worker.order_timeout', 'order', $1::int, 'ORDER_STATUS_CHANGE',
+             'order.reservation_expired', '[]'::jsonb, 'done', null)`,
+          orderId,
+        );
         await db.as(null);
 
         const tables = await tablesOf(db);
@@ -502,7 +515,7 @@ describe('without a context', () => {
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );
 
-    expect(Object.keys(hidden)).toHaveLength(48);
+    expect(Object.keys(hidden)).toHaveLength(50);
     expect(Object.entries(hidden).filter(([name, n]) => n > 0 && !CATALOG.includes(name))).toEqual(
       [],
     );

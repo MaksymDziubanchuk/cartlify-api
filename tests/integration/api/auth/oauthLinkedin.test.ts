@@ -128,7 +128,7 @@ describe('GET /api/auth/linkedin/callback', () => {
     const user = await userByEmail(claims.email);
 
     const logs = await asAdmin((tx) =>
-      tx.loginLog.findMany({ where: { userId: user!.id }, select: { event: true } }),
+      tx.accountLog.findMany({ where: { userId: user!.id }, select: { event: true } }),
     );
     expect(logs).toEqual([{ event: 'login.linkedin' }]);
   });

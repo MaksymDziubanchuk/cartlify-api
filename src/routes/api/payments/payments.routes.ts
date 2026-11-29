@@ -27,6 +27,7 @@ export default async function paymentsRouter(app: FastifyInstance) {
   app.get(
     '/refunds',
     {
+      config: { personalData: { kind: 'list', place: 'refunds' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: paymentsSchema.getRefundsSchema,
     },
@@ -77,6 +78,7 @@ export default async function paymentsRouter(app: FastifyInstance) {
   app.get(
     '/disputes',
     {
+      config: { personalData: { kind: 'list', place: 'disputes' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: paymentsSchema.getDisputesSchema,
     },
@@ -85,6 +87,7 @@ export default async function paymentsRouter(app: FastifyInstance) {
   app.get(
     '/disputes/:disputeId',
     {
+      config: { personalData: { kind: 'card', place: 'dispute' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('disputeId')],
       schema: paymentsSchema.getDisputeSchema,
     },

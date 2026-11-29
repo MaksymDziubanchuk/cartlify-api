@@ -12,6 +12,7 @@ import { mapOrderRowToResponse, orderContextOf, readOrderResponse } from './help
 
 import type { OrderResponseDto } from 'types/dto/orders.dto.js';
 import type { UserId } from 'types/ids.js';
+import { writeSystemFailure, writeSystemLog } from '@db/systemLog.helper.js';
 
 // The void of a parcel of the delivery provider the carrier never took (decision 10 of the delivery):
 // the provider is asked to void it when its carrier can be asked; then the app closes it, its cost
@@ -54,11 +55,37 @@ async function closeVoided(shipmentId: number, actor: Actor | null, log: Log): P
       if (actor) await setUserContext(db, { userId: actor.actorId, role: actor.actorRole });
       else await setAdminContext(db);
       await db.$queryRaw`select cartlify.void_order_parcel(${shipmentId}::int) as result`;
+      const parcel = await db.orderShipment.findUnique({
+        where: { id: shipmentId },
+        select: { orderId: true },
+      });
+      await writeSystemLog(db, {
+        entityType: 'order',
+        entityId: parcel?.orderId ?? null,
+        action: 'ORDER_SHIPMENT_CHANGE',
+        event: 'parcel.void',
+        changes: [
+          { field: 'parcelId', old: null, new: shipmentId },
+          { field: 'state', old: 'void_pending', new: 'voided' },
+        ],
+      });
     });
     return true;
   } catch (err) {
     if (getPgMessage(err) !== 'ORDER_PARCEL_STATE_INVALID') throw err;
     log.warn({ shipmentId }, 'a parcel voided at the provider moved on before its void');
+    if (!actor) {
+      await writeSystemFailure(
+        {
+          entityType: 'other',
+          entityId: null,
+          action: 'OTHER',
+          event: 'parcel.void',
+          changes: [{ field: 'parcelId', old: null, new: shipmentId }],
+        },
+        'ORDER_PARCEL_STATE_INVALID',
+      );
+    }
     return false;
   }
 }

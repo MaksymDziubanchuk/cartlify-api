@@ -20,10 +20,20 @@ export default async function chatRouter(app: FastifyInstance) {
   app.get(
     '/threads/:threadId/messages',
     {
+      config: { personalData: { kind: 'card', place: 'chat' } },
       preHandler: [authGuard, requireRole(['GUEST', 'USER', 'ADMIN', 'ROOT'])],
       schema: chatsSchemas.getChatThreadMessagesSchema,
     },
     chatController.getChatThreadMessages,
+  );
+
+  app.get(
+    '/threads/:threadId/transcript',
+    {
+      preHandler: [authGuard, requireRole(['USER'])],
+      schema: chatsSchemas.getChatTranscriptSchema,
+    },
+    chatController.getChatTranscript,
   );
 
   app.post(
@@ -38,6 +48,7 @@ export default async function chatRouter(app: FastifyInstance) {
   app.get(
     '/admin/threads',
     {
+      config: { personalData: { kind: 'list', place: 'chats' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: chatsSchemas.getAdminChatThreadsSchema,
     },
@@ -47,6 +58,7 @@ export default async function chatRouter(app: FastifyInstance) {
   app.get(
     '/admin/threads/:threadId',
     {
+      config: { personalData: { kind: 'card', place: 'chat' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
       schema: chatsSchemas.getAdminChatThreadSchema,
     },

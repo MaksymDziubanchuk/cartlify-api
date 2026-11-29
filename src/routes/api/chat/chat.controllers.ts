@@ -10,6 +10,7 @@ import type {
     ChatThreadIdParamsDto,
     ChatThreadMessagesQueryDto,
     ChatThreadMessagesResponseDto,
+    CloseChatThreadBodyDto,
     CloseChatThreadDto,
     CloseChatThreadResponseDto,
     GetCurrentChatDto,
@@ -17,6 +18,7 @@ import type {
     FindAdminChatThreadDto,
     FindAdminChatThreadsDto,
     GetChatThreadMessagesDto,
+    GetChatTranscriptDto,
 } from 'types/dto/chats.dto.js';
 import type { User } from 'types/user.js';
 
@@ -52,6 +54,26 @@ const getChatThreadMessages: ControllerRouter<
     return reply.code(200).send(result);
 };
 
+// the whole conversation of a chat of the support as a text file the browser saves
+const getChatTranscript: ControllerRouter<ChatThreadIdParamsDto, {}, {}, string> = async (
+    req,
+    reply,
+) => {
+    const { id: actorId, role: actorRole } = req.user as User;
+
+    const args = pickDefined<GetChatTranscriptDto>(
+        { actorId, actorRole, threadId: req.params.threadId },
+        {},
+    );
+
+    const file = await chatsServices.getChatTranscriptService(args);
+    return reply
+        .code(200)
+        .header('content-type', 'text/plain; charset=utf-8')
+        .header('content-disposition', `attachment; filename="${file.fileName}"`)
+        .send(file.body);
+};
+
 const getAdminChatThreads: ControllerRouter<
     {},
     {},
@@ -59,7 +81,7 @@ const getAdminChatThreads: ControllerRouter<
     AdminChatThreadsResponseDto
 > = async (req, reply) => {
     const { id: actorId, role: actorRole } = req.user as User;
-    const { page, limit, queue } = req.query;
+    const { page, limit, queue, outcome } = req.query;
 
     const args = pickDefined<FindAdminChatThreadsDto>(
         {
@@ -69,7 +91,7 @@ const getAdminChatThreads: ControllerRouter<
             limit: limit ?? 20,
             queue: queue ?? 'waiting',
         },
-        {},
+        { outcome },
     );
 
     const result = await chatsServices.getAdminChatThreadsService(args);
@@ -102,30 +124,36 @@ const getAdminChatThread: ControllerRouter<
 
 const closeAdminChatThread: ControllerRouter<
     ChatThreadIdParamsDto,
-    {},
+    CloseChatThreadBodyDto,
     {},
     CloseChatThreadResponseDto
 > = async (req, reply) => {
     const { id: actorId, role: actorRole } = req.user as User;
     const { threadId } = req.params;
+    const { outcome, note, orderId, returnId } = req.body;
 
     const args = pickDefined<CloseChatThreadDto>(
         {
             actorId,
             actorRole,
             threadId,
+            outcome,
         },
-        {},
+        { note, orderId, returnId },
     );
 
     const result = await chatsServices.closeAdminChatThreadService(args);
 
-    // notify active thread sockets
+    // the chat sees that it is closed; the customer starts a new one with the assistant
+    // (GET /api/chat/thread/current). How it ended is for the staff: the socket names only the chat
+    // and when it closed
+    chatWsBroadcaster.broadcastToThread(threadId, {
+        type: 'message:new',
+        payload: result.message,
+    });
     chatWsBroadcaster.broadcastToThread(threadId, {
         type: 'thread:closed',
-        payload: {
-            thread: result.thread,
-        },
+        payload: { threadId, closedAt: result.thread.closedAt },
     });
 
     // remove sockets from closed thread room
@@ -165,6 +193,7 @@ export const chatController = {
     callAdminChat,
     getCurrentChat,
     getChatThreadMessages,
+    getChatTranscript,
     getAdminChatThreads,
     getAdminChatThread,
     closeAdminChatThread,

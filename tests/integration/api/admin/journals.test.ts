@@ -1,13 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 
-import { setUserContext } from '@db/dbContext.service.js';
+import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
 
 import { accessCookie, signIn } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf } from '../../../helpers/csrf.js';
 import {
   closeSessions,
+  createAccountLog,
   createProduct,
   createUser,
   createVariant,
@@ -15,7 +16,7 @@ import {
 } from '../../../helpers/factories.js';
 import { testTx } from '../../../helpers/db.js';
 
-// the journals an admin reads (GET /api/admin/audit-log, /price-log, /login-log): each sorts by any
+// the journals an admin reads (GET /api/admin/audit-log, /price-log, /account-log): each sorts by any
 // simple column both ways, reads a period, takes some events and some columns, gives a csv file,
 // and pages by a cursor that holds its sort. Admin and root read the same lines with the same
 // filters; what a journal knows about the account of root is left out for an admin. Other files
@@ -103,6 +104,8 @@ type Journal = {
   header: (columns: string[]) => string;
   // the filters of the other columns, each with the lines of the seed it keeps
   filters: [string, (line: Record<string, unknown>) => boolean][];
+  // a journal that began with its events has no event of the lines from before them
+  legacy?: false;
 };
 
 type AuditSeed = {
@@ -122,8 +125,8 @@ async function auditLine(who: TestUser, line: AuditSeed, userAgent: string | nul
       await tx.$executeRaw`select set_config('cartlify.request_user_agent', ${userAgent}, true)`;
     }
     await tx.$executeRaw`select cartlify.log_admin_action(
-      ${who.id}::int, ${who.role}::cartlify."Role", ${line.entityType}::cartlify."AdminAuditEntityType",
-      ${line.entityId}::int, ${line.action}::cartlify."AdminAuditAction", ${line.event},
+      ${who.id}::int, ${who.role}::cartlify."Role", ${line.entityType}::cartlify."AuditEntityType",
+      ${line.entityId}::int, ${line.action}::cartlify."AuditAction", ${line.event},
       ${JSON.stringify([{ field: 'name', old: 'a', new: 'b' }])}::jsonb)`;
   });
   // a line of its own moment
@@ -310,9 +313,9 @@ const LOGIN_LINES = [
 ];
 
 const LOGIN: Journal = {
-  name: 'the log of logins',
-  path: 'login-log',
-  sorts: ['id', 'createdAt', 'userId', 'email', 'role', 'ipAddress', 'userAgent', 'event'],
+  name: 'the account log',
+  path: 'account-log',
+  sorts: ['id', 'createdAt', 'userId', 'email', 'role', 'ipAddress', 'userAgent', 'event', 'count'],
   columns: [
     'id',
     'createdAt',
@@ -323,24 +326,17 @@ const LOGIN: Journal = {
     'ipAddress',
     'userAgent',
     'event',
+    'count',
+    'meta',
   ],
   seed: async () => {
     const person = await newUser();
     for (const [index, line] of LOGIN_LINES.entries()) {
-      await testTx(async (tx) => {
-        await setUserContext(tx, { userId: person.id, role: 'USER' });
-        await tx.loginLog.create({
-          data: {
-            userId: person.id,
-            email: person.email,
-            role: 'USER',
-            ipAddress: line.ipAddress,
-            userAgent: line.userAgent,
-            event: line.event,
-            createdAt: new Date(Date.now() - (LOGIN_LINES.length - index) * 60_000),
-          },
-        });
-      });
+      await createAccountLog(
+        person,
+        new Date(Date.now() - (LOGIN_LINES.length - index) * 60_000),
+        line,
+      );
     }
     return { narrow: `userId=${person.id}`, events: LOGIN_LINES.map((line) => line.event) };
   },
@@ -378,7 +374,67 @@ function expectSorted(items: Record<string, unknown>[], column: string, order: '
   expect(present).toEqual(ordered);
 }
 
-describe.each([AUDIT, PRICE, LOGIN])('$name', (journal) => {
+// the lines of the system log a test writes, as the automation writes them (the system context)
+const SYSTEM_LINES = [
+  { event: 'order.reservation_expired', outcome: 'done', errorCode: null },
+  { event: 'payment.order_paid', outcome: 'done', errorCode: null },
+  { event: 'worker.failed', outcome: 'failed', errorCode: 'PROVIDER_DOWN' },
+  { event: 'parcel.state_change', outcome: 'done', errorCode: null },
+];
+
+const SYSTEM: Journal = {
+  name: 'the system log',
+  path: 'system-log',
+  sorts: [
+    'id',
+    'createdAt',
+    'source',
+    'entityType',
+    'entityId',
+    'action',
+    'event',
+    'outcome',
+    'errorCode',
+    'count',
+  ],
+  columns: [
+    'id',
+    'createdAt',
+    'source',
+    'entityType',
+    'entityId',
+    'action',
+    'event',
+    'meta',
+    'outcome',
+    'errorCode',
+    'count',
+  ],
+  seed: async () => {
+    // the lines name a thing of their own: an id no other test has
+    const entityId = 900_000_000 + Math.floor(Math.random() * 90_000_000);
+    for (const line of SYSTEM_LINES) {
+      await testTx(async (tx) => {
+        await setAdminContext(tx);
+        await tx.$executeRaw`select cartlify.log_system_action(
+          'worker.order_timeout', 'order', ${entityId}::int, 'ORDER_STATUS_CHANGE', ${line.event},
+          '[]'::jsonb, ${line.outcome}::cartlify."SystemOutcome", ${line.errorCode})`;
+      });
+    }
+    return {
+      narrow: `entityType=order&entityId=${entityId}`,
+      events: SYSTEM_LINES.map((line) => line.event),
+    };
+  },
+  filters: [
+    ['outcome=failed', (line) => line.outcome === 'failed'],
+    ['errorCode=PROVIDER_DOWN', (line) => line.errorCode === 'PROVIDER_DOWN'],
+  ],
+  header: (columns) => columns.join(','),
+  legacy: false,
+};
+
+describe.each([AUDIT, PRICE, LOGIN, SYSTEM])('$name', (journal) => {
   it('gives every column of every line unless columns are asked for, newest first by default', async () => {
     const { narrow } = await journal.seed();
 
@@ -458,11 +514,14 @@ describe.each([AUDIT, PRICE, LOGIN])('$name', (journal) => {
     const { narrow, events } = await journal.seed();
 
     const some = await all(journal.path, `${narrow}&events=${events[0]},${events[2]}`);
-    const none = await all(journal.path, `${narrow}&events=legacy.unknown`);
+    const none = await all(
+      journal.path,
+      `${narrow}&events=${journal.legacy === false ? events[1] : 'legacy.unknown'}`,
+    );
 
     expect(some.total).toBe(2);
     expect(some.items.map((item) => item.event).sort()).toEqual([events[0], events[2]].sort());
-    expect(none.total).toBe(0);
+    expect(none.total).toBe(journal.legacy === false ? 1 : 0);
   });
 
   it('refuses a column or an event the journal has not, and names what it has', async () => {
@@ -717,12 +776,12 @@ describe('what the journals say of root', () => {
     // the login of root goes through its second step; the line is written when the session opens
     await signIn(app, csrf, fresh);
 
-    const seenByRoot = (await all('login-log', `userId=${fresh.id}`, root)).items[0]!;
-    const byAccount = await all('login-log', `userId=${fresh.id}`);
-    const byEmail = await all('login-log', `email=${encodeURIComponent(fresh.email)}`);
-    const byRole = await all('login-log', `roles=ROOT&from=${encodeURIComponent(from)}`);
+    const seenByRoot = (await all('account-log', `userId=${fresh.id}`, root)).items[0]!;
+    const byAccount = await all('account-log', `userId=${fresh.id}`);
+    const byEmail = await all('account-log', `email=${encodeURIComponent(fresh.email)}`);
+    const byRole = await all('account-log', `roles=ROOT&from=${encodeURIComponent(from)}`);
     const listed = (
-      await all('login-log', `events=login.password&from=${encodeURIComponent(from)}`)
+      await all('account-log', `events=login.password&from=${encodeURIComponent(from)}`)
     ).items.filter((item) => item.role === 'ROOT');
 
     expect(byAccount.total).toBe(0);
@@ -832,12 +891,13 @@ describe('GET /api/admin/log-events', () => {
     expect(res.statusCode).toBe(200);
     const body = res.json() as Record<string, string[]>;
     expect(Object.keys(body).sort()).toEqual([
+      'accountLog',
       'auditLog',
       'consentLog',
-      'loginLog',
       'moneyLog',
       'priceLog',
       'stockLog',
+      'systemLog',
     ]);
     expect(body.auditLog).toEqual(
       expect.arrayContaining(['product.update_batch', 'order.ship_bulk']),
@@ -847,9 +907,16 @@ describe('GET /api/admin/log-events', () => {
       expect.arrayContaining(['stock.delivery', 'stock.write_off', 'variant.update']),
     );
     expect(body.priceLog).toEqual(expect.arrayContaining(['price.set', 'price.bulk']));
-    expect(body.loginLog).toEqual(
+    expect(body.accountLog).toEqual(
       expect.arrayContaining(['login.password', 'login.google', 'login.github', 'login.linkedin']),
     );
+    expect(body.accountLog).toEqual(
+      expect.arrayContaining(['login.failed_password', 'auth.logout', 'two_factor.enable']),
+    );
+    expect(body.systemLog).toEqual(
+      expect.arrayContaining(['payment.order_paid', 'order.reservation_expired', 'task.run']),
+    );
+    expect(body.systemLog).not.toContain('legacy.unknown');
     expect(body.consentLog).toEqual(expect.arrayContaining(['consent.register', 'consent.order']));
     // the stock log began with its events: no line of it is from before them
     expect(body.stockLog).toEqual(
@@ -880,7 +947,7 @@ describe('GET /api/admin/log-events', () => {
       'money.received',
     ]);
     for (const [journal, events] of Object.entries(body)) {
-      if (journal !== 'stockLog' && journal !== 'moneyLog') {
+      if (journal !== 'stockLog' && journal !== 'moneyLog' && journal !== 'systemLog') {
         expect(events).toContain('legacy.unknown');
       }
     }

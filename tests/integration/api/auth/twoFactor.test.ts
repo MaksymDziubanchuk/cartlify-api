@@ -73,15 +73,18 @@ const firstStep = (user: TestUser, cookie = '', userAgent?: string) =>
     { cookie, ...(userAgent ? { userAgent } : {}) },
   );
 
-const loginLines = (userId: number) => asAdmin((tx) => tx.loginLog.count({ where: { userId } }));
+// the logins of the account log, and the lines of the own second step there (what root does to the
+// second step of an admin is a line of the admin log)
+const loginLines = (userId: number) =>
+  asAdmin((tx) => tx.accountLog.count({ where: { userId, event: { startsWith: 'login.' } } }));
 
 const auditEvents = (userId: number) =>
   asAdmin(async (tx) =>
     (
-      await tx.adminAuditLog.findMany({
-        where: { entityType: 'user', entityId: userId, event: { startsWith: 'two_factor.' } },
+      await tx.accountLog.findMany({
+        where: { userId, event: { startsWith: 'two_factor.', not: 'two_factor.failed_code' } },
         orderBy: { id: 'asc' },
-        select: { event: true, actorId: true },
+        select: { event: true },
       })
     ).map((line) => line.event),
   );
@@ -625,7 +628,10 @@ describe('a login with a provider', () => {
     });
     expect(done.statusCode).toBe(200);
     const line = await asAdmin((tx) =>
-      tx.loginLog.findFirst({ where: { userId: admin.id }, select: { event: true } }),
+      tx.accountLog.findFirst({
+        where: { userId: admin.id, event: { startsWith: 'login.' } },
+        select: { event: true },
+      }),
     );
     expect(line).toEqual({ event: 'login.github' });
   });

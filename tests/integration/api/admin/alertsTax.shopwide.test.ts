@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto';
 
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
+import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
+
+import { shopDayBounds } from '@helpers/shopDay.js';
 
 import { setUserContext } from '@db/dbContext.service.js';
 
@@ -355,6 +357,38 @@ describe('the orders refused within the limit of a parcel', () => {
     // root closes it: what was seen goes; a refusal of the same day is the same news
     expect((await close(root, 'tax_parcel_limit_refusals')).statusCode).toBe(200);
     expect(await countOf(root, 'tax_parcel_limit_refusals')).toBe(0);
+  });
+
+  // the first hour of the day of the shop is still the day before in utc: a case dated by the
+  // midnight of utc would be ahead of the close and come back at once
+  it('stays closed in the first hour of the day of the shop', async () => {
+    const { end } = shopDayBounds(new Date());
+    jest.useFakeTimers({
+      now: end.getTime() + 10 * 60_000,
+      advanceTimers: true,
+      doNotFake: [
+        'nextTick',
+        'setImmediate',
+        'clearImmediate',
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+        'queueMicrotask',
+        'hrtime',
+        'performance',
+      ],
+    });
+    try {
+      expect(await ordered(TO_NL, 1)).toBe('TAX_PARCEL_LIMIT');
+      expect(await ordered(TO_NL, 1)).toBe('TAX_PARCEL_LIMIT');
+      expect(await countOf(root, 'tax_parcel_limit_refusals')).toBe(1);
+
+      expect((await close(root, 'tax_parcel_limit_refusals')).statusCode).toBe(200);
+      expect(await countOf(root, 'tax_parcel_limit_refusals')).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 

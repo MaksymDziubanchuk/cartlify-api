@@ -471,10 +471,11 @@ describe('POST /api/chat/threads/:threadId/call-admin', () => {
       say(chat, 'My parcel 5 came broken');
       const requested = await admin.socket.take(
         'admin:requested',
-        (e) => e.payload.thread.id === chat.threadId,
+        (e) => e.payload.threadId === chat.threadId,
       );
 
-      expect(requested.payload.thread).toMatchObject({ type: 'admin', unreadCount: 1 });
+      // only the chat: who it is and what was written the admin reads on its routes
+      expect(requested.payload).toEqual({ threadId: chat.threadId });
       expect(await isWaitingForAdmin(admin.cookie, chat.threadId)).toBe(true);
       expect((await messageRowsOf(chat.threadId)).at(-1)).toMatchObject({
         senderType: 'user',

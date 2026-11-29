@@ -13,6 +13,7 @@ import { readReturnCard } from './helpers/returnCard.helper.js';
 import { returnErrorOf } from './helpers/returnErrors.helper.js';
 import { sendReturnByShopEmail } from './helpers/sendReturnByShopEmail.helper.js';
 import { settleOrderByParcels } from '../../delivery/services/deliveryEvents.service.js';
+import { sendOrderStatusEmail } from '../../orders/services/helpers/sendOrderStatusEmail.helper.js';
 import { refundReturn } from './refundReturn.service.js';
 
 import type { CreateReturnDto, ReturnDto } from 'types/dto/returns.dto.js';
@@ -48,6 +49,8 @@ export async function createReturn({
   }
 
   let card: ReturnDto;
+  // what the statement moved the order to by its parcels, mailed after the commit
+  let settled = null as { shipped: boolean; delivered: boolean } | null;
   try {
     card = await tx(async (db) => {
       await setUserContext(db, { userId: actorId, role: actorRole });
@@ -81,6 +84,11 @@ export async function createReturn({
       `);
       if (!made) throw new InternalError({ reason: 'RETURN_NOT_MADE' });
 
+      // a statement that holds the units of a parcel lost or back at the shop lets the order of a
+      // carrier be delivered by the parcels that reached the buyer: no event of the carrier comes
+      // for it, so the statement moves it, and its line below says so
+      settled = await settleOrderByParcels(db, orderId);
+
       const read = await readReturnCard(db, made.id, actorRole);
       if (!read) throw new InternalError({ reason: 'RETURN_NOT_FOUND_AFTER_CREATE' });
 
@@ -97,7 +105,8 @@ export async function createReturn({
           ...(reason ? [{ field: 'reason', old: null, new: reason }] : []),
           ...(extendsId ? [{ field: 'extendsId', old: null, new: extendsId }] : []),
           { field: 'items', old: null, new: items },
-          // the statement can cancel the order (shop_cancel): the log says who cancelled it
+          // the statement can cancel the order (shop_cancel) or deliver it by its parcels: the log
+          // says who did it
           ...(read.order.status !== order.status
             ? [{ field: 'status', old: order.status, new: read.order.status }]
             : []),
@@ -115,13 +124,10 @@ export async function createReturn({
   // after the commit: a mail that fails is only logged, the statement stands
   await sendReturnByShopEmail(card.id, log);
 
-  // a statement that holds the units of a parcel lost or back at the shop lets the order of a
-  // carrier be delivered by the parcels that reached the buyer: no event of the carrier comes for it
-  try {
-    await settleOrderByParcels(orderId, log);
-  } catch (err) {
-    log.error({ ...failureOf(err), orderId }, 'the order was not looked at after the statement');
-  }
+  // the order the statement sent on or delivered by its parcels: the buyer is told, as by an event
+  // of the carrier
+  if (settled?.shipped) await sendOrderStatusEmail(orderId, 'shipped', log);
+  if (settled?.delivered) await sendOrderStatusEmail(orderId, 'delivered', log);
 
   // the cancel of a paid order gives the money back at once
   if (reason === 'shop_cancel') {

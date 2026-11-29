@@ -73,6 +73,7 @@ export async function postTaxGroup(args: {
     await writeShopSettings({
       actorId: args.actorId,
       values: {},
+      audit: { entityType: 'tax_group', action: 'TAX_CHANGE', event: 'tax.group_create' },
       countries: async (db) => {
         const countries = await db.shopCountry.findMany({ select: { country: true, rates: true } });
         const withRates = countries.filter((c) => Array.isArray(c.rates) && c.rates.length > 0);
@@ -98,6 +99,13 @@ export async function postTaxGroup(args: {
           ];
           await db.shopCountry.update({ where: { country: c.country }, data: { rates } });
         }
+        return {
+          entityId: id,
+          changes: [
+            { field: 'name', old: null, new: args.body.name },
+            { field: 'rates', old: null, new: args.body.rates },
+          ],
+        };
       },
     });
   } catch (err) {
@@ -126,12 +134,15 @@ export async function patchTaxGroup(args: {
     await writeShopSettings({
       actorId: args.actorId,
       values: {},
+      audit: { entityType: 'tax_group', action: 'TAX_CHANGE', event: 'tax.group_rename' },
       countries: async (db) => {
-        const renamed = await db.taxGroup.updateMany({
-          where: { id: args.id },
-          data: { name: args.body.name },
-        });
-        if (renamed.count === 0) throw new NotFoundError('TAX_GROUP_NOT_FOUND');
+        const before = await db.taxGroup.findUnique({ where: { id: args.id } });
+        if (!before) throw new NotFoundError('TAX_GROUP_NOT_FOUND');
+        await db.taxGroup.updateMany({ where: { id: args.id }, data: { name: args.body.name } });
+        return {
+          entityId: args.id,
+          changes: [{ field: 'name', old: before.name, new: args.body.name }],
+        };
       },
     });
   } catch (err) {
@@ -149,9 +160,12 @@ export async function deleteTaxGroup(args: { actorId: UserId; id: number }): Pro
     await writeShopSettings({
       actorId: args.actorId,
       values: {},
+      audit: { entityType: 'tax_group', action: 'TAX_CHANGE', event: 'tax.group_delete' },
       countries: async (db) => {
-        const removed = await db.taxGroup.deleteMany({ where: { id: args.id } });
-        if (removed.count === 0) throw new NotFoundError('TAX_GROUP_NOT_FOUND');
+        const before = await db.taxGroup.findUnique({ where: { id: args.id } });
+        if (!before) throw new NotFoundError('TAX_GROUP_NOT_FOUND');
+        await db.taxGroup.deleteMany({ where: { id: args.id } });
+        return { entityId: args.id, changes: [{ field: 'name', old: before.name, new: null }] };
       },
     });
   } catch (err) {

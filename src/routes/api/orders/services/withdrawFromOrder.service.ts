@@ -151,7 +151,13 @@ export async function withdrawFromOrder({
 
   if (!made.sent) {
     try {
-      await giveMoneyBack({ returnId: made.returnId, actor: null, log });
+      // the buyer's own statement sends the money: the buyer's line, as the statement's
+      await giveMoneyBack({
+        returnId: made.returnId,
+        actor: null,
+        startedBy: { id: Number(actorId), role: actorRole },
+        log,
+      });
     } catch (err) {
       log.error({ ...failureOf(err), returnId: made.returnId }, 'return refund was not started');
     }

@@ -149,6 +149,14 @@ async function findMe({ userId }: FindMeByIdDto): Promise<UserResponseDto> {
         // drop rows that ended up with an empty comment after trimming
         .filter((x): x is UserReviewResponseDto => x !== null);
 
+      // the chats of the support of the account, the latest first: the number of each, when it began
+      // and when it closed (how it ended is for the staff); a closed one is read and kept as a file
+      const supportChats = await tx.chatThread.findMany({
+        where: { userId: id, type: 'admin' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        select: { id: true, createdAt: true, closedAt: true },
+      });
+
       // build final user response, including derived avatar urls and optional fields
       return {
         id: user.id,
@@ -166,6 +174,7 @@ async function findMe({ userId }: FindMeByIdDto): Promise<UserResponseDto> {
         ...(user.locale ? { locale: user.locale } : {}),
         ...(user.phone ? { phone: user.phone } : {}),
         reviews,
+        supportChats,
       };
     });
   } catch (err) {
@@ -609,12 +618,7 @@ async function loadDeletionConfirmation(id: number) {
       return {
         account: await tx.user.findUnique({
           where: { id },
-          select: { authProvider: true, passwordHash: true, deletedAt: true },
-        }),
-        lastLogin: await tx.loginLog.findFirst({
-          where: { userId: id },
-          orderBy: { createdAt: 'desc' },
-          select: { createdAt: true },
+          select: { authProvider: true, passwordHash: true, deletedAt: true, lastLoginAt: true },
         }),
       };
     });
@@ -631,7 +635,8 @@ async function deleteMe({ userId, password, confirmOpenOrders, log }: DeleteMeDt
   const id = typeof userId === 'string' ? Number(userId) : userId;
   if (!Number.isInteger(id)) throw new UnauthorizedError('LOGIN_REQUIRED');
 
-  const { account, lastLogin } = await loadDeletionConfirmation(id);
+  const { account } = await loadDeletionConfirmation(id);
+  const lastLoginAt = account?.lastLoginAt ?? null;
 
   // the access token of a deleted account lives a few minutes on: the account is gone
   if (!account || account.deletedAt) throw new NotFoundError('USER_NOT_FOUND');
@@ -655,7 +660,7 @@ async function deleteMe({ userId, password, confirmOpenOrders, log }: DeleteMeDt
     if (!ok) throw new ForbiddenError('PASSWORD_INVALID');
   } else {
     const fresh =
-      lastLogin !== null && Date.now() - lastLogin.createdAt.getTime() <= RECENT_LOGIN_MAX_AGE_MS;
+      lastLoginAt !== null && Date.now() - lastLoginAt.getTime() <= RECENT_LOGIN_MAX_AGE_MS;
 
     // the frontend logs out, sends the person through the provider again and repeats the request
     if (!fresh) throw new ForbiddenError('RECENT_LOGIN_REQUIRED');

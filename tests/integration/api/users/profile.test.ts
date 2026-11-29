@@ -9,7 +9,7 @@ import {
   closeSessions,
   createChatThread,
   createFavorite,
-  createLoginLog,
+  createAccountLog,
   createProduct,
   createReview,
   createReviewVote,
@@ -68,13 +68,13 @@ async function userWithLogins(): Promise<{ user: TestUser; logins: Record<number
   const logins: Record<number, Date> = {};
   for (const days of [10, 40, 100]) {
     logins[days] = daysAgo(days);
-    await createLoginLog(user, logins[days]);
+    await createAccountLog(user, logins[days]);
   }
   return { user, logins };
 }
 
-const loginTimes = (body: { loginLogs?: { createdAt: string }[] }) =>
-  (body.loginLogs ?? []).map((log) => log.createdAt);
+const loginTimes = (body: { accountLog?: { createdAt: string }[] }) =>
+  (body.accountLog ?? []).map((log) => log.createdAt);
 
 beforeAll(async () => {
   app = await startApp();
@@ -158,10 +158,10 @@ describe('GET /api/users/:userId', () => {
   it('gives a user no list and no field of an admin, whatever the query asks', async () => {
     const viewer = await newUser();
     const target = await newUser({ name: 'Anna' });
-    await createLoginLog(target, daysAgo(1));
+    await createAccountLog(target, daysAgo(1));
 
     const res = await profileOf(target.id, accessCookie(viewer), {
-      include: 'orders,reviews,favorites,votes,loginLogs,consents',
+      include: 'orders,reviews,favorites,votes,accountLog,consents',
       from: daysAgo(10).toISOString(),
       to: daysAgo(20).toISOString(),
     });
@@ -408,11 +408,11 @@ describe('GET /api/users/:userId for an admin', () => {
     await createFavorite(target.id, product.id);
     const othersReview = await createReview((await newUser()).id, other.id);
     await createReviewVote(target.id, othersReview.id, 'UP');
-    await createLoginLog(target, daysAgo(2));
-    await createLoginLog(target, daysAgo(1));
+    await createAccountLog(target, daysAgo(2));
+    await createAccountLog(target, daysAgo(1));
 
     const res = await profileOf(target.id, accessCookie(await newUser({ role: 'ADMIN' })), {
-      include: 'orders,reviews,favorites,votes,loginLogs,consents',
+      include: 'orders,reviews,favorites,votes,accountLog,consents',
     });
 
     expect(res.statusCode).toBe(200);
@@ -467,9 +467,9 @@ describe('GET /api/users/:userId for an admin', () => {
       userAgent: null,
       event: 'login.password',
     };
-    expect(body.loginLogs).toEqual([login, login]);
-    expect(Date.parse(body.loginLogs[0].createdAt)).toBeGreaterThan(
-      Date.parse(body.loginLogs[1].createdAt),
+    expect(body.accountLog).toEqual([login, login]);
+    expect(Date.parse(body.accountLog[0].createdAt)).toBeGreaterThan(
+      Date.parse(body.accountLog[1].createdAt),
     );
   });
 
@@ -477,11 +477,11 @@ describe('GET /api/users/:userId for an admin', () => {
     const { user } = await userWithLogins();
 
     const res = await profileOf(user.id, accessCookie(await newUser({ role: 'ADMIN' })), {
-      include: 'loginLogs',
+      include: 'accountLog',
     });
 
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toHaveProperty('loginLogs');
+    expect(res.json()).toHaveProperty('accountLog');
     for (const list of ['orders', 'reviews', 'favorites', 'votes']) {
       expect(res.json()).not.toHaveProperty(list);
     }
@@ -492,7 +492,7 @@ describe('GET /api/users/:userId for an admin', () => {
 
     const res = await profileOf(user.id, accessCookie(await newUser({ role: 'ADMIN' })));
 
-    for (const list of ['orders', 'reviews', 'favorites', 'votes', 'loginLogs']) {
+    for (const list of ['orders', 'reviews', 'favorites', 'votes', 'accountLog']) {
       expect(res.json()).not.toHaveProperty(list);
     }
   });
@@ -501,7 +501,7 @@ describe('GET /api/users/:userId for an admin', () => {
     const { user, logins } = await userWithLogins();
 
     const res = await profileOf(user.id, accessCookie(await newUser({ role: 'ADMIN' })), {
-      include: 'loginLogs',
+      include: 'accountLog',
     });
 
     expect(loginTimes(res.json())).toEqual([logins[10]!.toISOString()]);
@@ -511,7 +511,7 @@ describe('GET /api/users/:userId for an admin', () => {
     const { user, logins } = await userWithLogins();
 
     const res = await profileOf(user.id, accessCookie(await newUser({ role: 'ADMIN' })), {
-      include: 'loginLogs',
+      include: 'accountLog',
       from: daysAgo(110).toISOString(),
       to: daysAgo(90).toISOString(),
     });
@@ -525,7 +525,7 @@ describe('GET /api/users/:userId for an admin', () => {
     const to = daysAgo(35);
 
     const res = await profileOf(user.id, accessCookie(await newUser({ role: 'ADMIN' })), {
-      include: 'loginLogs',
+      include: 'accountLog',
       to: to.toISOString(),
     });
 
@@ -540,7 +540,7 @@ describe('GET /api/users/:userId for an admin', () => {
     const { user, logins } = await userWithLogins();
 
     const res = await profileOf(user.id, accessCookie(await newUser({ role: 'ADMIN' })), {
-      include: 'loginLogs',
+      include: 'accountLog',
       from: daysAgo(50).toISOString(),
     });
 
@@ -553,11 +553,11 @@ describe('GET /api/users/:userId for an admin', () => {
   it('takes a record the database dated a moment ahead of the clock of the app when no "to" comes', async () => {
     const user = await newUser();
     const ahead = new Date(Date.now() + 5_000);
-    await createLoginLog(user, ahead);
+    await createAccountLog(user, ahead);
     const admin = accessCookie(await newUser({ role: 'ADMIN' }));
 
     for (const query of [{}, { from: daysAgo(5).toISOString() }]) {
-      const res = await profileOf(user.id, admin, { include: 'loginLogs', ...query });
+      const res = await profileOf(user.id, admin, { include: 'accountLog', ...query });
 
       expect(res.statusCode).toBe(200);
       expect(loginTimes(res.json())).toEqual([ahead.toISOString()]);
@@ -569,7 +569,7 @@ describe('GET /api/users/:userId for an admin', () => {
     const to = daysAgo(20);
 
     const res = await profileOf(user.id, accessCookie(await newUser({ role: 'ADMIN' })), {
-      include: 'loginLogs',
+      include: 'accountLog',
       from: new Date(to.getTime() - 60 * DAY).toISOString(),
       to: to.toISOString(),
     });

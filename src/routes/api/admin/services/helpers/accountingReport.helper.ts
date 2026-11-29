@@ -35,6 +35,7 @@ export const RETURN_KINDS = [
   'damaged',
   'goodwill',
   'shop_cancel',
+  'not_delivered',
   'other',
 ] as const;
 

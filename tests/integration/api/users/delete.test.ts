@@ -24,7 +24,7 @@ import {
   closeSessions,
   createChatThread,
   createFavorite,
-  createLoginLog,
+  createAccountLog,
   createProduct,
   createReview,
   createUser,
@@ -237,13 +237,13 @@ describe('what the deletion does', () => {
   it('gives the logins of the account its new email, the rest of the log stays', async () => {
     const target = await newUser();
     const times = [new Date(Date.now() - 2 * 86_400_000), new Date(Date.now() - 3_600_000)];
-    for (const at of times) await createLoginLog(target, at);
+    for (const at of times) await createAccountLog(target, at);
 
     await deleteUser(target.id, rootCookie);
 
     const { email } = await rowOf(target.id);
     const logins = await asAdmin((tx) =>
-      tx.loginLog.findMany({
+      tx.accountLog.findMany({
         where: { userId: target.id },
         orderBy: { createdAt: 'asc' },
         select: { email: true, createdAt: true },

@@ -60,5 +60,6 @@ See [returns](returns.md), [taxes](taxes.md) and [features](features.md).
 - Every mail speaks the language of its reader (English, Ukrainian, Spanish); a new language is a dictionary, not a change of the code.
 - The data of the shop (its name, its zones, its methods of delivery, its sender) is changed by root without a deploy.
 - The admins have journals filtered by every column, alerts with thresholds of their own, statistics and an accounting report.
+- Every action has its line where it belongs: what a person did is in the admin log, what the automation did by itself in the system log, never both; who of the staff saw whose data is in an access log root reads, and each journal has a term of its own.
 
 What is done and what comes next — [status](status.md).

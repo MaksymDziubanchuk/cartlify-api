@@ -6,6 +6,7 @@ import { ForbiddenError, InternalError, UnauthorizedError } from '@utils/errors.
 import { createPlaceholder } from '@helpers/placeholder.js';
 import { hashToken, verifyTokenHash } from '@helpers/tokenHash.js';
 import { signRefreshToken, signAccessToken, verifyRefreshToken } from '@utils/jwt.js';
+import { insertAccountLog } from './accountLog.helper.js';
 
 export type Tx = Prisma.TransactionClient;
 
@@ -179,14 +180,18 @@ export async function assertNotReusedAndHashOkOrThrow(
 
   if (row.revokedAt) throw new UnauthorizedError('REFRESH_TOKEN_REVOKED');
 
+  // a renewed token that came back, or one that is not the token of its row: a theft, every
+  // session closes and the account log keeps it (the caller commits before it throws)
   if (row.usedAt) {
     await closeAllSessions(tx, { userId, at: now });
+    await insertAccountLog(tx, { userId, event: 'session.theft' });
     throw new ForbiddenError(reuseMessage);
   }
 
   const ok = verifyTokenHash(refreshToken, row.token);
   if (!ok) {
     await closeAllSessions(tx, { userId, at: now });
+    await insertAccountLog(tx, { userId, event: 'session.theft' });
     throw new ForbiddenError(hashMismatchMessage);
   }
 }

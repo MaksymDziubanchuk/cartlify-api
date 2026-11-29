@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from '@jest/globals';
 
-import { AUDIT_EVENTS } from '@config/journalEvents.js';
+import { AUDIT_EVENTS, SYSTEM_EVENTS } from '@config/journalEvents.js';
 
 // The events the newsletters write to the admin log (src/config/journalEvents.ts): every one the code
 // writes is declared (the database holds the shape of an event only, so a misspelled event would be
@@ -43,7 +43,13 @@ for (const file of sourceFiles(SRC_DIR)) {
 
 describe('the events of the newsletters in the admin log', () => {
   it('declares every event the code writes', () => {
-    expect([...written.keys()].filter((event) => !declared.includes(event as never))).toEqual([]);
+    // the runs of the newsletters and the batches of the events of the mail are lines of the system
+    // log (src/config/journalEvents.ts, SYSTEM_EVENTS), not of the admin log
+    expect(
+      [...written.keys()].filter(
+        (event) => !declared.includes(event as never) && !SYSTEM_EVENTS.includes(event as never),
+      ),
+    ).toEqual([]);
   });
 
   it('writes every event the log declares', () => {

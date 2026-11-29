@@ -43,6 +43,9 @@ export type OrderDeliveredTemplateArgs = WithdrawalOfferArgs & {
   recipientPhone?: string | null;
   // where the order was collected, a pickup only: the mail then says it is collected
   pickup?: string | null;
+  // the codes of the returns that hold the items that did not reach the buyer (W42-2): the mail
+  // names them, never why
+  restCodes?: string[];
   appName?: string;
   logoUrl?: string | null;
   locale?: string;
@@ -106,6 +109,9 @@ export function buildOrderDeliveredTemplate(args: OrderDeliveredTemplateArgs): {
     shippingAddress: args.shippingAddress?.trim() || '',
     pickup: args.pickup?.trim() || '',
     statement,
+    restLine: args.restCodes?.length
+      ? t('orderDelivered.restLine', locale, { codes: args.restCodes.join(', ') })
+      : '',
     heading: t(
       collected ? 'orderDelivered.headingCollected' : 'orderDelivered.headingDelivered',
       locale,

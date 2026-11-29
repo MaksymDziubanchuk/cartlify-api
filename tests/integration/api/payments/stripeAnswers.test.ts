@@ -811,21 +811,28 @@ describe('the refunds of a payment', () => {
     });
   });
 
-  // the number of the bank of the card (ARN) comes days after the money is sent
-  it('of a card has the details of its destination, without the number of the bank yet', async () => {
+  // the number of the bank of the card (ARN) comes when the bank gives it: days after the money is
+  // sent, or at once (the sandbox gives it either way); the app keeps it whenever it comes
+  it('of a card has the details of its destination, with the number of the bank once it is there', async () => {
     const paymentId = await payByCard(1000);
     const made = await refundOf(paymentId, '10.00', `refund:${paymentId}`);
 
     const refund = await stripe.refunds.retrieve(made.refundId!);
 
-    expect(refund.destination_details).toEqual({
-      card: {
+    expect(refund.destination_details?.type).toBe('card');
+    expect([
+      {
         reference_status: 'pending',
         reference_type: 'acquirer_reference_number',
         type: 'refund',
       },
-      type: 'card',
-    });
+      {
+        reference: expect.stringMatching(/^\d{10,30}$/),
+        reference_status: 'available',
+        reference_type: 'acquirer_reference_number',
+        type: 'refund',
+      },
+    ]).toContainEqual(refund.destination_details?.card);
   });
 });
 

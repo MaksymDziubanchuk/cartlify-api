@@ -16,6 +16,7 @@ import type { LoginDto } from 'types/dto/auth.dto.js';
 import { setGuestContext } from '@db/dbContext.service.js';
 import type { UserId } from 'types/ids.js';
 import { openSession, type OpenedSession } from './helpers/openSession.helper.js';
+import { writeFailedLogin } from './helpers/accountLog.helper.js';
 import { secondStepOfLogin, type SecondStep } from './twoFactor.service.js';
 
 // a login opens a session, or, for an admin or root, asks for the second step
@@ -43,6 +44,9 @@ export async function login({
   if (!cleanPassword) throw new BadRequestError('PASSWORD_REQUIRED');
 
   const invalidCreds = () => new UnauthorizedError('INVALID_CREDENTIALS');
+  // a wrong password of an account, or an email no account has: written after the refusal rolled
+  // the transaction back
+  let failed: { userId: number } | 'unknown' | null = null;
 
   try {
     return await prisma.$transaction(async (tx) => {
@@ -61,7 +65,10 @@ export async function login({
       >`select * from cartlify.auth_get_user_for_login(${cleanEmail})`;
 
       const u = rows[0];
-      if (!u) throw invalidCreds();
+      if (!u) {
+        failed = 'unknown';
+        throw invalidCreds();
+      }
 
       // require local auth provider
       if (u.auth_provider !== 'LOCAL') {
@@ -80,7 +87,10 @@ export async function login({
       const ok =
         (await verifyPass(cleanPassword, u.password_hash)) ||
         (cleanPassword !== password && (await verifyPass(password, u.password_hash)));
-      if (!ok) throw invalidCreds();
+      if (!ok) {
+        failed = { userId: u.id };
+        throw invalidCreds();
+      }
 
       // require verified email
       if (!u.is_verified) {
@@ -112,6 +122,16 @@ export async function login({
       return { session };
     });
   } catch (err) {
+    // set inside the transaction, which the narrowing of typescript does not follow
+    const failure = failed as { userId: number } | 'unknown' | null;
+    if (failure) {
+      await writeFailedLogin(
+        failure === 'unknown'
+          ? 'unknown'
+          : { userId: failure.userId, event: 'login.failed_password' },
+        { ip, userAgent },
+      );
+    }
     if (err instanceof AppError) throw err;
 
     throw new InternalError({ reason: 'LOGIN_SERVICE_UNEXPECTED' }, err);

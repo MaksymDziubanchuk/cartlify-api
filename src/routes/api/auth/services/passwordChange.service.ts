@@ -17,6 +17,7 @@ import {
 import { sendPasswordChangedEmail } from './helpers/sendPasswordChangedEmail.helper.js';
 import { closeAllSessions } from './helpers/tokenRotation.helper.js';
 import { currentSessionIdOf } from './sessions.service.js';
+import { insertAccountLog } from './helpers/accountLog.helper.js';
 
 type ChangePasswordDto = {
   userId: number;
@@ -87,6 +88,7 @@ export async function changePassword({
         at: now,
         keepSessionId: await currentSessionIdOf(tx, userId, refreshToken),
       });
+      await insertAccountLog(tx, { userId, event: 'password.change' });
 
       await tx.userToken.updateMany({
         where: { userId, type: 'RESET_PASSWORD', usedAt: null },

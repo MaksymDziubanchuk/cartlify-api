@@ -7,6 +7,13 @@ import { BadRequestError, ServiceUnavailableError, UnauthorizedError } from '@ut
 import type { HandleMailWebhookDto, MailWebhookResponseDto } from 'types/dto/newsletters.dto.js';
 
 import { readMailEvents, type MailEventToApply } from './helpers/mailEvents.helper.js';
+import {
+  asAutomation,
+  writeSystemFailure,
+  writeSystemRejection,
+  writeSystemRun,
+} from '@db/systemLog.helper.js';
+import { failureCodeOf } from '@helpers/failureOf.js';
 
 type WebhookLogger = Pick<FastifyBaseLogger, 'info' | 'debug' | 'warn'>;
 
@@ -48,7 +55,17 @@ async function applyMailEvent({
 // that follows applies the events once more. That is safe because applying an event is idempotent:
 // the first outcome of a mail is final, and an event that comes again changes nothing and counts
 // nothing twice (db/05, newsletter_apply_event).
-export async function handleMailWebhook(
+// the events of the mails, as the automation of the mail: a batch that changed something is one line
+// of the system log with its counts (what happened to each subscriber is in the journal of the
+// subscriptions); a wrong signature is counted as refused
+export function handleMailWebhook(
+  dto: HandleMailWebhookDto,
+  log: WebhookLogger,
+): Promise<MailWebhookResponseDto> {
+  return asAutomation('mail.webhook', () => handleMailRequest(dto, log));
+}
+
+async function handleMailRequest(
   { headers, rawBody }: HandleMailWebhookDto,
   log: WebhookLogger,
 ): Promise<MailWebhookResponseDto> {
@@ -63,6 +80,11 @@ export async function handleMailWebhook(
   if (checked.verdict === 'invalid') {
     // the reason only in the log: the answer tells a sender nothing about how close it came
     log.info({ reason: checked.reason }, 'newsletter webhook signature was refused');
+    await writeSystemRejection(
+      'mail.webhook',
+      'webhook.signature_invalid',
+      'MAIL_WEBHOOK_SIGNATURE_INVALID',
+    );
     throw new UnauthorizedError('MAIL_WEBHOOK_SIGNATURE_INVALID');
   }
 
@@ -102,13 +124,30 @@ export async function handleMailWebhook(
       { ...counts, failed, total: toApply.length },
       'newsletter events were not stored, the request fails for the mail provider to deliver them again',
     );
+    await writeSystemFailure(
+      {
+          entityType: 'other',
+          entityId: null,
+          action: 'OTHER',
+          event: 'webhook.failed',
+          changes: [{ field: 'failed', old: null, new: failed }],
+        },
+      failureCodeOf(firstFailure),
+    ).catch((logErr: unknown) =>
+      log.warn({ code: failureCodeOf(logErr) }, 'the failure was not written to the system log'),
+    );
     throw firstFailure;
   }
 
   // an event stored is worth a line in the log; a batch of mails of the orders and of the other
   // environment, which the account hears all day, is not
-  if (applied > 0) log.info(counts, 'newsletter events were handled');
-  else log.debug(counts, 'newsletter events were handled');
+  if (applied > 0) {
+    await writeSystemRun('mail.webhook', 'newsletter.mail_events', [
+      { field: 'applied', old: null, new: applied },
+      { field: 'received', old: null, new: received },
+    ]);
+    log.info(counts, 'newsletter events were handled');
+  } else log.debug(counts, 'newsletter events were handled');
 
   return { received: true, applied, skipped: received - applied };
 }

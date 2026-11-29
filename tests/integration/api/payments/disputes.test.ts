@@ -320,6 +320,24 @@ describeMock('a dispute of an order not sent', () => {
     });
     expect(statement!.refundedTotal.toFixed(2)).toBe('20.00');
     expect((await stockOf(order.product))!.stock).toBe(stockBefore + 2);
+    // the cancel is the work of the system: its line of the system log names the statement and why
+    const cancels = await asAdmin((tx) =>
+      tx.systemLog.findMany({
+        where: { entityType: 'order', entityId: order.orderId, event: 'return.system_create' },
+        select: { source: true, outcome: true, meta: true },
+      }),
+    );
+    expect(cancels).toEqual([
+      {
+        source: 'payment.webhook',
+        outcome: 'done',
+        meta: [
+          { field: 'returnId', old: null, new: expect.any(Number) },
+          { field: 'reason', old: null, new: 'dispute_lost' },
+          { field: 'status', old: 'paid', new: 'cancelled' },
+        ],
+      },
+    ]);
     // what the bank took is of the order, shared among its items by the system
     expect(await disputeLinesOf(order.paymentId)).toEqual([
       expect.objectContaining({ amount: '-20.00', returnId: null, moneyUse: 'goods' }),
@@ -399,6 +417,24 @@ describeMock('a dispute of an order not sent', () => {
       }),
     );
     expect(parts.map((part) => [part.part, part.amount.toFixed(2)])).toEqual([['goods', '-5.00']]);
+    // the transfer the webhook started by itself is its line of the system log, none in the admin
+    // log
+    const started = await asAdmin(async (tx) => ({
+      system: await tx.systemLog.findMany({
+        where: { entityType: 'order', entityId: order.orderId, event: 'return.refund' },
+        select: { source: true, meta: true },
+      }),
+      admin: await tx.adminAuditLog.count({
+        where: { entityType: 'order', entityId: order.orderId, event: 'return.refund' },
+      }),
+    }));
+    expect(started.system).toEqual([
+      {
+        source: 'payment.webhook',
+        meta: expect.arrayContaining([{ field: 'returnId', old: null, new: system!.id }]),
+      },
+    ]);
+    expect(started.admin).toBe(0);
   });
 
   it('holds and drafts for an inquiry of the bank, writes no money, and lets the order go when it closes', async () => {

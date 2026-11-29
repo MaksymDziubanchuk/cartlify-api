@@ -173,7 +173,140 @@ const rootAdminsDeleteResponseSchema = {
   required: ['message'],
 } as const;
 
+// the access log
+const rootAccessLogQuerySchema = {
+  $id: 'rootAccessLogQuerySchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    personId: {
+      type: 'integer',
+      minimum: 1,
+      maximum: 2147483647,
+      description: 'The person: the cards of them and every list whose pages showed them.',
+    },
+    actorId: {
+      type: 'integer',
+      minimum: 1,
+      maximum: 2147483647,
+      description: 'Only what this admin or root saw.',
+    },
+    kind: { type: 'string', enum: ['card', 'list'], description: 'Only cards, or only lists.' },
+    from: { type: 'string', format: 'date', description: 'The first day, taken in (UTC).' },
+    to: { type: 'string', format: 'date', description: 'The last day, taken in (UTC).' },
+    limit: {
+      type: 'integer',
+      minimum: 1,
+      maximum: 100,
+      default: 20,
+      description: 'Lines on a page.',
+    },
+    cursor: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 200,
+      description: 'The nextCursor of the page before.',
+    },
+  },
+} as const;
+
+const accessAccountSchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { type: 'integer' },
+    name: { type: ['string', 'null'] },
+    email: { type: ['string', 'null'] },
+  },
+  required: ['id', 'name', 'email'],
+} as const;
+
+const rootAccessLogItemSchema = {
+  $id: 'rootAccessLogItemSchema',
+  type: 'object',
+  additionalProperties: false,
+  description:
+    'One line a day: of an admin and a person (a card) or of an admin, a list and its filter.',
+  properties: {
+    id: { type: 'integer' },
+    day: { type: 'string', format: 'date', description: 'The day of the line (UTC).' },
+    createdAt: { type: 'string', format: 'date-time', description: 'When it was first seen.' },
+    kind: { type: 'string', enum: ['card', 'list'] },
+    actor: {
+      ...accessAccountSchema,
+      description: 'Who saw it.',
+      properties: { ...accessAccountSchema.properties, role: { type: 'string' } },
+      required: ['id', 'name', 'email', 'role'],
+    },
+    person: {
+      ...accessAccountSchema,
+      type: ['object', 'null'],
+      description: 'The person of a card; none for a list.',
+    },
+    items: {
+      type: 'array',
+      description: 'What of the person was seen on the day (a card): the place, its id, the time.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          place: { type: 'string' },
+          id: { type: ['integer', 'null'] },
+          at: { type: 'string' },
+        },
+        required: ['place', 'id', 'at'],
+      },
+    },
+    place: { type: ['string', 'null'], description: 'The list (users, orders, ...).' },
+    filter: {
+      type: ['object', 'null'],
+      additionalProperties: true,
+      description: 'The filter of the list, without the page and the order.',
+    },
+    search: {
+      type: ['string', 'null'],
+      description: 'The text searched; emptied when an account it found is deleted.',
+    },
+    personIds: {
+      type: 'array',
+      items: { type: 'integer' },
+      description: 'The people of the pages seen (a list).',
+    },
+  },
+  required: [
+    'id',
+    'day',
+    'createdAt',
+    'kind',
+    'actor',
+    'person',
+    'items',
+    'place',
+    'filter',
+    'search',
+    'personIds',
+  ],
+} as const;
+
+const rootAccessLogResponseSchema = {
+  $id: 'rootAccessLogResponseSchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    items: { type: 'array', items: { $ref: 'rootAccessLogItemSchema#' } },
+    limit: { type: 'integer' },
+    nextCursor: {
+      type: ['string', 'null'],
+      description: 'The cursor of the next page; none at the end.',
+    },
+  },
+  required: ['items', 'limit', 'nextCursor'],
+} as const;
+
 export const rootAdminsDtoSchemas = [
+  rootAccessLogQuerySchema,
+  rootAccessLogItemSchema,
+  rootAccessLogResponseSchema,
   rootAdminsGetQuerySchema,
   rootAdminsItemSchema,
   rootAdminsGetResponseSchema,

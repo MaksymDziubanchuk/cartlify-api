@@ -118,6 +118,8 @@ export interface UserResponseDto {
   locale?: string;
   phone?: string;
   reviews?: UserReviewResponseDto[];
+  // GET /api/users/me: the chats of the support of the account, the latest first
+  supportChats?: { id: string; createdAt: Date; closedAt: Date | null }[];
 }
 
 // public profile of any user: no email, role, verification, phone, rights of an admin or reviews
@@ -168,7 +170,7 @@ export interface AdminProfileVoteDto {
   createdAt: Date;
 }
 
-export interface AdminProfileLoginLogDto {
+export interface AdminProfileAccountLogDto {
   id: number;
   createdAt: Date;
   ipAddress: string | null;
@@ -193,7 +195,7 @@ export type AdminProfileListsDto = {
   reviews: AdminProfileReviewDto[];
   favorites: AdminProfileFavoriteDto[];
   votes: AdminProfileVoteDto[];
-  loginLogs: AdminProfileLoginLogDto[];
+  accountLog: AdminProfileAccountLogDto[];
   consents: AdminProfileConsentDto[];
 };
 

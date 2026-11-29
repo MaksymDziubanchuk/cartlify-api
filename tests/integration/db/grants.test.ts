@@ -121,10 +121,19 @@ const APP_FUNCTIONS = [
   // whether a root follows a kind of alerts with its numbers
   'cartlify.alert_kind_followed(text)',
   'cartlify.expire_order_reservation(integer)',
-  'cartlify.anonymize_login_logs(integer)',
+  'cartlify.anonymize_account_log(integer)',
+  // the account log, the system log and the access log: their functions check the caller
+  'cartlify.log_account_event(integer, text, jsonb, text, text)',
+  'cartlify.log_failed_login_unknown()',
+  'cartlify.log_system_action(text, cartlify."AuditEntityType", integer, cartlify."AuditAction", text, jsonb, cartlify."SystemOutcome", text)',
+  'cartlify.log_system_rejection(text, cartlify."AuditEntityType", text, text)',
+  'cartlify.log_person_access_card(integer, text, integer)',
+  'cartlify.log_person_access_list(text, jsonb, text, text, integer[])',
+  'cartlify.anonymize_person_access_search(integer)',
+  'cartlify.anonymize_admin_audit_person(integer)',
   // maintenance the periodic tasks run as the system
   'cartlify.cleanup_user_tokens(integer)',
-  'cartlify.cleanup_login_log_addresses()',
+  'cartlify.cleanup_account_log_addresses()',
   'cartlify.cleanup_guest_data()',
   'cartlify.cleanup_deleted_accounts_chats()',
   'cartlify.cleanup_return_addresses()',
@@ -134,9 +143,15 @@ const APP_FUNCTIONS = [
   'cartlify.cleanup_newsletter_pending()',
   'cartlify.cleanup_newsletter_consent()',
   'cartlify.cleanup_newsletter_recipients()',
+  // the terms of the journals (JOURNAL_*_KEEP_DAYS)
+  'cartlify.cleanup_admin_audit_log(integer)',
+  'cartlify.cleanup_account_log(integer)',
+  'cartlify.cleanup_system_log(integer)',
+  'cartlify.cleanup_person_access_log(integer)',
+  'cartlify.cleanup_price_change_log(integer)',
   'cartlify.refresh_order_prices(integer)',
   'cartlify.product_current_price(numeric, numeric, timestamp without time zone)',
-  'cartlify.log_admin_action(integer, cartlify."Role", cartlify."AdminAuditEntityType", integer, cartlify."AdminAuditAction", text, jsonb)',
+  'cartlify.log_admin_action(integer, cartlify."Role", cartlify."AuditEntityType", integer, cartlify."AuditAction", text, jsonb)',
   // the shape of the value of a setting of the data of the shop (db/06, shop_settings_value_chk:
   // a CHECK constraint cannot hold a subquery, these run as the role that writes the row)
   'cartlify.shop_setting_value_valid(text, jsonb)',
@@ -446,7 +461,7 @@ describe(`role ${APP}`, () => {
   });
 
   it('is refused emptying a table with truncate', async () => {
-    const outcome = await inRolledBackTx((db) => db.attempt('truncate cartlify.login_logs'));
+    const outcome = await inRolledBackTx((db) => db.attempt('truncate cartlify.account_log'));
 
     expect(outcome).toMatchObject({ ok: false, code: '42501' });
   });

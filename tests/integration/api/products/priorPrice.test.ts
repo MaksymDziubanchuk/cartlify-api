@@ -15,6 +15,7 @@ import {
 } from '../../../helpers/factories.js';
 import { moveClock } from '../../../helpers/payments.js';
 import { priceRowOf } from '../../../helpers/variants.js';
+import { inOwnerTx } from '../../../helpers/ownerDb.js';
 
 // a sale names the lowest price of the 30 days before it (salePriorPrice): the price the variant
 // sold at, a sale price of that time too, read from the log of prices of the variant (each variant
@@ -135,6 +136,28 @@ describe('the lowest price of the 30 days before a sale', () => {
     const res = await patchSale(product.id, { percent: 10, endsAt: inMs(DAY) });
 
     expect(priorOf(res)).toMatchObject({ salePrice: 18, salePriorPrice: 12 });
+  });
+
+  // the log of prices goes after its term: the line that tells the state the 30 days began with is
+  // enough, the ones before it are not read
+  it('needs no line of the log from before the sale that was on when the 30 days began', async () => {
+    const product = await createProduct({ price: 20 });
+    await setPrice(product.id, product.variantId, 15);
+    await patchSale(product.id, { amount: 8, endsAt: inMs(33 * DAY) });
+    await inOwnerTx(
+      (db) =>
+        db.rows(
+          `delete from cartlify.product_price_change_logs
+           where "variantId" = $1 and "endsAt" is null`,
+          product.variantId,
+        ),
+      { commit: true },
+    );
+    clock = moveClock(35 * DAY);
+
+    const res = await patchSale(product.id, { percent: 10, endsAt: inMs(DAY) });
+
+    expect(priorOf(res)).toMatchObject({ salePrice: 13.5, salePriorPrice: 7 });
   });
 
   // one reduction after another: the price before the first one is the price the buyer compares

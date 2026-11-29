@@ -13,6 +13,7 @@ import { chatBotDriver } from '../../../helpers/chatBot.js';
 import { closeChatSockets } from '../../../helpers/chatSocket.js';
 import { getCsrf, withCsrf } from '../../../helpers/csrf.js';
 import { asAdmin } from '../../../helpers/db.js';
+import { inOwnerTx } from '../../../helpers/ownerDb.js';
 import {
   closeSessions,
   createProduct,
@@ -145,10 +146,11 @@ describe('a customer who asks for a person', () => {
     say(chat, 'My parcel 5 came broken');
     const requested = await admin.socket.take(
       'admin:requested',
-      (e) => e.payload.thread.id === chat.threadId,
+      (e) => e.payload.threadId === chat.threadId,
     );
 
-    expect(requested.payload.thread).toMatchObject({ type: 'admin', unreadCount: 1 });
+    // only the chat: who it is and what was written the admin reads on its routes
+    expect(requested.payload).toEqual({ threadId: chat.threadId });
     expect(await isWaitingForAdmin(admin.cookie, chat.threadId)).toBe(true);
 
     // the bot is quiet in a chat of the admin
@@ -301,7 +303,7 @@ describe('the daily turns of the bot', () => {
       const bot = await ask(chat, 'I need a human please');
 
       expect(bot.content).toBe(
-        'Please describe your issue for the admin. An admin will be able to reply here later. The bot will stop replying in this thread now.',
+        'Please describe your issue for the admin. An admin will be able to reply here later. The assistant will stop replying in this chat now.',
       );
       expect(calls).toHaveLength(1);
       expect((await threadRowOf(chat.threadId)).type).toBe('admin');
@@ -540,12 +542,29 @@ describe('what the bot knows of the customer', () => {
       },
     ],
     [
-      // no send is taken back here, the order only lost a step: the journal of the admins knows
+      // no send is taken back here, the order only lost a step: the order keeps the time of it
       'a delivery taken back',
       async (orderId: number) => {
         await adminMoves(orderId, { status: 'shipped', shipments: [{ carrier: 'DHL' }] });
         await adminMoves(orderId, { status: 'delivered' });
         await adminMoves(orderId, { status: 'shipped' });
+      },
+    ],
+    [
+      // the lines of the journal of the admins go after its term: the order still knows the step
+      'a delivery taken back whose lines of the journal are gone',
+      async (orderId: number) => {
+        await adminMoves(orderId, { status: 'shipped', shipments: [{ carrier: 'DHL' }] });
+        await adminMoves(orderId, { status: 'delivered' });
+        await adminMoves(orderId, { status: 'shipped' });
+        await inOwnerTx(
+          (db) =>
+            db.rows(
+              `delete from cartlify.admin_audit_log where "entityType" = 'order' and "entityId" = $1`,
+              orderId,
+            ),
+          { commit: true },
+        );
       },
     ],
   ])(
@@ -1004,7 +1023,7 @@ describe('the limits of the bot against abuse', () => {
       const bot = await ask(chat, 'I need a human please');
 
       expect(bot.content).toBe(
-        'Please describe your issue for the admin. An admin will be able to reply here later. The bot will stop replying in this thread now.',
+        'Please describe your issue for the admin. An admin will be able to reply here later. The assistant will stop replying in this chat now.',
       );
       expect(calls).toHaveLength(1);
       expect((await threadRowOf(chat.threadId)).type).toBe('admin');

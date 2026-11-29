@@ -4,7 +4,7 @@ import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
 import { getPgMessage, tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
-import { failureOf } from '@helpers/failureOf.js';
+import { failureCodeOf, failureOf } from '@helpers/failureOf.js';
 import { holdReasonsOf } from '@helpers/orderHolds.js';
 import { deliveryProvider, type DeliveryEvent } from '@providers/delivery/index.js';
 import { ForbiddenError, ServiceUnavailableError, UnauthorizedError } from '@utils/errors.js';
@@ -19,6 +19,12 @@ import {
 import { parcelCaseSql } from '../../orders/services/helpers/parcelCases.helper.js';
 import { sendOrderStatusEmail } from '../../orders/services/helpers/sendOrderStatusEmail.helper.js';
 import { sendReturnByShopEmail } from '../../returns/services/helpers/sendReturnByShopEmail.helper.js';
+import {
+  asAutomation,
+  writeSystemFailure,
+  writeSystemLog,
+  writeSystemRejection,
+} from '@db/systemLog.helper.js';
 
 // What the events of the delivery provider do (decisions 9, 19, 22, 36 of the delivery): a parcel
 // moves forward only (made, sent, delivered; back to the shop, back, lost), never back and never
@@ -122,6 +128,18 @@ async function applyOne(db: Prisma.TransactionClient, event: DeliveryEvent): Pro
   const refusedAt = event.kind === 'returning' && event.refused ? event.at : null;
 
   const moved = await followParcels(db, parcel.orderId, atOf(event));
+  await writeSystemLog(db, {
+    entityType: 'order',
+    entityId: parcel.orderId,
+    action: 'ORDER_SHIPMENT_CHANGE',
+    event: 'parcel.state_change',
+    changes: [
+      { field: 'parcelId', old: null, new: parcel.id },
+      { field: 'state', old: now.state, new: next },
+      ...(moved.shipped ? [{ field: 'status', old: 'paid', new: 'shipped' }] : []),
+      ...(moved.delivered ? [{ field: 'status', old: 'shipped', new: 'delivered' }] : []),
+    ],
+  });
   return { orderId: parcel.orderId, ...moved, refusedAt };
 }
 
@@ -216,29 +234,28 @@ async function followParcels(
 }
 
 // Once a statement holds the units of a parcel that did not reach the buyer, the order may be
-// delivered by the parcels that did: looked at again after a statement of an admin (no event of the
-// carrier comes any more). The moment of the delivery is when the shop learned of the last parcel
-// delivered. Nothing for an order with no parcel of the provider
-export async function settleOrderByParcels(orderId: number, log: EventLog): Promise<void> {
-  const moved = await tx(async (db) => {
-    await setAdminContext(db);
-    const parcels = await db.orderShipment.count({
-      where: { orderId, returnId: null, providerParcelId: { not: null } },
-    });
-    if (!parcels) return null;
-    await db.$queryRaw`select id from cartlify.orders where id = ${orderId} for update`;
-    return followParcels(
-      db,
-      orderId,
-      Prisma.sql`(
-        select max(s."updatedAt") from cartlify.order_shipments as s
-        where s."orderId" = ${orderId}::int and s."returnId" is null
-          and s.state = 'delivered'::cartlify."ParcelState"
-      )`,
-    );
+// delivered by the parcels that did: looked at again in the transaction of a statement of an admin
+// (no event of the carrier comes any more), a consequence of the statement that its line in the
+// admin log names; the caller mails the buyer after the commit. The moment of the delivery is when
+// the shop learned of the last parcel delivered. Nothing for an order with no parcel of the provider
+export async function settleOrderByParcels(
+  db: Prisma.TransactionClient,
+  orderId: number,
+): Promise<{ shipped: boolean; delivered: boolean } | null> {
+  const parcels = await db.orderShipment.count({
+    where: { orderId, returnId: null, providerParcelId: { not: null } },
   });
-  if (moved?.shipped) await sendOrderStatusEmail(orderId, 'shipped', log);
-  if (moved?.delivered) await sendOrderStatusEmail(orderId, 'delivered', log);
+  if (!parcels) return null;
+  await db.$queryRaw`select id from cartlify.orders where id = ${orderId} for update`;
+  return followParcels(
+    db,
+    orderId,
+    Prisma.sql`(
+      select max(s."updatedAt") from cartlify.order_shipments as s
+      where s."orderId" = ${orderId}::int and s."returnId" is null
+        and s.state = 'delivered'::cartlify."ParcelState"
+    )`,
+  );
 }
 
 // the statement of the system for a parcel the buyer refused: the units of the parcels coming back
@@ -281,7 +298,20 @@ async function statementOfRefusal(orderId: number, at: Date, log: EventLog): Pro
           ${env.SHOP_TIME_ZONE}::text
         ) as id
       `);
-      return made?.id ?? null;
+      if (!made) return null;
+      // the statement is the work of the system: its line of the system log (the one of the parcel
+      // is in the step before)
+      await writeSystemLog(db, {
+        entityType: 'order',
+        entityId: orderId,
+        action: 'OTHER',
+        event: 'return.system_create',
+        changes: [
+          { field: 'returnId', old: null, new: made.id },
+          { field: 'reason', old: null, new: 'refused' },
+        ],
+      });
+      return made.id;
     });
   } catch (err) {
     if (getPgMessage(err) === 'RETURN_ITEMS_REQUIRED') return;
@@ -293,7 +323,37 @@ async function statementOfRefusal(orderId: number, at: Date, log: EventLog): Pro
 
 // a request of the webhook: checked by the provider (its secret), its events applied one by one;
 // the answer is the json body the provider waits for
-export async function handleDeliveryWebhook(
+// the events of the provider of the delivery: the automation of the delivery, its steps write the
+// system log; a request with another secret and a body that is no event are counted there as refused
+export function handleDeliveryWebhook(
+  request: { headers: Readonly<Record<string, string | string[] | undefined>>; body: unknown },
+  log: EventLog,
+): Promise<Record<string, unknown>> {
+  return asAutomation('delivery.webhook', async () => {
+    try {
+      return await handleDeliveryRequest(request, log);
+    } catch (err) {
+      // a refusal of the request is no failure of the work; the provider posts the events again
+      if (!(err instanceof UnauthorizedError || err instanceof ForbiddenError)) {
+        await writeSystemFailure(
+          {
+          entityType: 'other',
+          entityId: null,
+          action: 'OTHER',
+          event: 'webhook.failed',
+          changes: [],
+        },
+          failureCodeOf(err),
+        ).catch((logErr: unknown) =>
+          log.warn({ code: failureCodeOf(logErr) }, 'the failure was not written to the system log'),
+        );
+      }
+      throw err;
+    }
+  });
+}
+
+async function handleDeliveryRequest(
   request: { headers: Readonly<Record<string, string | string[] | undefined>>; body: unknown },
   log: EventLog,
 ): Promise<Record<string, unknown>> {
@@ -306,6 +366,11 @@ export async function handleDeliveryWebhook(
   }
   if (check.verdict === 'invalid') {
     log.warn({ reason: check.reason }, 'delivery webhook with another secret');
+    await writeSystemRejection(
+      'delivery.webhook',
+      'webhook.signature_invalid',
+      'DELIVERY_WEBHOOK_SECRET_INVALID',
+    );
     throw new ForbiddenError('DELIVERY_WEBHOOK_SECRET_INVALID');
   }
 
@@ -314,6 +379,7 @@ export async function handleDeliveryWebhook(
   const events = deliveryProvider.webhook.readEvents(request.body);
   if (events === null) {
     log.info({}, 'delivery webhook: a body that is no event was left alone');
+    await writeSystemRejection('delivery.webhook', 'webhook.event_skipped', 'NO_EVENT');
     return { ...deliveryProvider.webhook.answer };
   }
 

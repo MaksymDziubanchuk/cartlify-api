@@ -14,9 +14,22 @@ import type {
   DeleteAdminParamsDto,
   DeleteAdminDto,
   DeleteAdminResponseDto,
+  GetAccessLogQueryDto,
+  GetAccessLogResponseDto,
 } from 'types/dto/root.dto.js';
 import pickDefined from '@helpers/parameterNormalize.js';
 import { rootServices } from './root.services.js';
+
+// the access log: who saw the data of which person
+const getAccessLog: ControllerRouter<
+  {},
+  {},
+  GetAccessLogQueryDto,
+  GetAccessLogResponseDto
+> = async (req, reply) => {
+  const { id: actorId } = req.user as UserEntity;
+  return reply.code(200).send(await rootServices.getAccessLog({ actorId, query: req.query }));
+};
 
 const getAdmins: ControllerRouter<{}, {}, GetAdminsQueryDto, GetAdminsResponseDto> = async (
   req,
@@ -112,6 +125,7 @@ const deleteAdminTwoFactor: ControllerRouter<DeleteAdminParamsDto, {}, {}, void>
 
 export const rootAdminsController = {
   getAdmins,
+  getAccessLog,
   postAdmin,
   patchAdmin,
   deleteAdmin,

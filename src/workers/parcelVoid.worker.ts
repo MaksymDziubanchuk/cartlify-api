@@ -1,4 +1,5 @@
-import { failureOf } from '@helpers/failureOf.js';
+import { failureCodeOf, failureOf } from '@helpers/failureOf.js';
+import { asAutomation, writeSystemFailure } from '@db/systemLog.helper.js';
 
 import { voidPendingParcels } from '../routes/api/orders/services/voidParcels.service.js';
 
@@ -22,11 +23,24 @@ let currentRun: Promise<void> | null = null;
 
 async function sweep(log: WorkerLogger): Promise<void> {
   try {
-    const voided = await voidPendingParcels(log);
+    const voided = await asAutomation('worker.parcel_void', () => voidPendingParcels(log));
     if (voided > 0) log.info({ voided }, 'parcel void worker voided parcels');
   } catch (err: unknown) {
     // a failure of the sweep is logged and the next run tries again; the parcels keep waiting
     log.error(failureOf(err), 'parcel void worker failed');
+    await writeSystemFailure(
+      {
+        entityType: 'task',
+        entityId: null,
+        action: 'TASK_RUN',
+        event: 'worker.failed',
+        changes: [{ field: 'run', old: null, new: 'parcel_void' }],
+      },
+      failureCodeOf(err),
+      'worker.parcel_void',
+    ).catch((logErr: unknown) =>
+      log.error(failureOf(logErr), 'the failure was not written to the system log'),
+    );
   }
 }
 

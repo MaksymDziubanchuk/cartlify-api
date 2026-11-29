@@ -113,12 +113,12 @@ function afterCursor(q: UsersListQuery): Prisma.Sql | null {
   }
 
   // the accounts that never logged in come after every login, in the order of their ids
-  if (v === null) return Prisma.sql`(l."lastLoginAt" IS NULL AND u.id ${op} ${id})`;
+  if (v === null) return Prisma.sql`(u."lastLoginAt" IS NULL AND u.id ${op} ${id})`;
 
   return Prisma.sql`(
-    l."lastLoginAt" ${op} ${v}
-    OR (l."lastLoginAt" = ${v} AND u.id ${op} ${id})
-    OR l."lastLoginAt" IS NULL
+    u."lastLoginAt" ${op} ${v}
+    OR (u."lastLoginAt" = ${v} AND u.id ${op} ${id})
+    OR u."lastLoginAt" IS NULL
   )`;
 }
 
@@ -127,7 +127,7 @@ function orderOf(q: UsersListQuery): Prisma.Sql {
 
   return q.sortBy === 'createdAt'
     ? Prisma.sql`u."createdAt" ${dir}, u.id ${dir}`
-    : Prisma.sql`l."lastLoginAt" ${dir} NULLS LAST, u.id ${dir}`;
+    : Prisma.sql`u."lastLoginAt" ${dir} NULLS LAST, u.id ${dir}`;
 }
 
 // one page and one row more, which tells there is a next page
@@ -147,14 +147,9 @@ export function buildUsersPageQuery(q: UsersListQuery): Prisma.Sql {
       u."avatarUrl",
       u."createdAt",
       u."updatedAt",
-      l."lastLoginAt",
+      u."lastLoginAt",
       u."deletedAt"
     FROM cartlify.users u
-    LEFT JOIN LATERAL (
-      SELECT max(ll."createdAt") AS "lastLoginAt"
-      FROM cartlify.login_logs ll
-      WHERE ll."userId" = u.id
-    ) l ON true
     WHERE ${where}
     ORDER BY ${orderOf(q)}
     LIMIT ${q.limit + 1}

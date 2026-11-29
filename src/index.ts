@@ -7,6 +7,10 @@ import { startOrderTimeoutWorker, stopOrderTimeoutWorker } from './workers/order
 import { startMoneyRefundWorker, stopMoneyRefundWorker } from './workers/moneyRefund.worker.js';
 import { startParcelVoidWorker, stopParcelVoidWorker } from './workers/parcelVoid.worker.js';
 import { startReceiptsWorker, stopReceiptsWorker } from './workers/receipts.worker.js';
+import {
+  startChatAutoCloseWorker,
+  stopChatAutoCloseWorker,
+} from './workers/chatAutoClose.worker.js';
 import { aiProvider } from '@providers/ai/index.js';
 import { fileStorage } from '@providers/files/index.js';
 import { receiptProvider } from '@providers/receipts/index.js';
@@ -69,6 +73,10 @@ async function bootstrap() {
   startParcelVoidWorker(app.log);
   app.log.info('parcel void worker started');
 
+  // the chats of the support the customer gives no answer in are warned of and closed
+  startChatAutoCloseWorker(app.log);
+  app.log.info('chat auto close worker started');
+
   // the fiscal receipts that wait are sent to the provider of the receipts, when it makes them
   if (receiptProvider.makesReceipts()) {
     startReceiptsWorker(app.log);
@@ -100,6 +108,7 @@ const shutdown = createShutdown({
     () => stopMoneyRefundWorker(),
     () => stopParcelVoidWorker(),
     () => stopReceiptsWorker(),
+    () => stopChatAutoCloseWorker(),
     // stop accepting requests and wait for active ones to finish
     async () => {
       await app.close();

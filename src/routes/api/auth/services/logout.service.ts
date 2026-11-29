@@ -15,6 +15,7 @@ import {
   closeAllSessions,
   revokeRefreshToken,
 } from './helpers/tokenRotation.helper.js';
+import { insertAccountLog } from './helpers/accountLog.helper.js';
 
 // end every session of the signed-in user, whatever refresh token the browser holds
 async function logoutEverywhere(userId: number, role: Role): Promise<MessageResponseDto> {
@@ -22,6 +23,7 @@ async function logoutEverywhere(userId: number, role: Role): Promise<MessageResp
     return await prisma.$transaction(async (tx) => {
       await setUserContext(tx, { userId, role });
       await closeAllSessions(tx, { userId, at: new Date() });
+      await insertAccountLog(tx, { userId, event: 'session.close_all' });
 
       return { message: 'ok' };
     });
@@ -82,6 +84,7 @@ export async function logout({
 
       // end the session of this browser
       await revokeRefreshToken(tx, { jwtId: tokenRow.id, at: now });
+      await insertAccountLog(tx, { userId: payload.userId, event: 'auth.logout' });
 
       return { message: 'ok' };
     });
