@@ -20,6 +20,7 @@ import {
 import type { RefundAnswer, RefundFailure } from '@providers/payments/types.js';
 import type { UserId } from 'types/ids.js';
 import type { Role } from 'types/user.js';
+import { writeSystemLog } from '@db/systemLog.helper.js';
 
 // who settles a refund: the admin or root whose request it is, or the system (the webhook, the
 // worker, a refund the system started) when the provider tells the end later
@@ -82,7 +83,26 @@ export async function settleMoneyRefund(
         ) as settled
       `);
 
-      return row!.settled;
+      const settled = row!.settled;
+      // a refund of a person settled in the answer to the request is the line of the admin log of
+      // the person; what the provider tells later is the system's
+      if (settled.changed && !args.actor) {
+        await writeSystemLog(db, {
+          entityType: settled.orderId ? 'order' : 'payment',
+          entityId: settled.orderId ?? null,
+          action: 'PAYMENT_CHANGE',
+          event: 'payment.refund_settled',
+          changes: [
+            { field: 'refundId', old: null, new: answer.refundId },
+            { field: 'status', old: 'in_transit', new: answer.status },
+            { field: 'purpose', old: null, new: settled.purpose ?? null },
+            ...(answer.status === 'failed'
+              ? [{ field: 'failure', old: null, new: answer.failure ?? 'unknown' }]
+              : []),
+          ],
+        });
+      }
+      return settled;
     },
     {
       maxRetries: 3,

@@ -25,6 +25,7 @@ import type {
   RefundFailure,
 } from '@providers/payments/types.js';
 import type { StartedRefund } from '@routes/api/returns/services/helpers/returnRefund.helper.js';
+import { writeSystemLog } from '@db/systemLog.helper.js';
 
 // The refunds made by hand in the dashboard of the provider. The provider tells of one with the
 // events of a refund that carry no key of the app; each is one line of the money journal
@@ -207,7 +208,22 @@ async function recordNew(refund: HandRefund, log: PaymentRefundMailLogger): Prom
         ${refund.currency}::text
       ) as recorded
     `);
-    return row!.recorded;
+    const recorded = row!.recorded;
+    if (recorded.created || recorded.attached) {
+      await writeSystemLog(db, {
+        entityType: 'payment',
+        entityId: null,
+        action: 'PAYMENT_CHANGE',
+        event: 'payment.hand_refund',
+        changes: [
+          { field: 'paymentId', old: null, new: refund.paymentId },
+          { field: 'refundId', old: null, new: refund.refundId },
+          { field: 'amount', old: null, new: refund.amount },
+          { field: 'status', old: null, new: now.status },
+        ],
+      });
+    }
+    return recorded;
   }, TX_OPTIONS);
 
   if (recorded.ignored) return;
@@ -308,7 +324,10 @@ async function cancelIfAllBack(
       return {
         returnId,
         itemIds: rows.map((row) => row.id),
-        started: owed ? await beginReturnTransfer(db, { returnId, actor: null }) : null,
+        // the line of the cancel of the system names the statement; its transfer is the same step
+        started: owed
+          ? await beginReturnTransfer(db, { returnId, actor: null, inLineOfCaller: true })
+          : null,
       };
     }, TX_OPTIONS);
   } catch (err) {

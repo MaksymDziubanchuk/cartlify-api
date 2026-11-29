@@ -1,5 +1,6 @@
 import env from '@config/env.js';
-import { failureOf } from '@helpers/failureOf.js';
+import { failureCodeOf, failureOf } from '@helpers/failureOf.js';
+import { asAutomation, writeSystemFailure } from '@db/systemLog.helper.js';
 import { isRedisReady } from '@redis/client.js';
 import {
   countQueuedOrderReservationJobs,
@@ -40,10 +41,14 @@ async function runQueues(log: WorkerLogger): Promise<void> {
 
     while (true) {
       // process jobs scheduled exactly at reservation expiry time
-      const processedBase = await processClaimedOrderReservationBase(log, 100);
+      const processedBase = await asAutomation('worker.order_timeout', () =>
+        processClaimedOrderReservationBase(log, 100),
+      );
 
       // process jobs scheduled after payment webhook grace period
-      const processedGrace = await processClaimedOrderReservationExpiries(log, 100);
+      const processedGrace = await asAutomation('worker.order_timeout', () =>
+        processClaimedOrderReservationExpiries(log, 100),
+      );
 
       totalProcessed += processedBase + processedGrace;
 
@@ -58,6 +63,19 @@ async function runQueues(log: WorkerLogger): Promise<void> {
   } catch (err: unknown) {
     // log worker-level failures without crashing the app; the jobs stay in their queues
     log.error(failureOf(err), 'order timeout worker failed');
+    await writeSystemFailure(
+      {
+        entityType: 'task',
+        entityId: null,
+        action: 'TASK_RUN',
+        event: 'worker.failed',
+        changes: [{ field: 'run', old: null, new: 'order_timeout' }],
+      },
+      failureCodeOf(err),
+      'worker.order_timeout',
+    ).catch((logErr: unknown) =>
+      log.error(failureOf(logErr), 'the failure was not written to the system log'),
+    );
   } finally {
     lastRunAt = new Date();
   }
@@ -66,7 +84,9 @@ async function runQueues(log: WorkerLogger): Promise<void> {
 async function sweepMissed(log: WorkerLogger): Promise<void> {
   try {
     // release reservations that expired in db but were never processed through redis
-    const processed = await processMissedOrderReservationExpiries(log, 100);
+    const processed = await asAutomation('worker.order_timeout', () =>
+      processMissedOrderReservationExpiries(log, 100),
+    );
 
     // log only when something was actually released
     if (processed > 0) {
@@ -75,6 +95,19 @@ async function sweepMissed(log: WorkerLogger): Promise<void> {
   } catch (err: unknown) {
     // log sweep-level failures without crashing the app
     log.error(failureOf(err), 'order timeout worker missed reservations sweep failed');
+    await writeSystemFailure(
+      {
+        entityType: 'task',
+        entityId: null,
+        action: 'TASK_RUN',
+        event: 'worker.failed',
+        changes: [{ field: 'run', old: null, new: 'missed_reservations' }],
+      },
+      failureCodeOf(err),
+      'worker.order_timeout',
+    ).catch((logErr: unknown) =>
+      log.error(failureOf(logErr), 'the failure was not written to the system log'),
+    );
   }
 }
 

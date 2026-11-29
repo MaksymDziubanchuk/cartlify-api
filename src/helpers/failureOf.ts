@@ -16,3 +16,12 @@ export function failureOf(err: unknown): { type: string | undefined; code: unkno
     code: reason ?? e?.errorCode ?? e?.code,
   };
 }
+
+// the code a line of the system log keeps of a failure: the code of failureOf, else its kind; never
+// the message, for the same reason
+export function failureCodeOf(err: unknown): string {
+  const { type, code } = failureOf(err);
+  if (typeof code === 'string' && code) return code;
+  if (typeof code === 'number') return String(code);
+  return type ?? 'UNKNOWN';
+}

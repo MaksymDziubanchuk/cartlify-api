@@ -6,6 +6,7 @@ import { InternalError } from '@utils/errors.js';
 import { PAYMENT_WEBHOOK_GRACE_MS } from '@routes/api/orders/services/helpers/index.js';
 
 import type { PaymentProviderName } from '@providers/payments/types.js';
+import { writeSystemLog } from '@db/systemLog.helper.js';
 
 // answers of db pay_order function
 const PAY_ORDER_RESULTS = [
@@ -86,6 +87,27 @@ async function payOrder({
         });
       }
 
+      // the same payment again changes nothing; any other answer than paid is a payment the order
+      // could not take, its money goes back (refundLatePayment)
+      if (result !== 'ALREADY_PAID_SAME_PAYMENT') {
+        await writeSystemLog(db, {
+          entityType: 'order',
+          entityId: orderId,
+          action: 'PAYMENT_CHANGE',
+          event: result === 'PAID' ? 'payment.order_paid' : 'payment.late_payment',
+          changes:
+            result === 'PAID'
+              ? [
+                  { field: 'status', old: 'waiting', new: 'paid' },
+                  { field: 'paymentId', old: null, new: paymentId },
+                ]
+              : [
+                  { field: 'paymentId', old: null, new: paymentId },
+                  { field: 'reason', old: null, new: result },
+                ],
+        });
+      }
+
       return result;
     },
     {
@@ -150,6 +172,13 @@ async function unconfirmOrderFromWebhook({
 
       // keep admin context: unconfirm_order is a system-side function and refuses any other context
       await db.$executeRaw`select cartlify.unconfirm_order(${orderId}::int)`;
+      await writeSystemLog(db, {
+        entityType: 'order',
+        entityId: orderId,
+        action: 'ORDER_STATUS_CHANGE',
+        event: 'payment.page_closed',
+        changes: [{ field: 'status', old: 'waiting', new: 'unconfirmed' }],
+      });
 
       return { unconfirmedNow: true as const, orderFound: true as const };
     },

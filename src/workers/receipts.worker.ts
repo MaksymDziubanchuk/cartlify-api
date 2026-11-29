@@ -1,4 +1,5 @@
-import { failureOf } from '@helpers/failureOf.js';
+import { failureCodeOf, failureOf } from '@helpers/failureOf.js';
+import { asAutomation, writeSystemFailure } from '@db/systemLog.helper.js';
 
 import { issuePendingReceipts } from '../routes/api/orders/services/receipts.service.js';
 
@@ -22,11 +23,24 @@ let currentRun: Promise<void> | null = null;
 
 async function sweep(log: WorkerLogger): Promise<void> {
   try {
-    const sent = await issuePendingReceipts(log);
+    const sent = await asAutomation('worker.receipts', () => issuePendingReceipts(log));
     if (sent > 0) log.info({ sent }, 'receipts worker sent receipts');
   } catch (err: unknown) {
     // a failure of the sweep is logged and the next run tries again; the receipts keep waiting
     log.error(failureOf(err), 'receipts worker failed');
+    await writeSystemFailure(
+      {
+        entityType: 'task',
+        entityId: null,
+        action: 'TASK_RUN',
+        event: 'worker.failed',
+        changes: [{ field: 'run', old: null, new: 'receipts' }],
+      },
+      failureCodeOf(err),
+      'worker.receipts',
+    ).catch((logErr: unknown) =>
+      log.error(failureOf(logErr), 'the failure was not written to the system log'),
+    );
   }
 }
 

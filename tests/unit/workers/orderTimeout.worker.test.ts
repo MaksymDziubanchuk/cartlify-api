@@ -15,6 +15,12 @@ jest.unstable_mockModule('../../../src/routes/api/orders/services/helpers/index.
   countQueuedOrderReservationJobs: queued,
 }));
 jest.unstable_mockModule('@redis/client.js', () => ({ isRedisReady: () => true }));
+// the run goes as the automation; a failed run is a line of the system log
+const failure = jest.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve());
+jest.unstable_mockModule('@db/systemLog.helper.js', () => ({
+  asAutomation: <T>(_source: string, work: () => Promise<T>) => work(),
+  writeSystemFailure: failure,
+}));
 
 const worker = await import('../../../src/workers/orderTimeout.worker.js');
 
@@ -101,6 +107,11 @@ describe('the order timeout worker', () => {
     expect(logger.error).toHaveBeenCalledWith(
       { type: 'Error', code: 'ECONNRESET' },
       'order timeout worker failed',
+    );
+    expect(failure).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'worker.failed' }),
+      'ECONNRESET',
+      'worker.order_timeout',
     );
     expect(base).toHaveBeenCalledTimes(2);
   });

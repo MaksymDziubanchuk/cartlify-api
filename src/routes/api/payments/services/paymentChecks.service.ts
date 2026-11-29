@@ -10,6 +10,7 @@ import { sendEmail } from '@routes/api/auth/services/helpers/sendEmail.helper.js
 import { buildOrderPaymentCheckTemplate } from '@services/email/templates/orders/orderPaymentCheck.template.js';
 
 import type { PaymentRefundMailLogger } from './helpers/paymentRefundMails.helper.js';
+import { writeSystemLog } from '@db/systemLog.helper.js';
 
 // The checks of a payment the provider asks the shop for:
 // an early warning of fraud of the network
@@ -41,12 +42,37 @@ const TX_OPTIONS = {
   timeout: 10_000,
 };
 
-async function call(sql: Prisma.Sql): Promise<Held> {
+// the step of the database, with the line of the system log when it held, marked or let go the
+// order (a check told again changes nothing)
+async function call(
+  sql: Prisma.Sql,
+  line: {
+    event: 'payment.fraud_warning' | 'payment.review_opened' | 'payment.review_closed';
+    paymentId: string;
+    checkId: string;
+  },
+): Promise<Held> {
   return tx(async (db) => {
     await setAdminContext(db);
     await db.$executeRawUnsafe(`SET LOCAL lock_timeout = '1500ms'`);
-    const [row] = await db.$queryRaw<{ result: Held }[]>(sql);
-    return row!.result;
+    const [row] = await db.$queryRaw<{ result: Held & { removed?: boolean } }[]>(sql);
+    const held = row!.result;
+    if (held.found && (held.added || held.warned || held.removed)) {
+      await writeSystemLog(db, {
+        entityType: held.orderId ? 'order' : 'payment',
+        entityId: held.orderId ?? null,
+        action: 'PAYMENT_CHANGE',
+        event: line.event,
+        changes: [
+          { field: 'paymentId', old: null, new: line.paymentId },
+          { field: 'checkId', old: null, new: line.checkId },
+          ...(held.added ? [{ field: 'hold', old: null, new: 'added' }] : []),
+          ...(held.warned ? [{ field: 'fraudWarnedAt', old: null, new: 'set' }] : []),
+          ...(held.removed ? [{ field: 'hold', old: 'held', new: null }] : []),
+        ],
+      });
+    }
+    return held;
   }, TX_OPTIONS);
 }
 
@@ -59,9 +85,12 @@ export async function followFraudWarning(
   // the payment was refunded or disputed: nothing is left to act on
   if (!warning.actionable) return {};
 
-  const held = await call(Prisma.sql`
+  const held = await call(
+    Prisma.sql`
     select cartlify.hold_fraud_warning(${warning.paymentId}::text, ${warning.id}::text) as result
-  `);
+  `,
+    { event: 'payment.fraud_warning', paymentId: warning.paymentId, checkId: warning.id },
+  );
   if (!held.found) return { skipped: 'NOT_AN_ORDER' };
 
   // root sees the order in the alerts fraud_warnings (held) or fraud_warnings_shipped (marked)
@@ -75,15 +104,21 @@ export async function followPaymentReview(
   log: PaymentRefundMailLogger,
 ): Promise<{ skipped?: PaymentCheckSkip }> {
   if (!review.open) {
-    const released = await call(Prisma.sql`
+    const released = await call(
+      Prisma.sql`
       select cartlify.release_payment_review(${review.paymentId}::text, ${review.id}::text) as result
-    `);
+    `,
+      { event: 'payment.review_closed', paymentId: review.paymentId, checkId: review.id },
+    );
     return released.found ? {} : { skipped: 'NOT_AN_ORDER' };
   }
 
-  const held = await call(Prisma.sql`
+  const held = await call(
+    Prisma.sql`
     select cartlify.hold_payment_review(${review.paymentId}::text, ${review.id}::text) as result
-  `);
+  `,
+    { event: 'payment.review_opened', paymentId: review.paymentId, checkId: review.id },
+  );
   if (!held.found) return { skipped: 'NOT_AN_ORDER' };
 
   // root sees the order held in the alert payment_reviews until the review closes

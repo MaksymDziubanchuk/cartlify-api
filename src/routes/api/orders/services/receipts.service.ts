@@ -24,6 +24,7 @@ import { getOrderTaxDocuments } from './taxDocuments.service.js';
 import type { Role } from 'types/user.js';
 import type { UserId } from 'types/ids.js';
 import type { OrderTaxDocumentsResponseDto } from 'types/dto/orders.dto.js';
+import { writeSystemLog } from '@db/systemLog.helper.js';
 
 // The fiscal receipts of the documents of the shop (docs/taxes.md): the database makes the row of a
 // receipt with its invoice or credit note when the shop makes receipts (make_document_receipt,
@@ -158,6 +159,18 @@ async function record(receiptId: number, provider: ReceiptProvider, result: Resu
         ${result.answer?.code ?? null}::text, ${result.answer?.text ?? null}::text,
         ${result.error}::text, ${result.nextAt}::timestamp
       ) as registered`;
+    // a try the provider did not answer is a failure of the receipt, kept with its code
+    await writeSystemLog(
+      db,
+      {
+        entityType: 'tax_document',
+        entityId: receiptId,
+        action: 'RECEIPT_CHANGE',
+        event: 'receipt.state_change',
+        changes: [{ field: 'state', old: 'pending', new: result.state }],
+      },
+      result.error === null ? null : (result.answer?.code ?? 'RECEIPT_NOT_ANSWERED'),
+    );
     return row?.registered === true;
   });
 }

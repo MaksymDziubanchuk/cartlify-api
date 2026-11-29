@@ -1,5 +1,6 @@
 import { getRedis } from '@redis/client.js';
 import { redisKeys } from '@redis/keys.js';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { getPaymentProvider } from '@providers/payments/index.js';
@@ -9,10 +10,11 @@ import {
   parsePaymentPageLink,
   type OrderPaymentPage,
 } from '@providers/payments/pageLink.js';
-import { failureOf } from '@helpers/failureOf.js';
+import { failureCodeOf, failureOf } from '@helpers/failureOf.js';
 import { InternalError, ServiceUnavailableError, isAppError } from '@utils/errors.js';
 
 import type { OrderId } from 'types/ids.js';
+import { writeSystemFailure, writeSystemLog } from '@db/systemLog.helper.js';
 
 export type { OrderPaymentPage };
 
@@ -179,6 +181,24 @@ async function completeJob(queueKey: string, job: ClaimedJob): Promise<void> {
 
 // runs the due jobs of a queue one by one: a job that fails stays for its next attempt with a
 // warning; when its last attempt fails the job is given up with one error
+// the reservation of a waiting order whose time is over ends (expire_order_reservation, which says
+// whether it did: a stale timer changes nothing), with the line of the system log
+async function expireReservation(db: Prisma.TransactionClient, orderId: number): Promise<boolean> {
+  const [row] = await db.$queryRaw<{ expired: boolean }[]>`
+    select cartlify.expire_order_reservation(${orderId}::int) as expired
+  `;
+  if (!row?.expired) return false;
+
+  await writeSystemLog(db, {
+    entityType: 'order',
+    entityId: orderId,
+    action: 'ORDER_STATUS_CHANGE',
+    event: 'order.reservation_expired',
+    changes: [{ field: 'status', old: 'waiting', new: 'unconfirmed' }],
+  });
+  return true;
+}
+
 async function runDueJobs(
   queueKey: string,
   batchSize: number,
@@ -199,6 +219,21 @@ async function runDueJobs(
         log.error(
           { orderId: job.orderId, attempts: job.attempt, ...failureOf(err) },
           `${label} gave up`,
+        );
+        await writeSystemFailure(
+          {
+            entityType: 'order',
+            entityId: job.orderId,
+            action: 'ORDER_STATUS_CHANGE',
+            event: 'worker.failed',
+            changes: [
+              { field: 'job', old: null, new: label },
+              { field: 'attempts', old: null, new: job.attempt },
+            ],
+          },
+          failureCodeOf(err),
+        ).catch((logErr: unknown) =>
+          log.error(failureOf(logErr), 'the failure was not written to the system log'),
         );
         await completeJob(queueKey, job);
       } else {
@@ -242,10 +277,7 @@ export async function processClaimedOrderReservationExpiries(
       // confirmed again, deleted) changes nothing. The db function accepts only the admin context
       prisma.$transaction(async (db) => {
         await setAdminContext(db);
-
-        await db.$queryRaw`
-        select cartlify.expire_order_reservation(${orderId}::int)
-      `;
+        await expireReservation(db, orderId);
       }),
   );
 }
@@ -278,15 +310,12 @@ export async function processMissedOrderReservationExpiries(
     try {
       // db function rechecks the order state under lock, so repeated calls are safe;
       // it accepts only the admin context
-      const rows = await prisma.$transaction(async (db) => {
+      const expired = await prisma.$transaction(async (db) => {
         await setAdminContext(db);
-
-        return db.$queryRaw<{ expired: boolean }[]>`
-          select cartlify.expire_order_reservation(${orderId}::int) as expired
-        `;
+        return expireReservation(db, orderId);
       });
 
-      if (rows[0]?.expired) processed += 1;
+      if (expired) processed += 1;
     } catch (err: unknown) {
       // log per-order failures and continue processing the remaining orders
       log.error({ orderId, ...failureOf(err) }, 'missed order reservation expiry failed');
