@@ -1768,6 +1768,7 @@ BEGIN
         ('product_price_change_logs', 'product_price_change_logs_event_chk'),
         ('account_log', 'account_log_event_chk'),
         ('system_log', 'system_log_event_chk'),
+        ('return_log', 'return_log_event_chk'),
         ('legal_acceptances', 'legal_acceptances_event_chk'),
         ('stock_log', 'stock_log_event_chk'),
         ('money_log', 'money_log_event_chk')
@@ -1834,6 +1835,38 @@ CREATE INDEX IF NOT EXISTS stock_log_write_off_idx
 CREATE INDEX IF NOT EXISTS stock_log_order_idx
   ON cartlify.stock_log ("orderId", id)
   WHERE "orderId" IS NOT NULL;
+
+----------------------------------------
+-- RETURN_LOG: the actor, the address, the changes
+----------------------------------------
+-- return_log_actor_chk: a line has an actor and a role together, or none of them (the system).
+-- return_log_address_chk: only a line of the buyer keeps the address and the browser.
+-- return_log_meta_chk: the changes are a list of {field, old, new}.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'return_log_actor_chk') THEN
+    ALTER TABLE cartlify.return_log
+      ADD CONSTRAINT return_log_actor_chk
+      CHECK (("actorId" IS NULL) = ("actorRole" IS NULL));
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'return_log_address_chk') THEN
+    ALTER TABLE cartlify.return_log
+      ADD CONSTRAINT return_log_address_chk
+      CHECK ((ip IS NULL AND "userAgent" IS NULL) OR "actorRole" IS NOT DISTINCT FROM 'USER');
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'return_log_meta_chk') THEN
+    ALTER TABLE cartlify.return_log
+      ADD CONSTRAINT return_log_meta_chk
+      CHECK (jsonb_typeof(meta) = 'array');
+  END IF;
+END $$;
+
+-- the address of a buyer is a filter of the journal, the lines of the others have none
+CREATE INDEX IF NOT EXISTS return_log_ip_idx
+  ON cartlify.return_log (ip, "createdAt")
+  WHERE ip IS NOT NULL;
 
 ----------------------------------------
 -- MONEY_LOG: the actor, the sum, the shape of each event, the indexes

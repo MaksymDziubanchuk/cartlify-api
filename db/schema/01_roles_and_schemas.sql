@@ -371,6 +371,7 @@ BEGIN
     'cartlify.cleanup_admin_audit_log(integer)',
     'cartlify.cleanup_account_log(integer)',
     'cartlify.cleanup_system_log(integer)',
+    'cartlify.cleanup_return_log(integer)',
     'cartlify.cleanup_person_access_log(integer)',
     'cartlify.cleanup_price_change_log(integer)',
     -- admin only: the price journal, deliveries and write-offs of stock
@@ -402,6 +403,7 @@ BEGIN
     'cartlify.record_return_shipment(integer, text, text, text, numeric, timestamp without time zone)',
     'cartlify.send_return_goods_back(integer, jsonb, text, text, text, numeric, timestamp without time zone)',
     'cartlify.set_return_shipment_cost(integer, numeric)',
+    'cartlify.log_return_order_moved(integer, cartlify."OrderStatus")',
     'cartlify.set_return_parcel_buyer_paid(integer, numeric)',
     -- the money of the statements: they check the actor themselves
     'cartlify.begin_return_refund(integer, integer[], jsonb, numeric)',
