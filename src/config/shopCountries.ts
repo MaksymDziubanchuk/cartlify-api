@@ -4,6 +4,7 @@ import env from '@config/env.js';
 import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { parseShopTime } from '@helpers/shopTime.js';
+import { asTexts, type Texts } from '@helpers/texts.js';
 
 // The countries the shop sells to, its own included, with the rule of their tax
 // (cartlify.shop_countries), and the tax groups of the products (cartlify.tax_groups): kept in
@@ -39,7 +40,8 @@ export type ShopCountry = {
   // the rule recipient: registered there, with the number, its label and its kind
   registered: boolean;
   taxNumber: string | null;
-  taxNumberLabel: string | null;
+  // of several languages (docs/languages.md)
+  taxNumberLabel: Texts | null;
   taxNumberKind: TaxNumberKindName | null;
   // the rule recipient holds up to this price of a parcel
   parcelLimit: { amount: number; withDelivery: boolean; withVat: boolean } | null;
@@ -58,7 +60,7 @@ export type ShopCountry = {
   } | null;
   deliveryVat: DeliveryVatName | null;
   exportPrice: ExportPriceName | null;
-  exemptionText: string | null;
+  exemptionText: Texts | null;
   rates: TaxRateEntry[];
   createdAt: Date;
   updatedAt: Date;
@@ -79,7 +81,8 @@ type CountryRow = {
   rule: TaxRuleName | null;
   registered: boolean;
   taxNumber: string | null;
-  taxNumberLabel: string | null;
+  // of several languages (docs/languages.md)
+  taxNumberLabel: Texts | null;
   taxNumberKind: TaxNumberKindName | null;
   parcelLimit: Prisma.Decimal | null;
   parcelLimitWithDelivery: boolean | null;
@@ -93,7 +96,7 @@ type CountryRow = {
   thresholdHeldAt: Date | null;
   deliveryVat: DeliveryVatName | null;
   exportPrice: ExportPriceName | null;
-  exemptionText: string | null;
+  exemptionText: Texts | null;
   rates: unknown;
   createdAt: Date;
   updatedAt: Date;
@@ -107,7 +110,7 @@ function countryOfRow(row: CountryRow): ShopCountry {
     rule: row.rule,
     registered: row.registered,
     taxNumber: row.taxNumber,
-    taxNumberLabel: row.taxNumberLabel,
+    taxNumberLabel: asTexts(row.taxNumberLabel),
     taxNumberKind: row.taxNumberKind,
     parcelLimit:
       row.parcelLimit === null
@@ -131,7 +134,7 @@ function countryOfRow(row: CountryRow): ShopCountry {
           },
     deliveryVat: row.deliveryVat,
     exportPrice: row.exportPrice,
-    exemptionText: row.exemptionText,
+    exemptionText: asTexts(row.exemptionText),
     rates: (Array.isArray(row.rates) ? row.rates : []) as TaxRateEntry[],
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,

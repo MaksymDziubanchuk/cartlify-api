@@ -52,12 +52,12 @@ const britain = (fields: Partial<ShopCountry> = {}): ShopCountry =>
     rule: 'recipient',
     registered: true,
     taxNumber: 'GB123456789',
-    taxNumberLabel: 'UK VAT',
+    taxNumberLabel: { en: 'UK VAT' },
     taxNumberKind: 'other',
     rates: [rate(20)],
     deliveryVat: 'main',
     exportPrice: 'same',
-    exemptionText: 'Export outside the customs union',
+    exemptionText: { en: 'Export outside the customs union' },
     ...fields,
   });
 
@@ -67,7 +67,7 @@ function shop(gb: ShopCountry) {
     vatPayer: true,
     sellerCountry: 'ES',
     sellerTaxId: 'ESB12345678',
-    sellerTaxIdLabel: 'NIF',
+    sellerTaxIdLabel: { en: 'NIF' },
   });
   setShopCountries([
     testCountry('ES', { rule: 'seller', deliveryVat: 'main', rates: [rate(21)] }),
@@ -132,7 +132,7 @@ async function paidOrderToLondon(
 describe('the tax number of the shop on a parcel', () => {
   it('gives a number of the import scheme with the parcel, and makes no commercial invoice', async () => {
     const { orderId } = await paidOrderToLondon(
-      britain({ taxNumber: 'IM2500000001', taxNumberLabel: 'IOSS', taxNumberKind: 'ioss' }),
+      britain({ taxNumber: 'IM2500000001', taxNumberLabel: { en: 'IOSS' }, taxNumberKind: 'ioss' }),
     );
     const calls = watchShippyPro();
 
@@ -281,7 +281,7 @@ describe('the tax number of the shop on a parcel', () => {
 describe('GET /api/orders/:orderId/shipments/:shipmentId/customs-invoice', () => {
   it('refuses a parcel without a commercial invoice, and a parcel the order does not have', async () => {
     const { orderId } = await paidOrderToLondon(
-      britain({ taxNumber: 'IM2500000001', taxNumberLabel: 'IOSS', taxNumberKind: 'ioss' }),
+      britain({ taxNumber: 'IM2500000001', taxNumberLabel: { en: 'IOSS' }, taxNumberKind: 'ioss' }),
     );
     const made = await asStaff('POST', `/api/orders/${orderId}/parcels`);
     const [parcel] = made.json().order.shipments;

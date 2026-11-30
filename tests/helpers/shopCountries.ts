@@ -42,7 +42,7 @@ export const customsCountry = (country: string, fields: Partial<ShopCountry> = {
     customsFree: false,
     rule: 'buyer_at_receipt',
     exportPrice: 'same',
-    exemptionText: 'Export outside the customs union',
+    exemptionText: { en: 'Export outside the customs union' },
     ...fields,
   });
 

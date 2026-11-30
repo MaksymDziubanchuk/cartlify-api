@@ -1,3 +1,5 @@
+import { MONEY_STEP } from '@helpers/money.js';
+import { textsInputSchema } from '@schemas/textsFields.js';
 // TAXES: the countries the shop sells to with the rule of their tax, and the tax groups of the
 // products (docs/taxes.md)
 
@@ -23,8 +25,16 @@ const amountSchema = {
   type: 'number',
   exclusiveMinimum: 0,
   maximum: 99999999.99,
-  multipleOf: 0.01,
+  multipleOf: MONEY_STEP,
 } as const;
+
+// a text a document prints, of several languages: the language of the shop or an object of
+// languages in a request, every language in an answer (docs/languages.md)
+const textsOrNull = (maxLength: number, description: string) =>
+  ({
+    anyOf: [textsInputSchema({ maxLength, description }), { type: 'null' }],
+    description: `${description} The document prints it in its own language.`,
+  }) as const;
 
 // a text root writes: trimmed, not empty
 const textOf = (maxLength: number, description: string) =>
@@ -52,7 +62,7 @@ const zoneSchema = {
       type: ['number', 'null'],
       minimum: 0,
       maximum: 99999999.99,
-      multipleOf: 0.01,
+      multipleOf: MONEY_STEP,
       description:
         'What the manual delivery to the zone costs; null: the manual delivery does not go there. ' +
         'It is the price of the whole zone, its other countries too.',
@@ -193,7 +203,10 @@ const recordProperties = {
     50,
     'The tax number of the shop here, for the documents and the customs papers.',
   ),
-  taxNumberLabel: textOf(30, 'The words the documents print before the number (IOSS, UK VAT).'),
+  taxNumberLabel: textsOrNull(
+    30,
+    'The words the documents print before the number (IOSS, UK VAT).',
+  ),
   taxNumberKind: {
     type: ['string', 'null'],
     enum: [...TAX_NUMBER_KINDS, null],
@@ -218,10 +231,10 @@ const recordProperties = {
       'customs): same, or without_seller_vat (the tax of the seller comes out of it). Needed ' +
       'with those rules.',
   },
-  exemptionText: textOf(
+  exemptionText: textsOrNull(
     500,
-    'Why a document of a sale without tax has none, a reference to the law, in the language of ' +
-      'the shop; needed where exportPrice is.',
+    'Why a document of a sale without tax has none, a reference to the law; needed where ' +
+      'exportPrice is.',
   ),
   rates: ratesSchema,
 } as const;

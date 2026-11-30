@@ -14,6 +14,7 @@ import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { settingsRefusalOf } from '@helpers/settingsRefusal.js';
+import { textsOf } from '@helpers/texts.js';
 import { BadRequestError, NotFoundError } from '@utils/errors.js';
 
 import { checkSettings } from '../../shopSettings/shopSettings.services.js';
@@ -151,7 +152,8 @@ function recordData(body: PutShopCountryBodyDto, initialFrom: Date | null) {
     rule: body.rule,
     registered: body.registered,
     taxNumber: body.taxNumber,
-    taxNumberLabel: body.taxNumberLabel,
+    // a text of the language of the shop, or of several languages
+    taxNumberLabel: body.taxNumberLabel == null ? Prisma.DbNull : textsOf(body.taxNumberLabel),
     taxNumberKind: body.taxNumberKind,
     parcelLimit: body.parcelLimit?.amount ?? null,
     parcelLimitWithDelivery: body.parcelLimit?.withDelivery ?? null,
@@ -165,7 +167,7 @@ function recordData(body: PutShopCountryBodyDto, initialFrom: Date | null) {
     thresholdInitialFrom: initialFrom,
     deliveryVat: body.deliveryVat,
     exportPrice: body.exportPrice,
-    exemptionText: body.exemptionText,
+    exemptionText: body.exemptionText == null ? Prisma.DbNull : textsOf(body.exemptionText),
     rates: body.rates as unknown as Prisma.InputJsonValue,
   };
 }

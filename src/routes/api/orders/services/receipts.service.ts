@@ -1,4 +1,5 @@
 import { taxDocumentNumberOf } from '@helpers/taxDocumentNumber.js';
+import { documentText } from '@helpers/texts.js';
 import type { TaxDocumentLine } from '../../../../services/documents/taxDocumentPdf.js';
 import type { FastifyBaseLogger } from 'fastify';
 
@@ -119,7 +120,7 @@ async function requestOf(receipt: WaitingReceipt): Promise<ReceiptRequest> {
         ? 'sale'
         : 'reversal';
   const lines = (receipt.lines as TaxDocumentLine[]).map((line) => ({
-    name: line.name ?? t('taxDocument.delivery', receipt.locale),
+    name: documentText(line.name, receipt.locale) ?? t('taxDocument.delivery', receipt.locale),
     quantity: line.kind === 'item' && line.quantity !== null ? line.quantity : null,
     rate: line.rate === null ? null : Number(line.rate),
     net: Number(line.net),

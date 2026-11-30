@@ -43,13 +43,13 @@ const GB = customsCountry('GB', {
   rule: 'recipient',
   registered: true,
   taxNumber: 'GB123456789',
-  taxNumberLabel: 'UK VAT',
+  taxNumberLabel: { en: 'UK VAT' },
   taxNumberKind: 'other',
   rates: [rate(20)],
   parcelLimit: { amount: 135, withDelivery: false, withVat: false },
   deliveryVat: 'main',
   exportPrice: 'without_seller_vat',
-  exemptionText: 'Export outside the customs union',
+  exemptionText: { en: 'Export outside the customs union' },
 });
 
 beforeAll(async () => {
@@ -76,7 +76,7 @@ function shop(extra: Parameters<typeof setShopSettings>[0] = {}) {
     vatPayer: true,
     sellerCountry: 'UA',
     sellerTaxId: 'UA1234567890',
-    sellerTaxIdLabel: 'IPN',
+    sellerTaxIdLabel: { en: 'IPN' },
     pickupCountry: 'UA',
     ...extra,
   });
@@ -179,7 +179,7 @@ describe('the tax of the seller', () => {
       testCountry('DE', {
         rule: 'none',
         exportPrice: 'same',
-        exemptionText: 'No tax',
+        exemptionText: { en: 'No tax' },
         deliveryVat: 'main',
       }),
     ]);

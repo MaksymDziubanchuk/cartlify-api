@@ -513,7 +513,7 @@ export const receiptHarness: Record<ReceiptProviderName, ReceiptHarness | null> 
     shop: {
       sellerCountry: 'ES',
       sellerTaxId: `ES${FISKALY_TEST_NIF}`,
-      sellerTaxIdLabel: 'NIF',
+      sellerTaxIdLabel: { en: 'NIF' },
       sellerLegalName: 'Cartlify Test Shop',
     },
     wait: fiskalyWait,
