@@ -4,6 +4,7 @@ import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
 import { toCsv, type CsvColumn } from '@helpers/csv.js';
+import { textInSql } from '@helpers/texts.js';
 import { shopCurrency } from '@providers/payments/index.js';
 import { BadRequestError } from '@utils/errors.js';
 
@@ -197,7 +198,7 @@ async function readRows(
 
       const found = await db.$queryRaw<Row[]>`
         ${ctes}
-        select r.*, c.name as "categoryName",
+        select r.*, ${textInSql(Prisma.sql`c.name`)} as "categoryName",
                r."deletedAt" is not null as deleted${variantColumns}
         from report_rows as r
         join cartlify.categories as c on c.id = r."categoryId"

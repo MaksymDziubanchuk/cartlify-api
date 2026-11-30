@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { toCsv, type CsvColumn } from '@helpers/csv.js';
+import { textInSql } from '@helpers/texts.js';
 import { shopCurrency } from '@providers/payments/index.js';
 
 import { sortRows } from './helpers/accountingReport.helper.js';
@@ -55,7 +56,7 @@ async function readCategories(
           where ${args.branch}::boolean
         ),
         picked as (
-          select c.id, c.name, c."parentId"
+          select c.id, ${textInSql(Prisma.sql`c.name`)} as name, c."parentId"
           from cartlify.categories as c
           where ${categoryId}::int is null or c.id = ${categoryId}::int
         )

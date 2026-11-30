@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { InternalError } from '@utils/errors.js';
+import { requestText } from '@helpers/texts.js';
 import { buildAccountingReport, shopMoneyOf } from './services/accountingReport.service.js';
 import { reportCategories, reportCategoriesCsv } from './services/accountingCategories.service.js';
 import {
@@ -210,7 +211,8 @@ function parseTopVariantRevenue(value: unknown): AdminTopVariantRevenueDto {
 
   if (typeof product.name !== 'string') invalidStatsViewShape(`${path}.product.name`);
   if (typeof product.deleted !== 'boolean') invalidStatsViewShape(`${path}.product.deleted`);
-  if (typeof variant.name !== 'string') invalidStatsViewShape(`${path}.variant.name`);
+  const variantName = typeof variant.name === 'string' ? variant.name : requestText(variant.name);
+  if (typeof variantName !== 'string') invalidStatsViewShape(`${path}.variant.name`);
   if (variant.sku !== null && typeof variant.sku !== 'string') {
     invalidStatsViewShape(`${path}.variant.sku`);
   }
@@ -225,7 +227,7 @@ function parseTopVariantRevenue(value: unknown): AdminTopVariantRevenueDto {
     variant: {
       id: toNumber(variant.id, `${path}.variant.id`),
       position: toNumber(variant.position, `${path}.variant.position`),
-      name: variant.name,
+      name: variantName,
       sku: variant.sku,
       deleted: variant.deleted,
     },
@@ -237,7 +239,7 @@ function parseTopVariantRevenue(value: unknown): AdminTopVariantRevenueDto {
 function parseTopCategoryRevenue(value: unknown): AdminTopCategoryRevenueDto {
   const category = toRecord(value, 'products.topCategoriesByRevenue.item');
 
-  const name = category.name;
+  const name = typeof category.name === 'string' ? category.name : requestText(category.name);
 
   if (typeof name !== 'string') {
     invalidStatsViewShape('products.topCategoriesByRevenue.name');

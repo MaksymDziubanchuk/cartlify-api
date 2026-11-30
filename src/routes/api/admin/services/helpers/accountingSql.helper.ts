@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 
 import { NotFoundError } from '@utils/errors.js';
+import { textInSql } from '@helpers/texts.js';
 
 import { marginPercentOf, money } from './accountingReport.helper.js';
 
@@ -461,7 +462,7 @@ export function productRowsCtes(
     ),
     raw_rows as (
       select s.id, s."productId", s.name, s."categoryId", s."deletedAt", s."variantDeletedAt",
-             s.position, s.sku, cartlify.variant_display_name(s.id) as variant_name,
+             s.position, s.sku, ${textInSql(Prisma.sql`cartlify.variant_display_name(s.id)`)} as variant_name,
              coalesce(m.sold_units, 0) as sold_units,
              coalesce(m.sold_revenue, 0) as sold_revenue,
              coalesce(m.sold_cost, 0) as sold_cost,

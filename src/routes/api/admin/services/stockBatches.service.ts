@@ -4,6 +4,7 @@ import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
 import { decimalToNumber } from '@helpers/safeNormalizer.js';
+import { textInSql } from '@helpers/texts.js';
 import { shopCurrency } from '@providers/payments/index.js';
 import { BadRequestError } from '@utils/errors.js';
 
@@ -263,7 +264,7 @@ export async function listStockBatches(
           p."deletedAt" is not null as "productDeleted",
           b."variantId",
           v.position as "variantPosition",
-          cartlify.variant_display_name(b."variantId") as "variantName",
+          ${textInSql(Prisma.sql`cartlify.variant_display_name(b."variantId")`)} as "variantName",
           v.sku as "variantSku",
           v."deletedAt" is not null as "variantDeleted",
           b."unitCost",
