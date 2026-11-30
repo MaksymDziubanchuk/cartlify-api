@@ -57,7 +57,7 @@ See [returns](returns.md), [taxes](taxes.md) and [features](features.md).
 ## 🛒 Ready for a storefront and for growth
 
 - Every route, answer and error code is described in Swagger: a frontend is built against a documented API.
-- Every mail speaks the language of its reader (English, Ukrainian, Spanish); a new language is a dictionary, not a change of the code.
+- The shop is set up for the country of its owner: the language and the currency of the shop are chosen, not built in; the catalog, the documents and the legal versions are written in several languages and each buyer reads their own; a new language is a dictionary, not a change of the code. See [languages](languages.md).
 - The data of the shop (its name, its zones, its methods of delivery, its sender) is changed by root without a deploy.
 - The admins have journals filtered by every column, alerts with thresholds of their own, statistics and an accounting report.
 - Every action has its line where it belongs: what a person did is in the admin log, what the automation did by itself in the system log, never both; who of the staff saw whose data is in an access log root reads, and each journal has a term of its own.
