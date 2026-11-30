@@ -22,6 +22,7 @@ import type {
 } from 'types/dto/chats.dto.js';
 import type { User } from 'types/user.js';
 
+import { requestLocaleOf } from '@helpers/locale.js';
 import pickDefined from '@helpers/parameterNormalize.js';
 import { chatsServices } from './chat.services.js';
 
@@ -31,7 +32,10 @@ const getCurrentChat: ControllerRouter<{}, {}, {}, CurrentChatResponseDto> = asy
 ) => {
     const { id: actorId, role: actorRole } = req.user as User;
 
-    const args = pickDefined<GetCurrentChatDto>({ actorId, actorRole }, {});
+    const args = pickDefined<GetCurrentChatDto>(
+        { actorId, actorRole },
+        { requestLocale: requestLocaleOf(req.headers['accept-language']) ?? undefined },
+    );
 
     const result = await chatsServices.getCurrentChatService(args);
     return reply.code(200).send(result);

@@ -26,8 +26,8 @@ afterAll(async () => {
   }
 });
 
-const getCurrent = (cookie: string) =>
-  app.inject({ method: 'GET', url: '/api/chat/thread/current', headers: { cookie } });
+const getCurrent = (cookie: string, headers: Record<string, string> = {}) =>
+  app.inject({ method: 'GET', url: '/api/chat/thread/current', headers: { cookie, ...headers } });
 
 const getMessages = (cookie: string, threadId: string, cursor?: string) =>
   app.inject({
@@ -103,6 +103,30 @@ describe('GET /api/chat/thread/current', () => {
     const cookie = `guestId=${randomUUID()}`;
 
     const res = await getCurrent(cookie);
+
+    expect(res.json().messages[0].content).toContain('Чим допомогти?');
+  });
+
+  // the language of the page (Accept-Language) for a guest and for an account with none of its own;
+  // the socket is given it in its address, a browser cannot send a socket a header
+  it('greets in the language of the request whoever has no language of their own', async () => {
+    const user = await createUser();
+    userIds.push(user.id);
+    const header = { 'accept-language': 'es-AR, uk;q=0.5' };
+
+    const guest = await getCurrent(`guestId=${randomUUID()}`, header);
+    const account = await getCurrent(accessCookie(user), header);
+
+    expect(guest.json().messages[0].content).toContain('¿Cómo puedo ayudarte?');
+    expect(guest.json().ws.url).toBe('/api/chat/ws?locale=es');
+    expect(account.json().messages[0].content).toContain('¿Cómo puedo ayudarte?');
+  });
+
+  it('greets an account in its own language before the one of the request', async () => {
+    const user = await createUser({ locale: 'uk' });
+    userIds.push(user.id);
+
+    const res = await getCurrent(accessCookie(user), { 'accept-language': 'es' });
 
     expect(res.json().messages[0].content).toContain('Чим допомогти?');
   });

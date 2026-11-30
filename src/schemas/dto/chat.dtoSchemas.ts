@@ -216,7 +216,11 @@ const chatWsInfoSchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    url: { type: 'string' },
+    url: {
+      type: 'string',
+      description:
+        'The path of the socket of the chat; with the language of the request (`Accept-Language`) in `?locale=` when the shop answers in it, since a browser cannot send a socket a header: the fixed answers of the bot go in it.',
+    },
     threadId: { type: 'string', format: 'uuid' },
   },
   required: ['url', 'threadId'],

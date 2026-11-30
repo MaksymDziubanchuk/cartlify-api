@@ -12,6 +12,9 @@ interface AddChatSocketDto {
     actorRole: Role;
     // the address the socket was opened from, none when the request has none
     ip?: string | null;
+    // the language of the page that opened it (the locale of the address GET /api/chat/current
+    // gives): a browser cannot set a header of a socket
+    locale?: string | null;
 }
 
 export interface ChatSocketContext {
@@ -19,6 +22,7 @@ export interface ChatSocketContext {
     actorId: UserId;
     actorRole: Role;
     ip: string | null;
+    locale: string | null;
     joinedThreads: Set<string>;
     // what the socket sent lately, against its limits (chatWs.limits.ts)
     limits: SocketLimits;
@@ -31,7 +35,7 @@ class ChatWsConnectionManager {
     private adminSockets = new Set<string>();
 
     // register socket connection
-    add({ socket, actorId, actorRole, ip }: AddChatSocketDto): string {
+    add({ socket, actorId, actorRole, ip, locale }: AddChatSocketDto): string {
         const socketId = randomUUID();
 
         this.sockets.set(socketId, socket);
@@ -41,6 +45,7 @@ class ChatWsConnectionManager {
             actorId,
             actorRole,
             ip: ip ?? null,
+            locale: locale ?? null,
             joinedThreads: new Set(),
             limits: new SocketLimits(),
         });

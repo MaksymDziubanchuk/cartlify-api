@@ -18,7 +18,10 @@ import {
   closeSessions,
   createProduct,
   createUser,
+  createAttribute,
+  createAttributeOption,
   createVariant,
+  createVariantValue,
   deleteProductFromCatalog,
   putOnSale,
 } from '../../../helpers/factories.js';
@@ -350,6 +353,29 @@ describe('the daily turns of the bot', () => {
 
       expect(second.content).toBe(
         'Я вже відповів на стільки повідомлень, скільки міг сьогодні. Будь ласка, повертайтеся завтра.',
+      );
+    } finally {
+      env.CHAT_BOT_GUEST_DAILY_TURNS = limit;
+      resetShopSettings();
+    }
+  });
+
+  // the language of the page the guest writes from goes before the shop's: the api gave it to the
+  // socket in its address
+  it('answers a guest in the language of the page once the limit is used up', async () => {
+    const limit = env.CHAT_BOT_GUEST_DAILY_TURNS;
+    env.CHAT_BOT_GUEST_DAILY_TURNS = 1;
+    setShopSettings({ shopLocale: 'uk' });
+
+    try {
+      answerAsModel();
+      const chat = await openChat('guest', undefined, { page: 'es-ES,es;q=0.9' });
+
+      await ask(chat, 'Do you have mugs?');
+      const second = await ask(chat, 'And lamps?');
+
+      expect(second.content).toBe(
+        'Ya respondí tantos mensajes como pude hoy. Por favor, vuelve mañana.',
       );
     } finally {
       env.CHAT_BOT_GUEST_DAILY_TURNS = limit;
@@ -784,7 +810,10 @@ describe('what the bot knows of the products', () => {
     const word = wordOf();
     const product = await named(word, { stock: 2 });
     await asAdmin((tx) =>
-      tx.product.update({ where: { id: product.id }, data: { description: 'y'.repeat(3000) } }),
+      tx.product.update({
+        where: { id: product.id },
+        data: { description: { en: 'y'.repeat(3000) } },
+      }),
     );
 
     const context = (await askAbout(word))!;
@@ -816,6 +845,37 @@ describe('what the bot knows of the items of the orders', () => {
     expect(orders).toContain(`- order ${orderId}: waiting`);
     expect(orders).toContain(`items: Alpha mug ${tag} x 2`);
     expect(orders).not.toContain('Beta mug');
+  });
+
+  // the socket was opened with no language of its own: the names follow the language of the chat,
+  // as the category and the description do
+  it('tells the model the names of the items and of the variants in the language of the chat', async () => {
+    const csrf = await getCsrf(app);
+    const chat = await openChat('user', undefined, { locale: 'uk' });
+    const user = { id: chat.userId!, role: 'USER' as const, email: '', password: '' };
+    const tag = randomUUID().slice(0, 8);
+    const product = await createProduct({ name: `Lamp ${tag}`, stock: 5 });
+    const second = await createVariant(product.id, { stock: 5 });
+    const colour = await createAttribute({ type: 'option' });
+    const black = await createAttributeOption(colour.id, { name: 'black' });
+    const white = await createAttributeOption(colour.id, { name: 'white' });
+    await asAdmin((tx) =>
+      tx.attributeOption.update({
+        where: { id: black.id },
+        data: { name: { en: 'black', uk: 'чорний' } },
+      }),
+    );
+    await createVariantValue(product.variantId, colour.id, { optionId: black.id });
+    await createVariantValue(second.id, colour.id, { optionId: white.id });
+    await placeOrder(app, csrf, user, product, 'waiting', 1);
+    const calls = answerAsModel();
+
+    await ask(chat, `Lamp ${tag}`);
+
+    const said = calls[0]!.request.input.map((m) => m.content).join('\n');
+    expect(said).toContain(`items: Lamp ${tag} — чорний x 1`);
+    expect(said).toContain('чорний');
+    expect(said).not.toContain(`Lamp ${tag} — black`);
   });
 });
 

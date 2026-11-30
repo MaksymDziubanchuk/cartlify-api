@@ -27,17 +27,21 @@ export type ChatKind = 'user' | 'unverified' | 'guest';
 export function chatBotDriver(context: { app: () => FastifyInstance; userIds: number[] }) {
   // the chat of the customer through the api, then its socket joined to the thread. The address is
   // the one the socket seems to come from (the bot counts the turns of a guest by it); locale is
-  // the account's own language, none of a guest
+  // the account's own language, none of a guest; page is the language of the page (Accept-Language
+  // of the request of the chat, which the api passes on to the address of the socket)
   async function openChat(
     kind: ChatKind,
     address?: string,
-    opts: { locale?: string } = {},
+    opts: { locale?: string; page?: string } = {},
   ): Promise<Chat> {
     let cookie = `guestId=${randomUUID()}`;
     let user: TestUser | null = null;
 
     if (kind !== 'guest') {
-      user = await createUser({ isVerified: kind === 'user', ...opts });
+      user = await createUser({
+        isVerified: kind === 'user',
+        ...(opts.locale ? { locale: opts.locale } : {}),
+      });
       context.userIds.push(user.id);
       cookie = accessCookie(user);
     }
@@ -45,12 +49,12 @@ export function chatBotDriver(context: { app: () => FastifyInstance; userIds: nu
     const res = await context.app().inject({
       method: 'GET',
       url: '/api/chat/thread/current',
-      headers: { cookie },
+      headers: { cookie, ...(opts.page ? { 'accept-language': opts.page } : {}) },
     });
     expect(res.statusCode).toBe(200);
     const threadId = res.json().thread.id as string;
 
-    const socket = await openChatSocket(context.app(), { cookie }, address);
+    const socket = await openChatSocket(context.app(), { cookie }, address, res.json().ws.url);
     await socket.join(threadId);
 
     return { user, userId: user?.id ?? null, cookie, threadId, socket };

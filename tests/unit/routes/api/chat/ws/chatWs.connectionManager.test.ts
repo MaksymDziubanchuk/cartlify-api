@@ -29,6 +29,7 @@ describe('chatWsConnectionManager', () => {
       actorRole: 'USER',
       // the address the socket was opened from: none when the request has none
       ip: null,
+      locale: null,
       joinedThreads: new Set(),
       // the counts of what it sends, against the limits of a socket (chatWs.limits.ts)
       limits: expect.anything(),
