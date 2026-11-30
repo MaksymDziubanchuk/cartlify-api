@@ -2,7 +2,7 @@
 
 # Cartlify
 
-**The backend of an online shop, built the way a commercial one is built.**
+**The backend of an online shop for the EU market: outside services you can swap, money that always adds up, rules the database itself enforces, and every path of every role walked by tests.**
 
 [![Tests](https://github.com/MaksymDziubanchuk/Cartlify/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/MaksymDziubanchuk/Cartlify/actions/workflows/tests.yml)
 ![Node.js](https://img.shields.io/badge/Node.js-24-5FA04E?logo=nodedotjs&logoColor=white)
@@ -25,21 +25,21 @@ Cartlify is a portfolio project: a REST API with the parts a real shop needs, fr
 
 ## ✨ What It Does
 
-| Area                       | What is there                                                                                                                                                                       |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 🛍️ **Catalog**             | products with variants (a size, a colour, a memory), a directory of characteristics, filters of the catalog, search, reviews, favorites                                             |
-| 📦 **Stock**               | batches with expiry dates, deliveries, write-offs, reservation for orders, a log of every change                                                                                    |
-| 💳 **Orders and payments** | cart, delivery, consents to the terms, a card with Google Pay and Apple Pay, PayPal and Bizum on the page of Stripe, mails                                                          |
-| 🚚 **Delivery**            | the carriers of a delivery provider priced for the address, zones of the shop, customs data, an order in several parcels and boxes with their labels, the events of the carriers    |
-| 💶 **Money**               | a journal of every movement of money (the payments, the refunds, the costs of the parcels), refunds followed to the end, disputes at the bank followed by the app itself            |
-| 🧾 **Taxes and receipts**  | the tax of a sale by the country of the buyer (thresholds, OSS, imports, exports), invoices and credit notes in PDF, fiscal receipts registered through a provider, a VAT report    |
-| ↩️ **Returns**             | the withdrawal within the EU term by the account or a public form, the goods taken back, the money back through the provider                                                        |
-| 🔐 **Accounts**            | JWT in HttpOnly cookies with refresh, OAuth (Google, GitHub, LinkedIn), a second step at the login of the staff, roles, sessions, a captcha on the public forms, data export        |
-| 📣 **Newsletters**         | a consent of its own with a double opt-in for guests, one unsubscribe, campaigns in several languages, a mail stream of its own                                                     |
-| 💬 **Support**             | real-time chat over WebSocket with an OpenAI assistant that knows the catalog and hands a talk over to an admin, a close with how it ended, the talk kept as a file                 |
-| 🌍 **Languages**           | the shop set up for any country: its language and currency, the catalog and the documents in several languages, each reader in their own                                            |
-| 🧭 **Journals**            | an admin log of every change of the staff, an account log of every login and session, a system log of what the automation did, an access log of who saw whose data, a term for each |
-| 📊 **Admin**               | journals, alerts, statistics, accounting reports, the product safety data an offer needs in the EU                                                                                  |
+| Area                       | What is there                                                                                                                                                                                                               |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 🛍️ **Catalog**             | products with variants (a size, a colour, a memory), a directory of characteristics, filters of the catalog, search, reviews, favorites                                                                                     |
+| 📦 **Stock**               | batches with expiry dates, deliveries, write-offs, reservation for orders, a log of every change                                                                                                                            |
+| 💳 **Orders and payments** | cart, delivery, consents to the terms, a card with Google Pay and Apple Pay, PayPal and Bizum on the page of Stripe, mails                                                                                                  |
+| 🚚 **Delivery**            | the carriers of a delivery provider priced for the address, zones of the shop, customs data, an order in several parcels and boxes with their labels, the events of the carriers                                            |
+| 💶 **Money**               | a journal of every movement of money (the payments, the refunds, the costs of the parcels), refunds followed to the end, disputes at the bank followed by the app itself                                                    |
+| 🧾 **Taxes and receipts**  | the tax of a sale by the country of the buyer (thresholds, OSS, imports, exports), invoices and credit notes in PDF, fiscal receipts registered through a provider, a VAT report                                            |
+| ↩️ **Returns**             | the withdrawal within the EU term by the account or a public form, the goods taken back, the money back through the provider                                                                                                |
+| 🔐 **Accounts**            | JWT in HttpOnly cookies with refresh, OAuth (Google, GitHub, LinkedIn), a second step at the login of the staff, roles, sessions, a captcha on the public forms, data export                                                |
+| 📣 **Newsletters**         | a consent of its own with a double opt-in for guests, one unsubscribe, campaigns in several languages, a mail stream of its own                                                                                             |
+| 💬 **Support**             | real-time chat over WebSocket with an OpenAI assistant that knows the catalog and hands a talk over to an admin, a close with how it ended, the talk kept as a file                                                         |
+| 🌍 **Languages**           | the shop set up for any country: its language and currency, the catalog and the documents in several languages, each reader in their own                                                                                    |
+| 🧭 **Journals**            | an admin log of every change of the staff, an account log of every login and session, a system log of what the automation did, a return log of every step of a return, an access log of who saw whose data, a term for each |
+| 📊 **Admin**               | journals, alerts, statistics, accounting reports, the product safety data an offer needs in the EU                                                                                                                          |
 
 ## 🧱 How It Is Built
 

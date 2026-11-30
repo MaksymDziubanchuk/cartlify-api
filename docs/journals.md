@@ -6,12 +6,19 @@ takes lines and gives them back; no role of the app changes or removes a line, t
 it (row level security and a guard trigger on each table). The few changes there are belong to
 functions of the database and are named below.
 
-One rule decides where a line goes: **the one who starts an action owns its line**. An action of a
-person (an admin, root, or a buyer's step in a statement of return) is a line of the admin log; an
-action of the automation (a webhook of a provider, a worker, a task) is a line of the system log.
-What the database does in the same transaction (the stock, the state of an order) is part of that
-line, never a line of its own. Money and stock keep their own journals of the movement itself; a
-line of the admin or system log says what happened and why.
+One rule decides where a line goes: **the one who starts an action owns its line**. An action of an
+admin or root is a line of the admin log; an action of the automation (a webhook of a provider, a
+worker, a task) is a line of the system log. What the database does in the same transaction (the
+stock, the state of an order) is part of that line, never a line of its own. Money and stock keep
+their own journals of the movement itself, and so do the statements of return of their steps,
+whoever took them; a line of the admin or system log says what happened and why.
+
+**Nothing is told twice.** An action that is in several journals tells each only what it is about,
+and their lines name each other. An admin closes rows of a statement: the admin log says who did
+what with which statement and names the steps (`returnLogIds`), the return log says how they were
+closed. A transfer of the money of a statement is one step that names the lines of the money log
+(`moneyLogIds`), where the sums, the rows, the state and the reason of a failure are. Only what a
+line cannot be read without is in each: the order or the statement, the event, who and when.
 
 No logic of the app reads a journal as state: a count, a time or a mark the app needs lives on the
 row it is about (the removals of an account, its last login, the step back of an order, the login
@@ -32,7 +39,7 @@ contracts.
 The personal data in a journal follows the account, not the term: when an account is deleted, its
 lines in the account log take the anonymous email of the account, and the text an admin searched in
 a list that found the account is emptied in the access log. The address and the browser of the
-account log and of the lines of a buyer in the admin log are emptied after the terms of the privacy
+account log and of the lines of a buyer in the return log are emptied after the terms of the privacy
 policy (`retentionLoginAddressesDays`, `retentionReturnAddressesDays`).
 
 ## The admin log (`admin_audit_log`, `JOURNAL_ADMIN_KEEP_DAYS`)
@@ -40,23 +47,87 @@ policy (`retentionLoginAddressesDays`, `retentionReturnAddressesDays`).
 What the people did: every change an admin or root makes (the catalog, the prices and sales, the
 stock, the orders and parcels, the statements of return, the newsletters, the roles and rights of the
 admins, the settings of the shop and its logo, the legal documents, the countries and the tax
-groups, the close of a chat of the support with how it ended and the note), and the steps of a buyer in a statement of return (the statement made through the form or
-the order, the proof of the parcel sent back, the money a statement of the buyer sends at once).
-A transfer the system makes for the decision of an admin or root (the statements that waited for
-it) is a line in the name of that person. A line has the actor, the thing, the action, the
-event, the changes (`{ field, old, new }`), the address and the browser of the request.
+groups, the close of a chat of the support with how it ended and the note). Nothing of a buyer: the
+database refuses a line of any other role, whoever writes it. A transfer the system makes for the
+decision of an admin or root (the statements that waited for it) is a line in the name of that
+person. A line has the actor, the thing, the action, the event, the changes (`{ field, old, new }`),
+the address and the browser of the request.
 
-- Written by: the routes of the admins and root, and the steps of a buyer in a return.
+A line about a statement of return (`return.*`) has the order, the statement (`returnId`) and the
+lines of the steps of the action in the return log (`returnLogIds`), nothing more: it still says
+who did what with which statement after those lines are gone. A sum root lowered is a line of its
+own for each row. A decision on what holds an order (`order.hold_decide`), on money already with the
+buyer (`payment.money_decision`) keeps its own changes and names the steps of the statements it
+paid.
+
+- Written by: the routes of the admins and root.
 - The data of a person in the changes (the photo, the words of a review, the contacts, the recipient
   and the address of a delivery, the note, the parcel) become `anonymized` with the person: at the
   deletion of an account for its own lines, the lines of its reviews taken down and of its chats of
   the support; with the terms of the privacy policy for the lines of its orders (the recipient) and
-  of its statements of return.
+  the lines that name its statements of return (the note of a decision on what held the order).
 - Read by: admins and root (`GET /api/admin/audit-log`); for an admin the data of root are hidden.
-- What goes with its old lines: who changed what and when, for everything the staff did (how a
-  chat of the support ended, its note and who closed it stay on the chat itself); the
-  history shown on the card of a statement of return (its steps come from this log), and with it
-  the record of the steps of the buyer, which may be needed in a dispute with the buyer or the bank.
+- What goes with its old lines: who changed what and when, for everything the staff did, with the
+  address and the browser they did it from (how a chat of the support ended, its note and who
+  closed it stay on the chat itself; the history of a statement of return is in the return log).
+
+## The return log (`return_log`, `JOURNAL_RETURN_KEEP_DAYS`)
+
+Every step of a statement of return, whoever took it: the buyer (from the account or through the
+public form), an admin, root, or the system. The card of a statement shows its history from here.
+A step that touches several statements is a line of each, about what happened to that one. A line
+has the statement, the event, who started it (with the role then; nobody for the system), the
+changes (`{ field, old, new }`), and in a line of a buyer the address and the browser (the ones of
+the staff are in the admin log).
+
+| Event                                            | The step and what its line says                                                                                           |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `return.create`                                  | the statement made: the source, the basis, the reason, the items, the statement it extends, whether there are words       |
+| `return.units_taken`, `return.units_added`       | a form without the code gave units up, and the new statement of the buyer has them: the items and the other statement     |
+| `return.accept`                                  | a form without the code accepted                                                                                          |
+| `return.proof_provide`                           | the buyer told of the parcel: the parcel and its carrier                                                                  |
+| `return.proof_confirm`                           | the parcel to the shop confirmed: what the buyer paid for it, or the money line of what the shop paid with it             |
+| `return.receive`                                 | the result of each row and why it was not accepted; the units only of goods that moved no stock                           |
+| `return.split`, `return.split_from`              | units went into a new statement, and the new statement was made of them                                                   |
+| `return.shipment_record`                         | a parcel recorded: the direction, the units sent to the buyer, the money line of its cost                                 |
+| `return.shipment_cost`, `return.buyer_paid`      | what the shop paid for a parcel (by its money lines); what the buyer paid, as it was and is                               |
+| `return.amount_lower`                            | root lowered the sum of a row: as it was and is, the note                                                                 |
+| `return.refund`                                  | a transfer started, also of the way back alone                                                                            |
+| `return.refund_settled`, `return.refund_failed`  | the money was sent, or the transfer failed (also after it was sent)                                                       |
+| `return.money_covered`                           | money the buyer already has (given back by hand, taken by the bank) paid rows or the delivery, or units of a row: no sums |
+| `return.refund_outside`, `return.money_received` | money sent to the buyer outside the app, money the buyer gave back outside it                                             |
+| `return.close`                                   | rows closed without money: the code, the rows, the note                                                                   |
+| `return.finish`, `return.reopen`                 | every row has its result and the statement is over; money of it came back or is owed again and it is open                 |
+| `return.order_status`                            | the status of the order changed by a step of the statement                                                                |
+
+The steps of one action are in the order they happened: the step itself, then what followed of it.
+A movement of money is named by its lines of the money log (`moneyLogIds`), where its sums, rows,
+method, day and note, its state and the reason of its failure are; goods that moved are in the stock
+log by the row of the statement (`returnItemId`). The words of the buyer and the number and the
+link of a parcel stay on the statement and the parcel only.
+
+**Who started a step.** The signed-in account, with its role. The public form is the buyer of the
+order. The money the app sends by itself after a statement of the buyer is the buyer's step, after a
+decision of an admin or root it is theirs; what a webhook, a worker or a task does is the system's.
+How a transfer ended belongs to the action that learned it: to the person when the provider answered
+their request, to the system when it told later. The app says in the transaction whom the system
+works for (`setWorksFor`); it is a record only, no right of anybody reads it.
+
+- Written by: the functions of the database that take the steps (`log_return_step`), in the
+  transaction of the step. The app itself writes nothing here, and a step undone leaves no line. A
+  function that changes a statement and writes no line fails a test that lists them all.
+- The address and the browser of the buyer are emptied after `retentionReturnAddressesDays` from the
+  closing of the statement, the notes of root become `anonymized` after
+  `retentionReturnPersonalDays`. A deleted account stays here by its id only.
+- Read by: admins and root (`GET /api/admin/return-log`, taken together by keys at
+  `/api/admin/return-log/groups`, the history on the card of a statement); for an admin the data of
+  root are hidden.
+- What goes with its old lines: the history on the card of a statement and the record of its steps,
+  the ones of the buyer too with what may prove them in a dispute with the buyer or the bank (when
+  the statement was made and with what, when the buyer told of the parcel, how the goods were taken
+  in, the notes of root). The statement itself stays with its rows, parcels, dates and code, and so
+  do the money and the stock logs; the admin log keeps who of the staff did what with the statement
+  while its own term lasts. Keep it empty or long enough for the disputes the shop may have.
 
 ## The account log (`account_log`, `JOURNAL_ACCOUNT_KEEP_DAYS`)
 
@@ -82,7 +153,12 @@ carrier says the buyer refused, a dispute lost, a whole payment given back by ha
 they cancel, the parcels the provider of
 the delivery moves on and the ones the worker voids, the receipts the worker sends, the batches of
 the events of the mails, the runs of the newsletters and of the terms of the journals, the chats of
-the support the worker warned of and closed when the customer gave no answer. A failure of
+the support the worker warned of and closed when the customer gave no answer. A line about a
+statement of return has the statement and the lines of its steps in the return log, a refund that
+was settled has the lines of the money log (`moneyLogIds`) and, for a statement, the steps; the
+sums, the state and the reason of a failed transfer are in the money log. A whole payment given back
+by hand that the system shares among the goods has a line of its own when it paid rows of statements
+(`payment.hand_refund_shared`), after the one of the refund. A failure of
 the automation is a line with its code; a request from outside refused (a wrong signature, an event
 of nothing of the shop) is counted on one line an hour. No line names a person or an address.
 
