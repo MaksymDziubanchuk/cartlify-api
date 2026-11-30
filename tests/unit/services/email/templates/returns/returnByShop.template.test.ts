@@ -10,6 +10,7 @@ const orderUrl = 'https://shop.example.com/orders/42';
 const registered = (
   overrides: Partial<ReturnByShopTemplateArgs> = {},
 ): ReturnByShopTemplateArgs => ({
+  locale: 'en',
   orderId: 42,
   orderUrl,
   items: [

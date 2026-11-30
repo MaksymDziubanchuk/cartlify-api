@@ -6,6 +6,7 @@ import { buildPasswordChangedTemplate } from '@services/email/templates/auth/pas
 const LOGO_URL = 'https://res.cloudinary.com/cartlify-test/image/upload/v1/test/shop/logo/a.png';
 
 const args = {
+  locale: 'en',
   loginUrl: 'https://shop.test/web/login',
   changedAt: new Date('2026-10-23T09:05:00.000Z'),
 };

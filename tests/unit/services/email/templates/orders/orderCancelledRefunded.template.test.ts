@@ -14,6 +14,7 @@ const orderUrl = 'https://shop.example.com/orders/42';
 const cancelled = (
   overrides: Partial<OrderCancelledRefundedTemplateArgs> = {},
 ): OrderCancelledRefundedTemplateArgs => ({
+  locale: 'en',
   orderId: 42,
   orderUrl,
   amount: '20.00',

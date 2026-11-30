@@ -11,6 +11,7 @@ const LOGO_URL = 'https://res.cloudinary.com/cartlify-test/image/upload/v1/test/
 const orderUrl = 'https://shop.example.com/orders/42';
 
 const order = (overrides: Partial<OrderPaidTemplateArgs> = {}): OrderPaidTemplateArgs => ({
+  locale: 'en',
   orderId: 42,
   orderUrl,
   items: [

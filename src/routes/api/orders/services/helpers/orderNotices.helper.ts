@@ -33,8 +33,8 @@ export type OrderNoticeData = {
   // where and to whom the order goes now
   recipient: string;
   shippingAddress: string;
-  // the language of the mail (mailLocaleOf), "en" unless given
-  locale?: string;
+  // the language of the mail (mailLocaleOf)
+  locale: string;
 };
 
 export type OrderNotice = {
@@ -46,7 +46,7 @@ export type OrderNotice = {
 
 export function orderNoticeOf(kind: OrderNoticeKind, data: OrderNoticeData): OrderNotice {
   const { appName, orderId } = data;
-  const locale = data.locale || 'en';
+  const { locale } = data;
   const vars = { appName, orderId };
 
   switch (kind) {

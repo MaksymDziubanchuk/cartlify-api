@@ -11,6 +11,7 @@ const supportEmail = 'support@shop.example.com';
 const failed = (
   overrides: Partial<OrderPaymentRefundFailedTemplateArgs> = {},
 ): OrderPaymentRefundFailedTemplateArgs => ({
+  locale: 'en',
   orderId: 42,
   orderUrl,
   amount: '51.00',

@@ -9,7 +9,11 @@ const base = {
 
 describe('buildTwoFactorNoticeTemplate', () => {
   it('tells an admin that root reset the second step and what the next login does', () => {
-    const { subject, text, html } = buildTwoFactorNoticeTemplate({ ...base, kind: 'reset' });
+    const { subject, text, html } = buildTwoFactorNoticeTemplate({
+      locale: 'en',
+      ...base,
+      kind: 'reset',
+    });
 
     expect(subject).toBe('Cartlify — The second step of your login was reset');
     for (const body of [text, html]) {
@@ -20,6 +24,7 @@ describe('buildTwoFactorNoticeTemplate', () => {
 
   it('tells of a login with a recovery code and how many codes are left', () => {
     const { subject, text, html } = buildTwoFactorNoticeTemplate({
+      locale: 'en',
       ...base,
       kind: 'recovery',
       recoveryCodesLeft: 7,
@@ -34,7 +39,11 @@ describe('buildTwoFactorNoticeTemplate', () => {
 
   // the person it was not: the way is root and a new password, from the login page
   it('tells a person it was not to tell root, with the link to the login page', () => {
-    const { text, html } = buildTwoFactorNoticeTemplate({ ...base, kind: 'recovery' });
+    const { text, html } = buildTwoFactorNoticeTemplate({
+      locale: 'en',
+      ...base,
+      kind: 'recovery',
+    });
 
     expect(text).toContain('If this was not you, tell root at once');
     expect(text).toContain(base.loginUrl);
@@ -42,15 +51,20 @@ describe('buildTwoFactorNoticeTemplate', () => {
   });
 
   it('keeps the plain text version free of html', () => {
-    const { text } = buildTwoFactorNoticeTemplate({ ...base, kind: 'reset', userName: 'Anna' });
+    const { text } = buildTwoFactorNoticeTemplate({
+      locale: 'en',
+      ...base,
+      kind: 'reset',
+      userName: 'Anna',
+    });
 
     expect(text).not.toMatch(/<[a-z!/]/i);
   });
 
   it('refuses to build a mail without the link to the login page', () => {
-    expect(() => buildTwoFactorNoticeTemplate({ ...base, kind: 'reset', loginUrl: ' ' })).toThrow(
-      'LOGIN_URL_REQUIRED',
-    );
+    expect(() =>
+      buildTwoFactorNoticeTemplate({ locale: 'en', ...base, kind: 'reset', loginUrl: ' ' }),
+    ).toThrow('LOGIN_URL_REQUIRED');
   });
 
   it('writes in the language given, English by default', () => {

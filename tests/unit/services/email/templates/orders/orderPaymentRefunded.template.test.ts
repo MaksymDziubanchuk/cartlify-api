@@ -10,6 +10,7 @@ const orderUrl = 'https://shop.example.com/orders/42';
 const refund = (
   overrides: Partial<OrderPaymentRefundedTemplateArgs> = {},
 ): OrderPaymentRefundedTemplateArgs => ({
+  locale: 'en',
   orderId: 42,
   orderUrl,
   amount: '51.00',

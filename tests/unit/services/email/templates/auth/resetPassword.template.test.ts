@@ -13,35 +13,44 @@ afterEach(() => {
 
 describe('buildResetPasswordTemplate', () => {
   it('names the shop and the purpose in the subject', () => {
-    const { subject } = buildResetPasswordTemplate({ resetUrl });
+    const { subject } = buildResetPasswordTemplate({ locale: 'en', resetUrl });
 
     expect(subject).toContain('Cartlify');
     expect(subject.toLowerCase()).toContain('reset your password');
   });
 
   it('uses the given app name instead of the default one', () => {
-    const { subject, html } = buildResetPasswordTemplate({ resetUrl, appName: 'Other Shop' });
+    const { subject, html } = buildResetPasswordTemplate({
+      locale: 'en',
+      resetUrl,
+      appName: 'Other Shop',
+    });
 
     expect(subject).toContain('Other Shop');
     expect(html).toContain('Other Shop');
   });
 
   it('puts the reset link into the text and the html versions', () => {
-    const { text, html } = buildResetPasswordTemplate({ resetUrl });
+    const { text, html } = buildResetPasswordTemplate({ locale: 'en', resetUrl });
 
     expect(text).toContain(resetUrl);
     expect(html).toContain(`href="${resetUrl}"`);
   });
 
   it('keeps the plain text version free of html', () => {
-    const { text } = buildResetPasswordTemplate({ resetUrl, userName: 'Anna', logoUrl: LOGO_URL });
+    const { text } = buildResetPasswordTemplate({
+      locale: 'en',
+      resetUrl,
+      userName: 'Anna',
+      logoUrl: LOGO_URL,
+    });
 
     expect(text).not.toMatch(/<[a-z!/]/i);
   });
 
   it('says how long the link is valid when told, and nothing when not', () => {
-    const withTtl = buildResetPasswordTemplate({ resetUrl, expiresInText: '1 hour' });
-    const withoutTtl = buildResetPasswordTemplate({ resetUrl });
+    const withTtl = buildResetPasswordTemplate({ locale: 'en', resetUrl, expiresInText: '1 hour' });
+    const withoutTtl = buildResetPasswordTemplate({ locale: 'en', resetUrl });
 
     expect(withTtl.text).toContain('1 hour');
     expect(withTtl.html).toContain('1 hour');
@@ -50,12 +59,17 @@ describe('buildResetPasswordTemplate', () => {
   });
 
   it('greets the user by name, or without one when the name is blank', () => {
-    expect(buildResetPasswordTemplate({ resetUrl, userName: 'Anna' }).html).toContain('Hi Anna,');
-    expect(buildResetPasswordTemplate({ resetUrl, userName: '   ' }).html).toContain('Hi,');
+    expect(buildResetPasswordTemplate({ locale: 'en', resetUrl, userName: 'Anna' }).html).toContain(
+      'Hi Anna,',
+    );
+    expect(buildResetPasswordTemplate({ locale: 'en', resetUrl, userName: '   ' }).html).toContain(
+      'Hi,',
+    );
   });
 
   it('escapes the user name, it comes from the user and must not inject html', () => {
     const { html } = buildResetPasswordTemplate({
+      locale: 'en',
       resetUrl,
       userName: '<img src=x onerror=alert(1)>',
     });
@@ -66,6 +80,7 @@ describe('buildResetPasswordTemplate', () => {
 
   it('escapes the link so it cannot break out of the href', () => {
     const { html } = buildResetPasswordTemplate({
+      locale: 'en',
       resetUrl: 'https://shop.test/reset?token=a&b="><script>alert(1)</script>',
     });
 
@@ -74,28 +89,30 @@ describe('buildResetPasswordTemplate', () => {
   });
 
   it('shows the logo by its address when the shop has one, the shop name otherwise', () => {
-    expect(buildResetPasswordTemplate({ resetUrl, logoUrl: LOGO_URL }).html).toContain(
-      `src="${LOGO_URL}"`,
-    );
-    expect(buildResetPasswordTemplate({ resetUrl }).html).not.toMatch(/<img\b/);
+    expect(
+      buildResetPasswordTemplate({ locale: 'en', resetUrl, logoUrl: LOGO_URL }).html,
+    ).toContain(`src="${LOGO_URL}"`);
+    expect(buildResetPasswordTemplate({ locale: 'en', resetUrl }).html).not.toMatch(/<img\b/);
   });
 
   it('puts the current year into the footer', () => {
     jest.useFakeTimers({ now: new Date('2031-05-01T12:00:00Z') });
 
-    expect(buildResetPasswordTemplate({ resetUrl }).html).toContain('© 2031 Cartlify');
+    expect(buildResetPasswordTemplate({ locale: 'en', resetUrl }).html).toContain(
+      '© 2031 Cartlify',
+    );
   });
 
   it.each([
     ['empty', ''],
     ['blank', '   '],
   ])('refuses to build the email when the link is %s', (_case, url) => {
-    expect(() => buildResetPasswordTemplate({ resetUrl: url })).toThrow();
+    expect(() => buildResetPasswordTemplate({ locale: 'en', resetUrl: url })).toThrow();
   });
 
   // the dictionary of the recipient's own language (src/locales), English unless told
   it('writes in the language given, English by default', () => {
-    const en = buildResetPasswordTemplate({ resetUrl });
+    const en = buildResetPasswordTemplate({ locale: 'en', resetUrl });
     const uk = buildResetPasswordTemplate({ resetUrl, locale: 'uk' });
     const es = buildResetPasswordTemplate({ resetUrl, locale: 'es' });
 

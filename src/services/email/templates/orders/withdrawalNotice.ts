@@ -9,7 +9,7 @@ type RuledItem = { name: string; withdrawal?: WithdrawalRuleName };
 export const withdrawalNoticeOf = (
   items: readonly RuledItem[],
   right: 'conditional' | 'none',
-  locale = 'en',
+  locale: string,
 ) =>
   items.flatMap((item) =>
     item.withdrawal && item.withdrawal !== 'allowed' && withdrawalRightOf(item.withdrawal) === right
@@ -37,7 +37,7 @@ export function withdrawalOfferOf(
   stage: 'paid' | 'shipped' | 'delivered',
   items: readonly RuledItem[],
   args: WithdrawalOfferArgs,
-  locale = 'en',
+  locale: string,
 ): { withdrawalLine: string; withdrawalUrl: string } {
   const url = args.withdrawalUrl?.trim() || '';
   const hasRight = items.some((item) => withdrawalRightOf(item.withdrawal ?? 'allowed') !== 'none');

@@ -15,7 +15,8 @@ export type ReturnChangedTemplateArgs = {
   userName?: string;
   appName?: string;
   logoUrl?: string | null;
-  locale?: string;
+  // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
+  locale: string;
 };
 
 // the mail itself is returnChanged.html and returnChanged.txt next to this file. It goes to the
@@ -28,11 +29,12 @@ export function buildReturnChangedTemplate(args: ReturnChangedTemplateArgs): {
   html: string;
 } {
   const appName = args.appName?.trim() || shopSettings().shopName;
-  const locale = args.locale || 'en';
+  const locale = args.locale;
   const orderId = String(args.orderId);
   const code = args.code.trim();
 
   const values = {
+    lang: locale,
     appName,
     orderId,
     code,

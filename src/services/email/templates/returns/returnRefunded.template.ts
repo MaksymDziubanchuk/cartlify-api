@@ -1,5 +1,6 @@
 import { t } from '@config/i18n.js';
 import { shopSettings } from '@config/shopSettings.js';
+import { moneyFormat } from '@helpers/money.js';
 import { greetingOf } from '@services/email/greeting.js';
 import { renderTemplate } from '@services/email/renderTemplate.js';
 import { sellerLineOf } from '@services/email/seller.js';
@@ -47,7 +48,8 @@ export type ReturnRefundedTemplateArgs = {
   userName?: string;
   appName?: string;
   logoUrl?: string | null;
-  locale?: string;
+  // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
+  locale: string;
 };
 
 // the mail itself is returnRefunded.html and returnRefunded.txt next to this file
@@ -58,15 +60,12 @@ export function buildReturnRefundedTemplate(args: ReturnRefundedTemplateArgs): {
 } {
   const appName = args.appName?.trim() || shopSettings().shopName;
   const orderUrl = args.orderUrl?.trim() || '';
-  const locale = args.locale || 'en';
+  const locale = args.locale;
 
   if (!orderUrl) throw new Error('ORDER_URL_REQUIRED');
   if (!args.items?.length) throw new Error('ORDER_ITEMS_REQUIRED');
 
-  const money = new Intl.NumberFormat(locale, {
-    style: 'currency',
-    currency: args.currency.trim().toUpperCase(),
-  });
+  const money = moneyFormat(locale, args.currency);
   const dateLocale = locale === 'en' ? 'en-GB' : locale;
   const delivery = Number(args.deliveryAmount ?? 0);
   const deduction = Number(args.deductionAmount ?? 0);
@@ -121,6 +120,7 @@ export function buildReturnRefundedTemplate(args: ReturnRefundedTemplateArgs): {
       : sentWay;
 
   const values = {
+    lang: locale,
     appName,
     orderId,
     code,

@@ -70,6 +70,6 @@ describe('formatExpiresIn', () => {
   });
 
   it('counts from the current time by default', () => {
-    expect(formatExpiresIn(new Date(Date.now() + 15 * MINUTE))).toBe('15 minutes');
+    expect(formatExpiresIn(new Date(Date.now() + 15 * MINUTE), 'en')).toBe('15 minutes');
   });
 });

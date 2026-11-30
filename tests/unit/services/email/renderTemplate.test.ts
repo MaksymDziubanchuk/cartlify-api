@@ -154,6 +154,7 @@ describe('renderSource', () => {
 
 describe('renderTemplate', () => {
   const values = {
+    lang: 'en',
     appName: 'Cartlify',
     verifyUrl: 'https://shop.example.com/web/login?token=t',
     resetUrl: 'https://shop.example.com/web/auth/reset#token=t',

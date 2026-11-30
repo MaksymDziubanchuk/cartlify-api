@@ -21,7 +21,8 @@ export type ReturnSplitTemplateArgs = {
   userName?: string;
   appName?: string;
   logoUrl?: string | null;
-  locale?: string;
+  // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
+  locale: string;
 };
 
 // the mail itself is returnSplit.html and returnSplit.txt next to this file. It goes when units of a
@@ -33,7 +34,7 @@ export function buildReturnSplitTemplate(args: ReturnSplitTemplateArgs): {
 } {
   const appName = args.appName?.trim() || shopSettings().shopName;
   const orderUrl = args.orderUrl?.trim() || '';
-  const locale = args.locale || 'en';
+  const locale = args.locale;
   const code = args.code?.trim() || '';
   const fromCode = args.fromCode?.trim() || '';
 
@@ -44,6 +45,7 @@ export function buildReturnSplitTemplate(args: ReturnSplitTemplateArgs): {
   const orderId = String(args.orderId);
 
   const values = {
+    lang: locale,
     appName,
     orderId,
     code,

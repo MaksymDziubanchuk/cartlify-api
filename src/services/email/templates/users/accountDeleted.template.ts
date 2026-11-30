@@ -1,5 +1,6 @@
 import { t } from '@config/i18n.js';
 import { shopSettings } from '@config/shopSettings.js';
+import { moneyFormat } from '@helpers/money.js';
 import { greetingOf } from '@services/email/greeting.js';
 import { renderTemplate } from '@services/email/renderTemplate.js';
 import { sellerLineOf } from '@services/email/seller.js';
@@ -39,7 +40,8 @@ export type AccountDeletedTemplateArgs = {
   userName?: string | null;
   appName?: string;
   logoUrl?: string | null;
-  locale?: string;
+  // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
+  locale: string;
 };
 
 // the key of accountDeleted.* for the status of a delivery (src/locales), by whether it is picked
@@ -67,17 +69,15 @@ export function buildAccountDeletedTemplate(args: AccountDeletedTemplateArgs): {
   html: string;
 } {
   const appName = args.appName?.trim() || shopSettings().shopName;
-  const locale = args.locale || 'en';
+  const locale = args.locale;
 
-  const money = new Intl.NumberFormat(locale, {
-    style: 'currency',
-    currency: args.currency.trim().toUpperCase(),
-  });
+  const money = moneyFormat(locale, args.currency);
   const price = (value: number | string) => money.format(Number(value));
   const itemsText = (items: AccountDeletedItem[]) =>
     items.map((item) => `${item.name.trim()} x ${item.quantity}`).join(', ');
 
   const values = {
+    lang: locale,
     appName,
     userName: args.userName?.trim() || '',
     logoUrl: args.logoUrl?.trim() || '',

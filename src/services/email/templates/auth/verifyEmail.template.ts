@@ -10,7 +10,8 @@ export type VerifyEmailTemplateArgs = {
   appName?: string;
   logoUrl?: string | null;
   expiresInText?: string;
-  locale?: string;
+  // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
+  locale: string;
 };
 
 // the mail itself is verifyEmail.html and verifyEmail.txt next to this file
@@ -21,11 +22,12 @@ export function buildVerifyEmailTemplate(args: VerifyEmailTemplateArgs): {
 } {
   const appName = args.appName?.trim() || shopSettings().shopName;
   const verifyUrl = args.verifyUrl?.trim() || '';
-  const locale = args.locale || 'en';
+  const locale = args.locale;
 
   if (!verifyUrl) throw new Error('VERIFY_URL_REQUIRED');
 
   const values = {
+    lang: locale,
     appName,
     verifyUrl,
     userName: args.userName?.trim() || '',

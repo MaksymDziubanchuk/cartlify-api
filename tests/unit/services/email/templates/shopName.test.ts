@@ -39,6 +39,7 @@ describe('the name of the shop in the mails', () => {
     setShopSettings({ shopName: 'Northwind' });
 
     const money = buildReturnRefundedTemplate({
+      locale: 'en',
       orderId: 42,
       orderUrl: 'https://shop.example.com/orders/42',
       items: [{ name: 'Desk lamp', quantity: 1 }],
@@ -46,7 +47,10 @@ describe('the name of the shop in the mails', () => {
       currency: 'eur',
       supportEmail: 'support@shop.example.com',
     });
-    const verify = buildVerifyEmailTemplate({ verifyUrl: 'https://shop.example.com/verify' });
+    const verify = buildVerifyEmailTemplate({
+      locale: 'en',
+      verifyUrl: 'https://shop.example.com/verify',
+    });
 
     expect(money.subject).toBe('Northwind — Money sent for order #42');
     expect(verify.subject).toBe('Northwind — Verify your email');

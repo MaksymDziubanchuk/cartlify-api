@@ -13,7 +13,8 @@ export type OrderPaymentCheckTemplateArgs = {
   userName?: string;
   appName?: string;
   logoUrl?: string | null;
-  locale?: string;
+  // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
+  locale: string;
 };
 
 // the mail itself is orderPaymentCheck.html and orderPaymentCheck.txt next to this file. It goes once
@@ -28,13 +29,14 @@ export function buildOrderPaymentCheckTemplate(args: OrderPaymentCheckTemplateAr
 } {
   const appName = args.appName?.trim() || shopSettings().shopName;
   const orderUrl = args.orderUrl?.trim() || '';
-  const locale = args.locale || 'en';
+  const locale = args.locale;
 
   if (!orderUrl) throw new Error('ORDER_URL_REQUIRED');
 
   const orderId = String(args.orderId);
 
   const values = {
+    lang: locale,
     appName,
     orderId,
     orderUrl,

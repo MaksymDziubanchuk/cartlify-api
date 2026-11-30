@@ -16,7 +16,8 @@ export type TwoFactorNoticeTemplateArgs = {
   userName?: string;
   appName?: string;
   logoUrl?: string | null;
-  locale?: string;
+  // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
+  locale: string;
 };
 
 // "2026-11-25 09:05 UTC"
@@ -30,7 +31,7 @@ export function buildTwoFactorNoticeTemplate(args: TwoFactorNoticeTemplateArgs):
 } {
   const appName = args.appName?.trim() || shopSettings().shopName;
   const loginUrl = args.loginUrl?.trim() || '';
-  const locale = args.locale || 'en';
+  const locale = args.locale;
 
   if (!loginUrl) throw new Error('LOGIN_URL_REQUIRED');
 
@@ -38,6 +39,7 @@ export function buildTwoFactorNoticeTemplate(args: TwoFactorNoticeTemplateArgs):
   const words = { appName, at: utcMinute(args.at), left: String(args.recoveryCodesLeft ?? 0) };
 
   const values = {
+    lang: locale,
     appName,
     loginUrl,
     userName: args.userName?.trim() || '',
