@@ -824,7 +824,9 @@ export async function getAdminAlerts(
             providerDown < (window.before ?? new Date(0));
           tally = { count: down ? 1 : 0, dismissed: 0 };
         } else if (kind === 'shop_locale_missing') {
-          tally = { count: isAvailableLocale(shopSettings().shopLocale) ? 0 : 1, dismissed: 0 };
+          // a language root has not set yet is the alert of the missing settings, not this one
+          const shop = shopSettings().shopLocale;
+          tally = { count: shop === null || isAvailableLocale(shop) ? 0 : 1, dismissed: 0 };
         } else {
           tally = {
             count: missingShopSettingsFields({ receipts: receiptProvider.makesReceipts() }).length,

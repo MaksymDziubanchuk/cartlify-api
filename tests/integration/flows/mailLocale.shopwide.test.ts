@@ -1,11 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 
-import { accessCookie } from '../../helpers/actors.js';
 import { startApp, stopApp } from '../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../helpers/csrf.js';
 import { closeSessions, createUser, uniqueEmail, type TestUser } from '../../helpers/factories.js';
 import { watchMail } from '../../helpers/mail.js';
+import { resetShopSettings, setShopSettings } from '../../helpers/shopSettings.js';
 import { withCaptcha } from '../../helpers/turnstile.js';
 
 // a person with no language of their own (a guest, or an account that never set one) is mailed
@@ -20,48 +20,29 @@ let app: FastifyInstance;
 let csrf: Csrf;
 let root: TestUser;
 const userIds: number[] = [];
-// the languages of the shop as this file found them: it leaves them so, the files after it mail
-// in the language they expect
-let found: { shopLocale: string; enabledLocales: string[] };
 
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
   root = await createUser({ role: 'ROOT' });
   userIds.push(root.id);
-  const { shopLocale, enabledLocales } = await currentValues();
-  found = { shopLocale, enabledLocales };
 });
 
 afterAll(async () => {
   try {
-    await setShopLocale(found.shopLocale, found.enabledLocales);
+    resetShopSettings();
     await closeSessions(userIds);
   } finally {
     await stopApp();
   }
 });
 
-const currentValues = async () =>
-  (
-    await app.inject({
-      method: 'GET',
-      url: '/api/admin/shop-settings',
-      headers: { cookie: accessCookie(root) },
-    })
-  ).json();
-
+// the language of the shop as root sets it, in the memory of this file: a change of it in the
+// database waits for every text of the catalog to have the new language (SHOP_LOCALE_TEXTS_MISSING,
+// tests/integration/api/shopSettings), which the shared catalog of the tests never has; the mails
+// read the language from here (src/helpers/locale.ts)
 const setShopLocale = async (shopLocale: string, enabledLocales = ['en', 'uk', 'es']) => {
-  const values = await currentValues();
-  const { logoUrl: _logoUrl, ...rest } = values;
-
-  const res = await app.inject({
-    method: 'PUT',
-    url: '/api/root/shop-settings',
-    headers: withCsrf(csrf, accessCookie(root)),
-    payload: { ...rest, shopLocale, enabledLocales },
-  });
-  expect(res.statusCode).toBe(200);
+  setShopSettings({ shopLocale, enabledLocales });
 };
 
 const forgot = (email: string) =>

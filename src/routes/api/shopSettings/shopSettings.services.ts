@@ -20,6 +20,7 @@ import {
 import { decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
 import { isPickupHours } from '@helpers/pickupHours.js';
 import { checkReceiptSettings } from '@helpers/receiptSettings.js';
+import { requestText } from '@helpers/texts.js';
 import { deliveryProvider } from '@providers/delivery/index.js';
 import { paymentPageBounds } from '@providers/payments/index.js';
 import { receiptProvider } from '@providers/receipts/index.js';
@@ -46,7 +47,12 @@ export const valuesDtoOf = ({ logoPublicId: _logoPublicId, ...values }: ShopSett
   values satisfies ShopSettingsValuesDto;
 
 export function getPublicShopSettings(): PublicShopSettingsDto {
-  return publicShopSettings();
+  // a guest and a buyer read the label of the number in the language of the request
+  const values = publicShopSettings();
+  return {
+    ...values,
+    sellerTaxIdLabel: values.sellerTaxIdLabel ? requestText(values.sellerTaxIdLabel) : null,
+  };
 }
 
 export function getShopSettingsValues(): ShopSettingsValuesDto {
@@ -110,8 +116,13 @@ export function checkSettings(values: ShopSettingsValues, countries: ShopCountri
     throw new BadRequestError('RESERVATION_MINUTES_TOO_LONG', { max: mostWithReservation });
   }
 
+  // the languages the shop answers in come with the language of the shop, which has no default
+  if (values.shopLocale === null && values.enabledLocales.length > 0) {
+    throw new BadRequestError('SHOP_LOCALE_REQUIRED', { enabledLocales: values.enabledLocales });
+  }
+
   // a buyer with no language of their own gets the shop's, it must be one the shop answers in
-  if (!values.enabledLocales.includes(values.shopLocale)) {
+  if (values.shopLocale !== null && !values.enabledLocales.includes(values.shopLocale)) {
     throw new BadRequestError('SHOP_LOCALE_NOT_ENABLED', {
       shopLocale: values.shopLocale,
       enabledLocales: values.enabledLocales,
