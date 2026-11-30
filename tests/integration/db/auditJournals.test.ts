@@ -618,6 +618,7 @@ describe('the terms of the journals', () => {
     'cleanup_system_log',
     'cleanup_person_access_log',
     'cleanup_price_change_log',
+    'cleanup_return_log',
   ];
 
   it.each(CLEANUPS)('cartlify.%s runs for the system only', async (fn) => {

@@ -71,12 +71,13 @@ describe('the terms of the journals', () => {
     await linesAgo(TERM - 2, 'session.close');
 
     const summary = await cleanJournals(
-      { admin: null, account: TERM, system: TERM, access: TERM, price: null },
+      { admin: null, account: TERM, system: TERM, return: TERM, access: TERM, price: null },
       silent,
     );
 
     expect(summary.failed).toEqual([]);
     expect(summary.removed.account).toBeGreaterThanOrEqual(1);
+    expect(summary.removed.return).toEqual(expect.any(Number));
     expect(summary.removed).not.toHaveProperty('admin');
     expect(await eventsOf()).toEqual([{ event: 'session.close' }]);
     // the admin log has no term here: its old line stays
