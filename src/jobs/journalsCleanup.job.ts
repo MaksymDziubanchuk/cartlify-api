@@ -13,6 +13,7 @@ export type JournalTerms = {
   admin: number | null;
   account: number | null;
   system: number | null;
+  return: number | null;
   access: number | null;
   price: number | null;
 };
@@ -21,6 +22,7 @@ const CLEANUPS: Record<keyof JournalTerms, string> = {
   admin: 'cleanup_admin_audit_log',
   account: 'cleanup_account_log',
   system: 'cleanup_system_log',
+  return: 'cleanup_return_log',
   access: 'cleanup_person_access_log',
   price: 'cleanup_price_change_log',
 };
