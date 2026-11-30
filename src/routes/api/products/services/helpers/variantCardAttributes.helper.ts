@@ -1,6 +1,7 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 
 import type { VariantAttributeGroupDto, VariantAttributeItemDto } from 'types/dto/variants.dto.js';
+import { textInSql } from '@helpers/texts.js';
 
 type Db = Prisma.TransactionClient | PrismaClient;
 
@@ -16,6 +17,8 @@ type CardRow = {
   groupName: string;
   groupPosition: number;
   textValue: string | null;
+  // every language of the text, what a form of an admin fills in
+  textTexts: Record<string, string> | null;
   numberValue: Prisma.Decimal | string | number | null;
   boolValue: boolean | null;
   optionId: number | null;
@@ -40,10 +43,12 @@ export async function readCardAttributes(
   if (!ids.length) return new Map();
 
   const rows = await db.$queryRaw<CardRow[]>`
-    select x."variantId", a.id as "attributeId", a.name, a.unit, a.type::text as type, a."isMain",
-           g.id as "groupId", g.name as "groupName", g.position as "groupPosition",
-           x."textValue", x."numberValue", x."boolValue",
-           o.id as "optionId", o.name as "optionName", o."colorCode"
+    select x."variantId", a.id as "attributeId", ${textInSql(Prisma.sql`a.name`)} as name, a.unit,
+           a.type::text as type, a."isMain",
+           g.id as "groupId", ${textInSql(Prisma.sql`g.name`)} as "groupName", g.position as "groupPosition",
+           ${textInSql(Prisma.sql`x."textValue"`)} as "textValue", x."textValue" as "textTexts",
+           x."numberValue", x."boolValue",
+           o.id as "optionId", ${textInSql(Prisma.sql`o.name`)} as "optionName", o."colorCode"
     from cartlify.variant_attribute_values as x
     join cartlify.attributes as a on a.id = x."attributeId"
     join cartlify.attribute_groups as g on g.id = a."groupId"
@@ -108,7 +113,7 @@ function itemOf(row: CardRow): VariantAttributeItemDto {
 
   switch (row.type) {
     case 'text':
-      return { attribute, value: row.textValue!, raw: row.textValue! };
+      return { attribute, value: row.textValue!, raw: row.textTexts! };
     case 'number':
       return {
         attribute,

@@ -55,7 +55,7 @@ describe('PATCH /api/products/:productId/category', () => {
     expect(Object.keys(body).sort()).toEqual(['product', 'variant', 'variants']);
     expect(body.product).toMatchObject({
       id: product.id,
-      category: { id: child.id, name: child.name },
+      category: { id: child.id, name: { en: child.name } },
     });
     expect(body.variant.id).toBe(product.variantId);
     // the path is the parents of the category, the top one first

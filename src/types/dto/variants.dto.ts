@@ -26,8 +26,8 @@ export interface VariantValueDto {
   // the name of the characteristic
   name: string;
   // the label: a text as it is, a number with its unit, the name of a value of a list (several:
-  // joined with a comma), yes or no
-  value: string;
+  // joined with a comma), or true/false of a yes/no (the front writes its own words for it)
+  value: string | boolean;
 }
 
 // what a list, a cart and a switch between variants show
@@ -65,9 +65,9 @@ export interface VariantAttributeItemDto {
   // the value for the card: a text as it is, a number with its unit, the name of the value of a
   // list (several: joined with a comma), yes or no
   value: string;
-  // the value as it is kept: a text, a number, yes/no, the id of the value of a list, the ids of the
-  // values of a set in the order of the list; what a form of an admin needs
-  raw: string | number | boolean | number[];
+  // the value as it is kept: the languages of a text, a number, yes/no, the id of the value of a
+  // list, the ids of the values of a set in the order of the list; what a form of an admin needs
+  raw: Record<string, string> | number | boolean | number[];
   // the colour of the value of a list, when it has one (a choice of one value)
   colorCode?: string;
 }

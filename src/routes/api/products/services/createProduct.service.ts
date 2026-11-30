@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '@db/client.js';
 import {
   assertTaxGroupsExist,
@@ -170,7 +171,7 @@ export async function createProduct({
           data: {
             id: productId,
             name: nameNorm,
-            description: descriptionNorm ?? null,
+            description: descriptionNorm ?? Prisma.DbNull,
             manufacturerId: parties.manufacturer.id,
             euResponsibleId: parties.euResponsible?.id ?? null,
             warnings: warningsNorm,

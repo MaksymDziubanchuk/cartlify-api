@@ -130,10 +130,9 @@ describe('the upkeep of the catalog', () => {
     expect(await listed(`categoryIds=${floor.json().id}`)).toEqual([product.id]);
     expect((await j.del(admin, `/api/categories/${deskId}`)).statusCode).toBe(200);
     const tree = await j.get(admin, `/api/categories?search=${encodeURIComponent(tag)}`);
-    expect((tree.json().items as { name: string }[]).map(({ name }) => name).sort()).toEqual([
-      `Floor ${tag}`,
-      `Lamps ${tag}`,
-    ]);
+    expect(
+      (tree.json().items as { name: { en: string } }[]).map(({ name }) => name.en).sort(),
+    ).toEqual([`Floor ${tag}`, `Lamps ${tag}`]);
 
     // a maker entered by mistake is taken out of the directory
     const mistake = await j.post(admin, '/api/admin/parties', {

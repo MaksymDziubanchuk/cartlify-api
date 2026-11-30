@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@db/client.js';
 import { setActorContext } from '@db/dbContext.service.js';
 import { InternalError, NotFoundError, isAppError } from '@utils/errors.js';
+import { requestText } from '@helpers/texts.js';
 
 import { categoryBranchSql, visibleSql } from './helpers/getAllProducts.helper.js';
 
@@ -106,17 +107,20 @@ export async function findCatalogFilters(
       const items: CatalogFilterDto[] = [];
       for (const attribute of attributes) {
         const found = byAttribute.get(attribute.id)!;
+        // the panel of a buyer: the names in the language of the request
         const base = {
           id: attribute.id,
-          name: attribute.name,
+          name: requestText(attribute.name) ?? '',
           unit: attribute.unit,
-          group: { id: attribute.group.id, name: attribute.group.name },
+          group: { id: attribute.group.id, name: requestText(attribute.group.name) ?? '' },
         };
 
         if (attribute.type === 'option' || attribute.type === 'options') {
           // the values of the category: the ones of the characteristic that its variants have
           const own = new Set(found.optionIds ?? []);
-          const values = attribute.options.filter((option) => own.has(option.id));
+          const values = attribute.options
+            .filter((option) => own.has(option.id))
+            .map((option) => ({ ...option, name: requestText(option.name) ?? '' }));
           if (values.length >= 2) items.push({ ...base, type: attribute.type, values });
         } else if (attribute.type === 'number') {
           if (found.numbers >= 2 && found.minNumber && found.maxNumber) {

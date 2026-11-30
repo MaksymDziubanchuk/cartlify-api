@@ -145,7 +145,7 @@ describe('normalizeCreateProductInput', () => {
 
     expect(out).toEqual({
       nameNorm: 'Desk lamp',
-      descriptionNorm: 'Warm light',
+      descriptionNorm: { en: 'Warm light' },
       categoryIdRaw: 3,
     });
   });
@@ -223,7 +223,8 @@ describe('normalizeUpdateProductInput', () => {
       }),
     ).toEqual({
       nameNorm: 'Floor lamp',
-      descriptionNorm: 'Warm light',
+      // merged with the description of the product and trimmed when it is written (mergeTexts)
+      descriptionNorm: '  Warm light  ',
       categoryIdRaw: 4,
       popularityOverrideRaw: 7,
       popularityOverrideUntilDate: new Date(until),
@@ -232,7 +233,7 @@ describe('normalizeUpdateProductInput', () => {
 
   // an empty description clears the text, the service writes it as none
   it('gives an empty description back as an empty text', () => {
-    expect(normalizeUpdateProductInput({ description: '   ' }).descriptionNorm).toBe('');
+    expect(normalizeUpdateProductInput({ description: '   ' }).descriptionNorm).toBe('   ');
   });
 
   it('takes a popularity override of 0', () => {

@@ -16,9 +16,9 @@ const imageUrl = 'https://res.cloudinary.com/demo/image/upload/v1/products/1/a.j
 const productRow = (id: number, patch: Record<string, unknown> = {}) => ({
   id,
   name: `Lamp ${id}`,
-  description: 'Warm light' as string | null,
+  description: { en: 'Warm light' } as unknown,
   categoryId: 2,
-  category: { id: 2, name: 'Lamps', slug: 'lamps' },
+  category: { id: 2, name: { en: 'Lamps' } as unknown, slug: 'lamps' },
   manufacturerId: 7,
   euResponsibleId: null,
   warnings: null,
@@ -92,8 +92,12 @@ function fakeTx(data: {
           return Promise.resolve(
             (values[0] as number[]).map((id) => ({
               variant_id: id,
-              name:
-                data.names?.[id] ?? `Lamp ${data.variants.find((row) => row.id === id)?.productId}`,
+              // the database gives the name of every language (cartlify.variant_names)
+              name: {
+                en:
+                  data.names?.[id] ??
+                  `Lamp ${data.variants.find((row) => row.id === id)?.productId}`,
+              },
               values: [],
             })),
           );

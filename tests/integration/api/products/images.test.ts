@@ -184,7 +184,7 @@ describe('product images (Cloudinary)', () => {
 
     const tag = uniqueTag();
     ({ id: categoryId } = await asAdmin((tx) =>
-      tx.category.create({ data: { name: `Images ${tag}`, slug: `images-${tag}` } }),
+      tx.category.create({ data: { name: { en: `Images ${tag}` }, slug: `images-${tag}` } }),
     ));
   });
 

@@ -186,13 +186,11 @@ describe('the names of the variants of a product', () => {
 
     const names = await namesOf(watch.id);
 
-    expect(names.get(watch.variantId)!.name).toBe(
-      `Watch V ${DASH} ${waterproof.name}: yes, NFC, GPS`,
-    );
-    expect(names.get(second.id)!.name).toBe(`Watch V ${DASH} ${waterproof.name}: no, GPS`);
+    expect(names.get(watch.variantId)!.name).toBe(`Watch V ${DASH} ${waterproof.name}, NFC, GPS`);
+    expect(names.get(second.id)!.name).toBe(`Watch V ${DASH} GPS`);
     expect(names.get(watch.variantId)!.values[0]).toMatchObject({
       name: waterproof.name,
-      value: 'yes',
+      value: true,
     });
   });
 
@@ -271,7 +269,10 @@ describe('the names of the variants of a product', () => {
       values: [{ attributeId: colour.id, value: 'white' }],
     });
     expect(alone.json()).toMatchObject({ name: `Shirt R ${DASH} white` });
-    expect(alone.json().attributes[0].items[0]).toMatchObject({ value: 'white', raw: 'white' });
+    expect(alone.json().attributes[0].items[0]).toMatchObject({
+      value: 'white',
+      raw: { en: 'white' },
+    });
   });
 });
 
@@ -288,7 +289,7 @@ describe('a rename and the names', () => {
     await createVariantValue(phone.variantId, flag.id, { bool: true });
     await createVariantValue(second.id, flag.id, { bool: false });
     expect((await namesOf(phone.id)).get(phone.variantId)!.name).toBe(
-      `Phone Q ${DASH} black, ${flag.name}: yes`,
+      `Phone Q ${DASH} black, ${flag.name}`,
     );
 
     await patchDirectory(`/api/admin/attributes/${colour.id}/options/${black.id}`, {
@@ -297,8 +298,8 @@ describe('a rename and the names', () => {
     await patchDirectory(`/api/admin/attributes/${flag.id}`, { name: 'Sealed' });
     const renamed = await namesOf(phone.id);
 
-    expect(renamed.get(phone.variantId)!.name).toBe(`Phone Q ${DASH} graphite, Sealed: yes`);
-    expect(renamed.get(second.id)!.name).toBe(`Phone Q ${DASH} white, Sealed: no`);
+    expect(renamed.get(phone.variantId)!.name).toBe(`Phone Q ${DASH} graphite, Sealed`);
+    expect(renamed.get(second.id)!.name).toBe(`Phone Q ${DASH} white`);
   });
 
   it('of the unit of a number follows too, and a number has no trailing zeros', async () => {
@@ -382,7 +383,8 @@ describe('the name an order keeps', () => {
       tx.orderItem.findFirstOrThrow({ where: { orderId }, select: { productName: true } }),
     );
     expect(shown).toBe(`Phone N ${DASH} black`);
-    expect(copy.productName).toBe(shown);
+    // the copy keeps every language
+    expect(copy.productName).toEqual({ en: shown });
 
     await patchDirectory(`/api/admin/attributes/${colour.id}/options/${black.id}`, {
       name: 'graphite',
@@ -406,7 +408,7 @@ describe('the name an order keeps', () => {
     const stillCopy = await asAdmin((tx) =>
       tx.orderItem.findFirstOrThrow({ where: { orderId }, select: { productName: true } }),
     );
-    expect(stillCopy.productName).toBe(shown);
+    expect(stillCopy.productName).toEqual({ en: shown });
 
     await closeSessions([orderBuyer.id, cartBuyer.id]);
   });

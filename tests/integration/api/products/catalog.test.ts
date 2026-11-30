@@ -13,6 +13,7 @@ import {
   createProduct,
   createUser,
   deleteProductFromCatalog,
+  enOf,
   putOnSale,
   receiveBatch,
   type TestProduct,
@@ -153,12 +154,13 @@ describe('the answers of a buyer and of an admin', () => {
 
   beforeAll(async () => {
     product = await newProduct({ stock: 5 });
-    category = await asAdmin((tx) =>
+    const row = await asAdmin((tx) =>
       tx.category.findUniqueOrThrow({
         where: { id: product.categoryId },
         select: { id: true, name: true, slug: true },
       }),
     );
+    category = { ...row, name: enOf(row.name) };
   });
 
   it.each([
@@ -230,9 +232,10 @@ describe('the answers of a buyer and of an admin', () => {
   ])(
     'gives %s the card and the list with the counters and the whole stock',
     async (_who, actorOf) => {
+      // admin and root read every language of the texts of the catalog
       const shownProduct = {
         id: product.id,
-        category,
+        category: { ...category, name: { en: category.name } },
         popularity: expect.any(Number),
         views: expect.any(Number),
         updatedAt: expect.any(String),
@@ -278,7 +281,7 @@ describe('the answers of a buyer and of an admin', () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.json().product).toMatchObject({
-      category,
+      category: { ...category, name: { en: category.name } },
       views: expect.any(Number),
       popularity: expect.any(Number),
     });

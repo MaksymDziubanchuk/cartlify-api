@@ -26,6 +26,7 @@ import { assertPopularityOverridePair, normalizeUpdateProductInput } from './pro
 import type { UserId } from 'types/ids.js';
 import type { UpdateProductBodyDto } from 'types/dto/products.dto.js';
 import type { Role } from 'types/user.js';
+import { asTexts, mergeTexts } from '@helpers/texts.js';
 
 // the context of a change of a product: the transaction, the admin it is done for, and batch when
 // the change comes from the route of many
@@ -219,7 +220,15 @@ export async function writeProductUpdate(
   // build update payload only for provided fields
   const data: Prisma.ProductUpdateInput = {
     ...(input.name !== undefined ? { name: plan.nameNorm! } : {}),
-    ...(input.description !== undefined ? { description: plan.descriptionNorm || null } : {}),
+    ...(input.description !== undefined
+      ? {
+          description:
+            plan.descriptionNorm === null ||
+            (typeof plan.descriptionNorm === 'string' && !plan.descriptionNorm.trim())
+              ? Prisma.DbNull
+              : mergeTexts(asTexts(before.description), plan.descriptionNorm!),
+        }
+      : {}),
     ...plan.partyChanges,
     ...(plan.warningsNorm !== undefined ? { warnings: plan.warningsNorm } : {}),
     ...(plan.hsCodeNorm !== undefined ? { hsCode: plan.hsCodeNorm } : {}),

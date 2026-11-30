@@ -113,7 +113,7 @@ describe('PATCH /api/products/batch', () => {
     expect(cards[0]!.product).toMatchObject({
       id: second.id,
       name,
-      category: { id: category.id, name: category.name },
+      category: { id: category.id, name: { en: category.name } },
     });
     expect(cards[0]!.variant).toMatchObject({ id: second.variantId, price: 30, lastUnitCost: 1 });
     expect(cards[0]!.variants).toHaveLength(1);

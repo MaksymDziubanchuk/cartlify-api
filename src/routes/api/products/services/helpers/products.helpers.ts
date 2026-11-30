@@ -6,16 +6,19 @@ import {
 } from '@helpers/characteristicFilter.js';
 import { toNumberSafe, toStringSafe } from '@helpers/safeNormalizer.js';
 import { BadRequestError } from '@utils/errors.js';
+import { MONEY_DIGITS, minorOf } from '@helpers/money.js';
+import { textsOf, type TextsInput, type TextsPatch } from '@helpers/texts.js';
 
 // the highest price numeric(10, 2) holds
 export const MAX_PRICE = 99_999_999.99;
 
-// a price of whole cents from 0 up to MAX_PRICE: 10.004 was kept as 10.00 by the database
+// a price of whole smallest units (cents, or whole units of a currency with no cents) from 0 up to
+// MAX_PRICE: 10.004 was kept as 10.00 by the database
 export const isPrice = (value: number): boolean =>
   Number.isFinite(value) &&
   value >= 0 &&
   value <= MAX_PRICE &&
-  Math.abs(Math.round(value * 100) - value * 100) < 1e-6;
+  Math.abs(minorOf(value) - value * 10 ** MONEY_DIGITS) < 1e-6;
 
 // the longest article number the column keeps, in signs (code points, as the json schema counts)
 export const MAX_SKU_LENGTH = 64;
@@ -76,12 +79,12 @@ export function normalizeCreateProductInput(args: {
   // normalize required scalars
   const nameRaw = toStringSafe(args.name);
 
-  // normalize optional description
-  const descriptionRaw = args.description != null ? toStringSafe(args.description) : undefined;
-
   const nameNorm = typeof nameRaw === 'string' ? nameRaw.trim() : '';
+  // the optional description, of several languages (src/helpers/texts.ts); an empty one is none
   const descriptionNorm =
-    typeof descriptionRaw === 'string' ? descriptionRaw.trim() || undefined : undefined;
+    args.description == null || (typeof args.description === 'string' && !args.description.trim())
+      ? undefined
+      : textsOf(args.description as TextsInput);
 
   // validate required name
   if (!nameNorm.length) {
@@ -118,8 +121,6 @@ export function normalizeUpdateProductInput(
 
   // normalize optional scalars
   const nameRaw = args.name != null ? toStringSafe(args.name) : undefined;
-  const descriptionRaw = args.description != null ? toStringSafe(args.description) : undefined;
-
   const popularityOverrideRaw =
     args.popularityOverride === null
       ? null
@@ -135,7 +136,9 @@ export function normalizeUpdateProductInput(
         : undefined;
 
   const nameNorm = typeof nameRaw === 'string' ? nameRaw.trim() : undefined;
-  const descriptionNorm = typeof descriptionRaw === 'string' ? descriptionRaw.trim() : undefined;
+  // the change of the description is merged with the one of the product when it is written
+  // (productUpdate.helper.ts, mergeTexts); null or an empty text takes the description out
+  const descriptionNorm = args.description as TextsPatch | null | undefined;
 
   // validate optional name
   if (args.name != null && (!nameNorm || !nameNorm.length)) {

@@ -8,6 +8,8 @@ import {
   isAppError,
   InternalError,
 } from '@utils/errors.js';
+import { shopText } from '@helpers/texts.js';
+import { shopSettings } from '@config/shopSettings.js';
 
 import {
   buyersOf,
@@ -37,10 +39,14 @@ export async function createReview(dto: CreateReviewDto): Promise<CreateReviewRe
         });
         if (!product) return null;
 
-        const path = await readCategoryPath(product.categoryId, tx);
+        const path = await readCategoryPath(product.categoryId, tx, shopSettings().shopLocale);
         return {
           productName: product.name,
-          categoryPath: [...path.map((category) => category.name), product.category.name],
+          // the model reads the names in the language of the shop
+          categoryPath: [
+            ...path.map((category) => String(category.name)),
+            shopText(product.category.name) ?? '',
+          ],
         };
       });
       if (!subject) throw new NotFoundError('PRODUCT_NOT_FOUND');

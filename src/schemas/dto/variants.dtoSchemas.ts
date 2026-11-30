@@ -51,16 +51,17 @@ const valuesField = {
     'The characteristics that tell the variants of the product apart (the ones whose value is not ' +
     'the same in all its visible variants), in the order of the name: the main ones first, then ' +
     'by the place of the group and of the characteristic in the directory. `value` is the label ' +
-    'the name shows: a text as it is, a number without trailing zeros and with its unit, the name ' +
-    'of the value of a list (several: joined with a comma), yes or no. Empty when the variant is ' +
-    'the only one, or all the variants are alike.',
+    'the name shows, in the language of the request: a text as it is, a number without trailing ' +
+    'zeros and with its unit, the name of the value of a list (several: joined with a comma), or ' +
+    'true/false of a yes/no (the name of the variant names a yes by the name of the characteristic ' +
+    'and leaves a no out). Empty when the variant is the only one, or all the variants are alike.',
   items: {
     type: 'object',
     additionalProperties: false,
     properties: {
       attributeId: { type: 'integer' },
       name: { type: 'string', description: 'The name of the characteristic.' },
-      value: { type: 'string' },
+      value: { type: ['string', 'boolean'] },
     },
     required: ['attributeId', 'name', 'value'],
   },
@@ -86,18 +87,20 @@ const attributeItemSchema = {
     value: {
       type: 'string',
       description:
-        'The value as the card writes it: a text as it is, a number with its unit ("256 GB"), the ' +
-        'name of the value of a list (several: joined with a comma), yes or no.',
+        'The value as the card writes it, in the language of the request: a text as it is, a number ' +
+        'with its unit ("256 GB"), the name of the value of a list (several: joined with a comma), ' +
+        'yes or no.',
     },
     raw: {
       anyOf: [
-        { type: 'string' },
+        { type: 'object', additionalProperties: { type: 'string' } },
         { type: 'number' },
         { type: 'boolean' },
         { type: 'array', items: { type: 'integer' } },
       ],
       description:
-        'The value as it is kept, what a form of an admin fills in: a text, a number, true/false, ' +
+        'The value as it is kept, what a form of an admin fills in: the languages of a text ' +
+        '(`{ "<language>": text }`), a number, true/false, ' +
         'the id of the value of a list, the ids of the values of a set.',
     },
     colorCode: {
@@ -428,7 +431,9 @@ const attributesBodyField = {
   description:
     'The values of characteristics of the directory, [{ attributeId, value }], each ' +
     'characteristic once (VARIANT_ATTRIBUTES_REPEATED). `value` fits the type of the ' +
-    'characteristic: a text (trimmed, up to 500 signs) for a text, a number for a number (the ' +
+    'characteristic: for a text a text of the language of the shop or an object of languages ' +
+    '({ "uk": "...", "en": "..." }, each trimmed, up to 500 signs, the language of the shop ' +
+    'required: `TEXT_SHOP_LOCALE_REQUIRED`; the value given is the whole value), a number for a number (the ' +
     'digits after the point and the bounds of the characteristic: ATTRIBUTE_VALUE_TOO_PRECISE, ' +
     'ATTRIBUTE_VALUE_TOO_SMALL, ATTRIBUTE_VALUE_TOO_LARGE), true or false for yes/no, the id of ' +
     'a value of its list for a choice, an array of ids of values of its list for a set (no value ' +
@@ -446,7 +451,8 @@ const attributesBodyField = {
       attributeId: { type: 'integer', minimum: 1, maximum: MAX_ID },
       value: {
         description:
-          'A string, a number, a boolean, the id of a value of a list, an array of such ids, or null.',
+          'A string or an object of languages, a number, a boolean, the id of a value of a list, an ' +
+          'array of such ids, or null.',
       },
     },
     required: ['attributeId', 'value'],
