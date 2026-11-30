@@ -26,6 +26,7 @@ import { fiskalyWait, realFiskaly } from '../../helpers/fiskaly.js';
 import { watchMail, type SentMail } from '../../helpers/mail.js';
 import { openPaymentPage, payPage } from '../../helpers/payments.js';
 import { receiptHarness, type ReceiptHarness } from '../../helpers/providers.js';
+import { untilReceiptsDone } from '../../helpers/receipts.js';
 import { mailTo, statementCodeIn, withdrawalLinkIn } from '../../helpers/returnJourney.js';
 import { watchShippyPro } from '../../helpers/shippyPro.js';
 import {
@@ -97,11 +98,12 @@ const SETTINGS: [string, unknown][] = [
   ['sellerAddress', 'Calle de la Paz 1, 46003 Valencia'],
   ['sellerCountry', 'ES'],
   ['sellerTaxId', harness.shop.sellerTaxId],
-  ['sellerTaxIdLabel', 'NIF'],
+  ['sellerTaxIdLabel', { en: 'NIF' }],
   ['invoicePrefix', series],
   ['creditNotePrefix', `${series}R`],
   ['invoiceYearly', false],
   ['invoiceMode', 'every_order'],
+  ['documentLocale', 'shop'],
   ['deliverySender', SENDER],
   ['deliveryMethods', ['manual', 'carrier']],
 ];
@@ -331,8 +333,10 @@ async function buys(
   method: 'manual' | 'carrier' | 'pickup' = 'manual',
   invoice = false,
   carrier: string = CARRIERS.MockExpress.name,
+  // the language of the account, the one the buyer registered in
+  locale?: string,
 ) {
-  const buyer = await createUser({ name });
+  const buyer = await createUser({ name, ...(locale ? { locale } : {}) });
   userIds.push(buyer.id);
   const firstName = name.split(' ')[0]!;
   const { orderId, options } = await cartTo(buyer, lines, to);
@@ -358,6 +362,14 @@ const documentsOf = async (buyer: TestUser, orderId: number) => {
   const res = await get(buyer, `/api/orders/${orderId}/documents`);
   expect(res.statusCode).toBe(200);
   return res.json().items as Document[];
+};
+
+// the language the PDF of the invoice of an order names, as its buyer downloads it
+const languageOfInvoice = async (sale: { buyer: TestUser; orderId: number }) => {
+  const [invoice] = await documentsOf(sale.buyer, sale.orderId);
+  const pdf = await get(sale.buyer, `/api/orders/${sale.orderId}/documents/${invoice!.id}/pdf`);
+  expect(pdf.statusCode).toBe(200);
+  return /\/Lang \(([^)]*)\)/.exec(pdf.rawPayload.toString('latin1'))?.[1] ?? null;
 };
 
 // the documents of the tax of an order as its buyer reads them, the receipts apart: [kind, gross, tax]
@@ -449,25 +461,16 @@ async function closed(kind: string) {
   expect((await send(root, 'PUT', `/api/admin/alerts/seen/${kind}`)).statusCode).toBe(200);
 }
 
-// the worker sends the receipts of the orders until none waits (the tax authority of the test takes
-// seconds to minutes; the mock registers by the next look)
+// the worker sends the receipts of the orders until none waits
 async function receiptsSent(orderIds: number[]) {
   const log = { info: () => undefined, warn: () => undefined, error: () => undefined };
-  for (let round = 0; round < 60; round += 1) {
-    await issuePendingReceipts(log as never, {
+  await untilReceiptsDone(orderIds, () =>
+    issuePendingReceipts(log as never, {
       orderIds,
       provider: harness.provider,
       dueBy: new Date(Date.now() + 10 * 60_000),
-    });
-    const waiting = await asAdmin((tx) =>
-      tx.taxDocument.count({
-        where: { orderId: { in: orderIds }, receiptState: 'pending' },
-      }),
-    );
-    if (!waiting) return;
-    if (realFiskaly) await new Promise((resolve) => setTimeout(resolve, 3000));
-  }
-  throw new Error('the receipts of the flow are still waiting');
+    }),
+  );
 }
 
 const toBuyer = (mails: SentMail[], buyer: TestUser, words: string) =>
@@ -513,7 +516,7 @@ describe('the taxes of a shop that sells to several countries', () => {
         rule: 'recipient',
         registered: true,
         taxNumber: 'ATU12345678',
-        taxNumberLabel: 'UID',
+        taxNumberLabel: { en: 'UID' },
         taxNumberKind: 'other',
         threshold: {
           amount: 100,
@@ -553,12 +556,12 @@ describe('the taxes of a shop that sells to several countries', () => {
         rule: 'recipient',
         registered: true,
         taxNumber: 'GB123456789',
-        taxNumberLabel: 'UK VAT',
+        taxNumberLabel: { en: 'UK VAT' },
         taxNumberKind: 'other',
         parcelLimit: { amount: 135, withDelivery: false, withVat: false },
         deliveryVat: 'main',
         exportPrice: 'same',
-        exemptionText: 'Export outside the customs union',
+        exemptionText: { en: 'Export outside the customs union' },
         rates: [
           { group: null, rate: 20, from: null },
           { group: books, rate: 0, from: null },
@@ -570,7 +573,7 @@ describe('the taxes of a shop that sells to several countries', () => {
         rule: 'buyer_at_receipt',
         deliveryVat: 'main',
         exportPrice: 'without_seller_vat',
-        exemptionText: 'Export outside the customs union',
+        exemptionText: { en: 'Export outside the customs union' },
       }),
     };
     for (const code of COUNTRIES) {
@@ -1188,7 +1191,7 @@ describe('the taxes of a shop that sells to several countries', () => {
         rule: 'recipient',
         registered: true,
         taxNumber: 'IE1234567T',
-        taxNumberLabel: 'VAT',
+        taxNumberLabel: { en: 'VAT' },
         taxNumberKind: 'other',
         threshold,
         deliveryVat: 'main',
@@ -1320,7 +1323,7 @@ describe('the taxes of a shop that sells to several countries', () => {
         rule: 'none',
         deliveryVat: 'main',
         exportPrice: 'without_seller_vat',
-        exemptionText: 'Not subject to the tax',
+        exemptionText: { en: 'Not subject to the tax' },
       }),
     );
     expect(belgium.statusCode).toBe(200);
@@ -1392,7 +1395,7 @@ describe('the taxes of a shop that sells to several countries', () => {
         rule: 'recipient',
         registered: true,
         taxNumber: 'PT123456789',
-        taxNumberLabel: 'NIF',
+        taxNumberLabel: { en: 'NIF' },
         taxNumberKind: 'other',
         threshold: grouped,
         deliveryVat: 'main',
@@ -1450,7 +1453,7 @@ describe('the taxes of a shop that sells to several countries', () => {
         parcelLimit: { amount: 250, withDelivery: false, withVat: false },
         deliveryVat: 'main',
         exportPrice: 'same',
-        exemptionText: 'Export outside the customs union',
+        exemptionText: { en: 'Export outside the customs union' },
         rates: [
           { group: null, rate: 25, from: null },
           { group: books, rate: 0, from: null },
@@ -1518,6 +1521,29 @@ describe('the taxes of a shop that sells to several countries', () => {
     expect(sale.refusal).toBeNull();
     const [invoice] = await documentsOf(sale.buyer, sale.orderId);
     expect(invoice!.number).toBe(`${series}${new Date().getUTCFullYear()}-1`);
+  });
+
+  // root makes the documents in the language of the buyer: a buyer of Ukrainian gets the invoice in
+  // it, a buyer of a language the shop does not answer in gets it in the language of the shop (en in
+  // the tests); the documents made before keep their language
+  it('makes the invoice in the language of its buyer once root says so', async () => {
+    const before = await buys('Iryna Ruiz', [[book, 1]], 'ES', 'manual', false, undefined, 'uk');
+    await writeSettings([['documentLocale', 'buyer']]);
+    const ukrainian = await buys(
+      'Oksana Ruiz',
+      [[book, 1]],
+      'ES',
+      'manual',
+      false,
+      undefined,
+      'uk',
+    );
+    const german = await buys('Greta Ruiz', [[book, 1]], 'ES', 'manual', false, undefined, 'de');
+    await writeSettings([['documentLocale', 'shop']]);
+
+    expect(await languageOfInvoice(before)).toBe('en');
+    expect(await languageOfInvoice(ukrainian)).toBe('uk');
+    expect(await languageOfInvoice(german)).toBe('en');
   });
 
   // root stops making invoices and takes the series away: a credit note of an invoice made goes on
