@@ -4,6 +4,7 @@ import {
   ACCOUNT_EVENTS,
   MONEY_LOG_EVENTS,
   PRICE_LOG_EVENTS,
+  RETURN_LOG_EVENTS,
   STOCK_LOG_EVENTS,
   SYSTEM_EVENTS,
   SYSTEM_SOURCES,
@@ -1557,7 +1558,7 @@ const groupsQueryFields = (keys: readonly string[], sums: readonly string[]) =>
       type: 'string',
       pattern: `^(${[...keys, 'count', ...sums].join('|')})$`,
       description:
-        `A key of groupBy, count or a sum (${sums.join(', ')}); count unless given ` +
+        `A key of groupBy, count${sums.length ? ` or a sum (${sums.join(', ')})` : ''}; count unless given ` +
         '(LOG_SORT_INVALID for a key not in groupBy).',
     },
     sortOrder: {
@@ -2060,6 +2061,97 @@ const adminStockLogPageSchema = journalPageSchema(
     },
   },
   'A line of the stock log: one variant, one change.',
+);
+
+// the journal of the statements of return
+const RETURN_LOG_SORTS = [
+  'id',
+  'createdAt',
+  'actorId',
+  'actorRole',
+  'returnId',
+  'orderId',
+  'event',
+  'ip',
+  'userAgent',
+] as const;
+const RETURN_LOG_COLUMNS = [
+  'id',
+  'createdAt',
+  'actorId',
+  'actor',
+  'actorRole',
+  'returnId',
+  'code',
+  'orderId',
+  'event',
+  'ip',
+  'userAgent',
+  'changes',
+] as const;
+
+const returnLogFilters = {
+  returnId: stockIdQueryField('lines of this statement of return'),
+  orderId: stockIdQueryField('lines of the statements of this order'),
+  actorId: logIdFilter('of this account (for an admin, root is never found by its id)'),
+  actorRole: logEnumFilter(LOG_ROLES, 'of a step taken with this role'),
+  ...logRequestFilters,
+} as const;
+
+const adminReturnLogQuerySchema = {
+  $id: 'adminReturnLogQuerySchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    ...returnLogFilters,
+    ...journalQueryFields(RETURN_LOG_SORTS, RETURN_LOG_COLUMNS, RETURN_LOG_EVENTS),
+  },
+} as const;
+
+const adminReturnLogResponseSchema = journalPageSchema(
+  'adminReturnLogResponseSchema',
+  {
+    id: { type: 'integer' },
+    createdAt: dateTimeSchema,
+    actorId: {
+      type: ['integer', 'null'],
+      description:
+        'The id of the account that started the step; none for the system; 0 for an admin where it ' +
+        'is root.',
+    },
+    actor: {
+      anyOf: [logAccountSchema, { type: 'null' }],
+      description: 'The account that started the step; none for the system.',
+    },
+    actorRole: {
+      type: ['string', 'null'],
+      enum: ['USER', 'ADMIN', 'ROOT', null],
+      description:
+        'The role it did it with (USER for the buyer, also of the public form); none for the system.',
+    },
+    returnId: { type: 'integer' },
+    code: {
+      type: 'string',
+      description: 'The code of the statement the buyer and the admins see (W42-2).',
+    },
+    orderId: { type: 'integer', description: 'The order of the statement.' },
+    event: logEventSchema(RETURN_LOG_EVENTS, 'The step of the statement.'),
+    ip: logIpSchema,
+    userAgent: logUserAgentSchema,
+    changes: {
+      type: 'array',
+      description:
+        'What the step was, each field with its value before and after: the items, the other ' +
+        'statement, the parcel, the result of the goods, the code and the note. Money and stock ' +
+        'are in their own logs: `moneyLogIds` names the lines of the money log.',
+      items: {
+        type: 'object',
+        properties: { field: { type: 'string' }, old: {}, new: {} },
+        required: ['field'],
+      },
+    },
+  },
+  'A line of the log of the statements: one step of one statement.',
 );
 
 // the money log
@@ -2582,6 +2674,41 @@ const adminStockLogGroupsResponseSchema = groupsPageSchema(
   'A group of the lines of the stock log.',
 );
 
+const RETURN_GROUP_KEYS = [
+  'event',
+  'actorRole',
+  'actorId',
+  'returnId',
+  'orderId',
+  'day',
+  'week',
+  'month',
+] as const;
+
+const adminReturnLogGroupsQuerySchema = {
+  $id: 'adminReturnLogGroupsQuerySchema',
+  type: 'object',
+  additionalProperties: false,
+  required: ['groupBy'],
+  properties: { ...returnLogFilters, ...groupsQueryFields(RETURN_GROUP_KEYS, []) },
+} as const;
+
+const adminReturnLogGroupsResponseSchema = groupsPageSchema(
+  'adminReturnLogGroupsResponseSchema',
+  {
+    event: groupTextKey,
+    actorRole: groupTextKey,
+    actorId: groupNumberKey,
+    returnId: groupNumberKey,
+    orderId: groupNumberKey,
+    day: groupTextKey,
+    week: groupTextKey,
+    month: groupTextKey,
+  },
+  {},
+  'A group of the lines of the log of the statements.',
+);
+
 const adminMoneyLogGroupsQuerySchema = {
   $id: 'adminMoneyLogGroupsQuerySchema',
   type: 'object',
@@ -2842,6 +2969,7 @@ const adminLogEventsResponseSchema = {
     stockLog: { type: 'array', items: { type: 'string', enum: [...STOCK_LOG_EVENTS] } },
     moneyLog: { type: 'array', items: { type: 'string', enum: [...MONEY_LOG_EVENTS] } },
     systemLog: { type: 'array', items: { type: 'string', enum: [...SYSTEM_EVENTS] } },
+    returnLog: { type: 'array', items: { type: 'string', enum: [...RETURN_LOG_EVENTS] } },
   },
   required: [
     'auditLog',
@@ -2851,6 +2979,7 @@ const adminLogEventsResponseSchema = {
     'stockLog',
     'moneyLog',
     'systemLog',
+    'returnLog',
   ],
 } as const;
 
@@ -3272,6 +3401,10 @@ export const adminDtoSchemas = [
   adminAccountLogResponseSchema,
   adminSystemLogQuerySchema,
   adminSystemLogResponseSchema,
+  adminReturnLogQuerySchema,
+  adminReturnLogResponseSchema,
+  adminReturnLogGroupsQuerySchema,
+  adminReturnLogGroupsResponseSchema,
   adminConsentLogQuerySchema,
   adminConsentLogResponseSchema,
   adminLogEventsResponseSchema,

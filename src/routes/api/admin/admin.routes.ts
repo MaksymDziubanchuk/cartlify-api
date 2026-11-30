@@ -149,6 +149,27 @@ export default async function adminRouter(app: FastifyInstance) {
     adminController.getMoneyLogGroups,
   );
 
+  // the steps of the statements of return, and the lines taken together by their keys
+  app.get(
+    '/return-log',
+    {
+      config: { personalData: { kind: 'list', place: 'return_log' } },
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      schema: adminSchema.getReturnLogSchema,
+    },
+    adminController.getReturnLog,
+  );
+
+  app.get(
+    '/return-log/groups',
+    {
+      config: { personalData: { kind: 'list', place: 'return_log_groups' } },
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      schema: adminSchema.getReturnLogGroupsSchema,
+    },
+    adminController.getReturnLogGroups,
+  );
+
   app.get(
     '/price-log',
     {

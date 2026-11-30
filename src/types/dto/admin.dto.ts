@@ -781,6 +781,38 @@ export type AdminStockLogGroupDto = Record<string, string | number | null> & {
   quantityChange: number;
 };
 
+// THE LOG OF THE STATEMENTS: every step of a statement of return
+export interface AdminReturnLogQueryDto extends AdminLogQueryDto, AdminLogRequestFiltersDto {
+  returnId?: number;
+  orderId?: number;
+  actorId?: number;
+  actorRole?: 'USER' | 'ADMIN' | 'ROOT';
+}
+
+export interface AdminReturnLogItemDto {
+  id: number;
+  createdAt: string;
+  // who took the step; none for the system
+  actorId: UserId | null;
+  actor: AdminLogAccountDto | null;
+  // the role it took it with: USER for the buyer, also of the public form
+  actorRole: Role | null;
+  returnId: number;
+  // the code the buyer and the admins see (W42-2)
+  code: string;
+  orderId: number;
+  event: string;
+  // of a buyer only
+  ip: string | null;
+  userAgent: string | null;
+  // what the step was
+  changes: Array<{ field: string; old: unknown; new: unknown }>;
+}
+
+export type GetAdminReturnLogResponseDto = AdminLogPageDto<AdminReturnLogItemDto>;
+
+export type AdminReturnLogGroupDto = Record<string, string | number | null> & { count: number };
+
 // THE MONEY LOG: every movement of money, a line for each part of it
 export type AdminMoneyPurpose =
   'order' | 'return' | 'late_payment' | 'hand' | 'dispute' | 'shipping' | 'compensation';
@@ -969,6 +1001,7 @@ export interface GetAdminLogEventsResponseDto {
   stockLog: string[];
   moneyLog: string[];
   systemLog: string[];
+  returnLog: string[];
 }
 
 // ALERTS: what waits for the work of an admin, each kind with how many there are
