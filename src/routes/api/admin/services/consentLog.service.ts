@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 
 import { CONSENT_EVENTS } from '@config/journalEvents.js';
 import { HIDDEN_ID, hiddenAccount, hiddenText } from '@helpers/rootHidden.js';
+import { textInSql } from '@helpers/texts.js';
 
 import {
   type ColumnFilter,
@@ -55,6 +56,7 @@ type ConsentRow = {
   kind: string;
   version: number;
   title: string;
+  locale: string | null;
 };
 
 const col = (column: string) => Prisma.raw(`l."${column}"`);
@@ -79,10 +81,13 @@ const CONSENT_DEF: JournalDef<ConsentRow, ConsentItem> = {
   from: Prisma.sql`cartlify.legal_acceptances AS l
     JOIN cartlify.users AS u ON u.id = l."userId"
     JOIN cartlify.legal_documents AS d ON d.id = l."documentId"`,
-  select: Prisma.sql`
-    l.id, l."createdAt", l."userId", l."documentId", l."orderId", l.ip, l."userAgent", l.event,
+  // read at each query: the title in the language of the request
+  get select() {
+    return Prisma.sql`
+    l.id, l."createdAt", l."userId", l."documentId", l."orderId", l.ip, l."userAgent", l.event, l.locale,
     u.name AS "userName", u.email AS "userEmail", u.role AS "userRoleNow",
-    (u."deletedAt" IS NOT NULL) AS "userDeleted", d.kind::text AS kind, d.version, d.title`,
+    (u."deletedAt" IS NOT NULL) AS "userDeleted", d.kind::text AS kind, d.version, ${textInSql(Prisma.sql`d.title`)} AS title`;
+  },
   createdAt: col('createdAt'),
   event: col('event'),
   columns: [
@@ -121,7 +126,7 @@ const CONSENT_DEF: JournalDef<ConsentRow, ConsentItem> = {
             deleted: row.userDeleted,
           },
       documentId: row.documentId,
-      document: { kind: row.kind, version: row.version, title: row.title },
+      document: { kind: row.kind, version: row.version, title: row.title, locale: row.locale },
       orderId: row.orderId,
       ip: hide ? hiddenText(row.ip) : row.ip,
       userAgent: hide ? hiddenText(row.userAgent) : row.userAgent,
@@ -152,6 +157,11 @@ const CONSENT_DEF: JournalDef<ConsentRow, ConsentItem> = {
         header: 'documentVersion',
         kind: 'number',
         value: (row) => (row.document as { version: number }).version,
+      },
+      {
+        header: 'documentLocale',
+        kind: 'text',
+        value: (row) => (row.document as { locale: string | null }).locale,
       },
     ],
     orderId: [{ header: 'orderId', kind: 'number', value: (row) => row.orderId as number | null }],

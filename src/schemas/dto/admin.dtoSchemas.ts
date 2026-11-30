@@ -2806,13 +2806,16 @@ const adminConsentLogResponseSchema = journalPageSchema(
     document: {
       type: 'object',
       additionalProperties: false,
-      description: 'The version the person agreed to.',
+      description:
+        'The version the person agreed to: its title in the language of the request, and the ' +
+        'language its text was shown in (none for a consent given before the texts had languages).',
       properties: {
         kind: { type: 'string', enum: ['terms', 'contract'] },
         version: { type: 'integer' },
         title: { type: 'string' },
+        locale: { type: ['string', 'null'] },
       },
-      required: ['kind', 'version', 'title'],
+      required: ['kind', 'version', 'title', 'locale'],
     },
     orderId: {
       type: ['integer', 'null'],

@@ -169,7 +169,7 @@ export async function publishContractIn(
   await db.rows(
     `insert into cartlify.legal_documents
        (kind, title, content, "publishedById", "withdrawalDays", "returnAddress", "returnShippingPaidBy")
-     values ('contract', 'The contract', 'The text of the contract.', $1, 14,
+     values ('contract', jsonb_build_object('en', 'The contract'::text), jsonb_build_object('en', 'The text of the contract.'::text), $1, 14,
              'Returns, 1 Main Street, Madrid', $2::cartlify."ReturnShippingPayer")
      returning id`,
     rootId,

@@ -76,6 +76,14 @@ export default async function rootRouter(app: FastifyInstance) {
     },
     legalController.postDocument,
   );
+  app.post(
+    '/legal-documents/:documentId/locales',
+    {
+      preHandler: [authGuard, requireRole(['ROOT']), validateId('documentId')],
+      schema: rootLegalSchemas.postRootLegalDocumentLocaleSchema,
+    },
+    legalController.postDocumentLocale,
+  );
   app.get(
     '/legal-documents',
     {

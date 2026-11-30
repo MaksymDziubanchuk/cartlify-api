@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 
 import { BadRequestError } from '@utils/errors.js';
+import { requestText } from '@helpers/texts.js';
 import type { ConsentKind } from 'types/dto/legal.dto.js';
 import type { AdminProfileListsDto } from 'types/dto/users.dto.js';
 
@@ -153,19 +154,22 @@ export async function loadProfileLists(
             document: { select: { kind: true, version: true, title: true } },
           },
         });
-        result.consents = consents.map(({ document, ...consent }) => ({
-          id: consent.id,
-          documentId: consent.documentId,
-          // a consent is only ever given to the terms or to the contract (db/05)
-          kind: document.kind as ConsentKind,
-          version: document.version,
-          title: document.title,
-          orderId: consent.orderId,
-          ip: consent.ip,
-          userAgent: consent.userAgent,
-          event: consent.event,
-          createdAt: consent.createdAt,
-        }));
+        result.consents = consents.map(({ document: raw, ...consent }) => {
+          const document = { ...raw, title: requestText(raw.title) ?? '' };
+          return {
+            id: consent.id,
+            documentId: consent.documentId,
+            // a consent is only ever given to the terms or to the contract (db/05)
+            kind: document.kind as ConsentKind,
+            version: document.version,
+            title: document.title,
+            orderId: consent.orderId,
+            ip: consent.ip,
+            userAgent: consent.userAgent,
+            event: consent.event,
+            createdAt: consent.createdAt,
+          };
+        });
         break;
       }
     }

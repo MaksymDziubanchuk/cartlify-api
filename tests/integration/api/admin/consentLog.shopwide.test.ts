@@ -128,7 +128,7 @@ describe('GET /api/admin/consent-log', () => {
           deleted: false,
         }),
         documentId: terms.id,
-        document: { kind: 'terms', version: terms.version, title: 'The terms' },
+        document: { kind: 'terms', version: terms.version, title: 'The terms', locale: 'en' },
         orderId: null,
         ip: '127.0.0.1',
         userAgent: 'Consent browser',
@@ -207,7 +207,7 @@ describe('GET /api/admin/consent-log', () => {
       .trim()
       .split('\r\n');
     expect(lines[0]).toBe(
-      'id,createdAt,userId,userEmail,documentId,documentKind,documentVersion,orderId,ip,userAgent,event',
+      'id,createdAt,userId,userEmail,documentId,documentKind,documentVersion,documentLocale,orderId,ip,userAgent,event',
     );
     expect(lines).toHaveLength(5);
     expect(lines[1]).toContain(`,${user.email},`);

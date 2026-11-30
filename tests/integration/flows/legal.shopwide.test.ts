@@ -1,8 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 
+import { accessCookie } from '../../helpers/actors.js';
 import { startApp, stopApp } from '../../helpers/app.js';
-import { getCsrf, type Csrf } from '../../helpers/csrf.js';
+import { getCsrf, withCsrf, type Csrf } from '../../helpers/csrf.js';
 import {
   closeSessions,
   createProduct,
@@ -15,8 +16,9 @@ import { journeyOf } from '../../helpers/returnJourney.js';
 
 // The versions of the terms, each step with what its actor sees: a buyer accepts the versions in
 // force the page asks for, root publishes a new version of the terms, the buyer is asked for it
-// when confirming the cart, reads it, accepts it and the order is confirmed; an admin finds the
-// consents of the buyer by the email. A version in force is for the whole shop: the file runs alone
+// when confirming the cart, reads it in Ukrainian, the language root added to it, accepts it and the
+// order is confirmed; an admin finds the consents of the buyer by the email, with the language each
+// version was shown in. A version in force is for the whole shop: the file runs alone
 // (.shopwide.test.ts). The refusals of each route are in tests/integration/api/legal.
 let app: FastifyInstance;
 let csrf: Csrf;
@@ -45,6 +47,18 @@ afterAll(async () => {
 });
 
 type Version = { id: number; kind: string; version: number; title: string };
+
+// a request of the buyer, whose browser asks for Ukrainian
+const inUkrainian = (method: 'GET' | 'POST', url: string, payload?: object) =>
+  app.inject({
+    method,
+    url,
+    headers: {
+      ...(method === 'GET' ? { cookie: accessCookie(buyer) } : withCsrf(csrf, accessCookie(buyer))),
+      'accept-language': 'uk',
+    },
+    ...(payload ? { payload } : {}),
+  });
 
 describe('a new version of the terms', () => {
   it('is published by root, accepted by the buyer at the confirmation and seen by an admin in the log of consents', async () => {
@@ -84,8 +98,16 @@ describe('a new version of the terms', () => {
     const versions = await j.get(root, '/api/root/legal-documents?kind=terms&limit=1');
     expect(versions.statusCode).toBe(200);
     expect(versions.json().items).toMatchObject([
-      { title: `Terms ${tag}`, publishedBy: { id: root.id } },
+      { title: { en: `Terms ${tag}` }, publishedBy: { id: root.id } },
     ]);
+    // root adds the Ukrainian text to the version: the one in English stays as it was
+    const translated = await j.post(
+      root,
+      `/api/root/legal-documents/${published.json().id}/locales`,
+      { locale: 'uk', title: `Умови ${tag}`, content: `Умови магазину, ${tag}.` },
+    );
+    expect(translated.statusCode).toBe(200);
+    expect(translated.json().content).toEqual({ en: content, uk: `Умови магазину, ${tag}.` });
 
     // the confirmation names the new version; the buyer reads it, accepts it and confirms
     const refused = await j.post(buyer, '/api/orders/current/confirm', {
@@ -96,11 +118,15 @@ describe('a new version of the terms', () => {
     const newTerms = (refused.json().details.current as Version[]).find(
       ({ kind }) => kind === 'terms',
     )!;
-    const text = await j.get(null, `/api/legal/documents/${newTerms.id}`);
+    const text = await inUkrainian('GET', `/api/legal/documents/${newTerms.id}`);
     expect(text.statusCode).toBe(200);
-    expect(text.json()).toMatchObject({ title: `Terms ${tag}`, content });
+    expect(text.json()).toMatchObject({
+      locale: 'uk',
+      title: `Умови ${tag}`,
+      content: `Умови магазину, ${tag}.`,
+    });
     expect(
-      (await j.post(buyer, '/api/legal/acceptances', { documentIds: [newTerms.id] })).json()
+      (await inUkrainian('POST', '/api/legal/acceptances', { documentIds: [newTerms.id] })).json()
         .required,
     ).toEqual([]);
     const confirmed = await j.post(buyer, '/api/orders/current/confirm', {
@@ -122,5 +148,17 @@ describe('a new version of the terms', () => {
     expect(
       (log.json().items as { documentId: number }[]).map(({ documentId }) => documentId),
     ).toEqual(expect.arrayContaining([...inForce, newTerms.id]));
+    // the version accepted in Ukrainian is a consent in Ukrainian, the confirmation the buyer made
+    // in English one in English; the first versions were shown in English
+    const consents = log.json().items as {
+      documentId: number;
+      event: string;
+      document: { locale: string };
+    }[];
+    const localeOf = (documentId: number, event: string) =>
+      consents.find((one) => one.documentId === documentId && one.event === event)?.document.locale;
+    expect(localeOf(newTerms.id, 'consent.accept')).toBe('uk');
+    expect(localeOf(newTerms.id, 'consent.order')).toBe('en');
+    expect(localeOf(inForce[0]!, 'consent.accept')).toBe('en');
   });
 });

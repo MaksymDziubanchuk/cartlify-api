@@ -4,6 +4,7 @@ import { getPgMessage, prisma } from '@db/client.js';
 import { ConflictError } from '@utils/errors.js';
 
 import { MAX_ID } from '@schemas/idPathParam.js';
+import { asTexts, requestText, shownLocaleOf } from '@helpers/texts.js';
 
 import {
   CONSENT_KINDS,
@@ -94,17 +95,35 @@ const retentionOf = (row: LegalDocumentRow): PrivacyRetentionDto | null =>
       }
     : null;
 
-export const legalDocumentOf = (row: LegalDocumentRow): LegalDocumentDto => ({
-  id: row.id,
-  kind: row.kind as LegalDocumentKind,
-  version: row.version,
-  title: row.title,
-  content: row.content,
-  sha256: row.sha256,
-  publishedAt: row.createdAt.toISOString(),
-  contract: contractOf(row),
-  retention: retentionOf(row),
-});
+// a version as an answer gives it: a person reads it in one language (the one of the request, else of
+// the shop) and is told which; root, who publishes them, reads every language
+export const legalDocumentOf = (
+  row: LegalDocumentRow,
+  view: 'buyer' | 'admin' = 'buyer',
+): LegalDocumentDto => {
+  const content = asTexts(row.content) ?? {};
+  const locale = view === 'admin' ? null : shownLocaleOf(Object.keys(content));
+  return {
+    id: row.id,
+    kind: row.kind as LegalDocumentKind,
+    version: row.version,
+    ...(locale !== null
+      ? {
+          locale,
+          title: asTexts(row.title)?.[locale] ?? '',
+          content: content[locale] ?? '',
+          sha256: asTexts(row.sha256)?.[locale] ?? '',
+        }
+      : {
+          title: asTexts(row.title) ?? {},
+          content,
+          sha256: asTexts(row.sha256) ?? {},
+        }),
+    publishedAt: row.createdAt.toISOString(),
+    contract: contractOf(row),
+    retention: retentionOf(row),
+  };
+};
 
 // the kinds in the order a page shows them: the ones a customer accepts first
 const KINDS_IN_ORDER: readonly LegalDocumentKind[] = [...CONSENT_KINDS, 'privacy'];
@@ -136,7 +155,7 @@ export const versionsOf = (rows: LegalDocumentRow[]): CurrentVersion[] =>
     id: row.id,
     kind: row.kind as ConsentKind,
     version: row.version,
-    title: row.title,
+    title: requestText(row.title) ?? '',
   }));
 
 // the ids of these versions that are there; an id past the range of the column is none of them
@@ -214,11 +233,22 @@ export async function recordConsents(
 ): Promise<void> {
   if (!documentIds.length) return;
 
+  // the language each version was shown in, by the rule that showed it (legalDocumentOf)
+  const versions = await db.$queryRaw<{ id: number; locales: string[] }[]>`
+    select d.id, array(select jsonb_object_keys(d.content)) as locales
+    from cartlify.legal_documents as d
+    where d.id = any (${[...documentIds]}::int[])
+  `;
+  const localesOf = new Map(versions.map((row) => [row.id, row.locales]));
+  const shown = documentIds.map((id) => shownLocaleOf(localesOf.get(id) ?? []));
+
   try {
     await db.$executeRaw`
-      insert into cartlify.legal_acceptances ("userId", "documentId", "orderId", "event")
-      select ${userId}::int, d.id, ${orderId}::int, ${event}
-      from unnest(${[...documentIds]}::int[]) as d(id)
+      insert into cartlify.legal_acceptances ("userId", "documentId", "orderId", "event", locale)
+      select ${userId}::int, d.id, ${orderId}::int, ${event}, d.locale
+      from unnest(${[...documentIds]}::int[], ${shown}::text[]) with ordinality as d(id, locale, n)
+      -- the rows in the order of the versions given
+      order by d.n
     `;
   } catch (err) {
     if (String(getPgMessage(err) ?? '').includes('LEGAL_DOCUMENT_NOT_CURRENT')) {

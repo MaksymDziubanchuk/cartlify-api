@@ -92,10 +92,12 @@ type Retention = {
   taxDocumentsDays: number;
 };
 
+// a version as a guest and a customer read it: of the language of the request (en in the tests)
 type LegalDocument = {
   id: number;
   kind: PublishedKind;
   version: number;
+  locale: string;
   title: string;
   content: string;
   sha256: string;
@@ -103,6 +105,22 @@ type LegalDocument = {
   contract: ContractTerms | null;
   retention: Retention | null;
 };
+
+// a version as root publishes and reads it: every language it has
+type RootLegalDocument = Omit<LegalDocument, 'locale' | 'title' | 'content' | 'sha256'> & {
+  title: Record<string, string>;
+  content: Record<string, string>;
+  sha256: Record<string, string>;
+};
+
+// what a guest reads of a version root published, the language of the shop
+const shown = ({ title, content, sha256: hash, ...rest }: RootLegalDocument): LegalDocument => ({
+  ...rest,
+  locale: 'en',
+  title: title.en!,
+  content: content.en!,
+  sha256: hash.en!,
+});
 
 const CONTRACT: ContractTerms = {
   withdrawalDays: 14,
@@ -143,7 +161,7 @@ async function published(
 ) {
   const res = await publish(root, { kind, title: `The ${kind}`, content, ...fields });
   expect(res.statusCode).toBe(201);
-  return res.json() as LegalDocument;
+  return res.json() as RootLegalDocument;
 }
 
 // every version in force, the privacy policy too
@@ -241,9 +259,9 @@ describe('POST /api/root/legal-documents', () => {
       id: expect.any(Number),
       kind: 'terms',
       version: before + 1,
-      title: 'Terms of use',
-      content,
-      sha256: sha256(content),
+      title: { en: 'Terms of use' },
+      content: { en: content },
+      sha256: { en: sha256(content) },
       publishedAt: expect.any(String),
       contract: null,
       retention: null,
@@ -272,7 +290,11 @@ describe('POST /api/root/legal-documents', () => {
     });
 
     expect(res.statusCode).toBe(201);
-    expect(res.json()).toMatchObject({ title: 'The contract', content, sha256: sha256(content) });
+    expect(res.json()).toMatchObject({
+      title: { en: 'The contract' },
+      content: { en: content },
+      sha256: { en: sha256(content) },
+    });
   });
 
   it.each([
@@ -366,7 +388,7 @@ describe('the versions in force', () => {
     const contract = await published('contract');
     const policy = await published('privacy');
 
-    expect(await allCurrentDocuments()).toEqual([terms, contract, policy]);
+    expect(await allCurrentDocuments()).toEqual([terms, contract, policy].map(shown));
     expect(contract.contract).toEqual(CONTRACT);
     expect(policy.retention).toEqual(RETENTION);
   });
@@ -378,7 +400,7 @@ describe('the versions in force', () => {
     const res = await app.inject({ method: 'GET', url: `/api/legal/documents/${old.id}` });
 
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual(old);
+    expect(res.json()).toEqual(shown(old));
   });
 
   it('answers LEGAL_DOCUMENT_NOT_FOUND for a version that is not there', async () => {
@@ -673,15 +695,37 @@ describe('the mail of the payment', () => {
         filename: 'terms.txt',
         type: 'text/plain',
         disposition: 'attachment',
-        text: terms.content,
+        text: terms.content.en,
       }),
       expect.objectContaining({
         filename: 'contract.txt',
         type: 'text/plain',
         disposition: 'attachment',
-        text: contract.content,
+        text: contract.content.en,
       }),
     ]);
+  });
+
+  // the copy is of the words agreed to, whatever the language of the mail
+  it('attaches them in the language of the consent in a mail of another language', async () => {
+    const texts = { en: 'The terms agreed to.', uk: 'Умови українською.' };
+    const res = await publish(root, {
+      kind: 'terms',
+      title: { en: 'Terms', uk: 'Умови' },
+      content: texts as unknown as string,
+    });
+    expect(res.statusCode).toBe(201);
+    const user = await newUser({ locale: 'uk' });
+    expect((await acceptAs(user, await currentIds())).statusCode).toBe(200);
+    const mails = watchMail();
+
+    // confirmed with no language of the request: the page was in the language of the shop
+    const orderId = await paidOrderOf(user);
+
+    const own = mails.filter((mail) => mail.to.includes(user.email));
+    expect(own).toHaveLength(1);
+    expect(own[0]!.subject).not.toContain(`Order #${orderId} is paid`);
+    expect(own[0]!.attachments[0]).toMatchObject({ filename: 'terms.txt', text: texts.en });
   });
 
   it('only logs a mail that fails, the order stays paid', async () => {
@@ -714,6 +758,7 @@ describe('GET /api/users/me/export', () => {
         title: doc.title,
         orderId: null,
         event: 'consent.accept',
+        locale: 'en',
         ip: '127.0.0.1',
         userAgent: 'lightMyRequest',
         createdAt: expect.any(String),
@@ -755,7 +800,7 @@ async function untilWaiting(kind: Kind, work: Promise<unknown>) {
 
 const insertVersion = (kind: Kind) =>
   `insert into cartlify.legal_documents (kind, title, content, "publishedById")
-   values ('${kind}'::cartlify."LegalDocumentKind", 'The ${kind}', $1, $2)
+   values ('${kind}'::cartlify."LegalDocumentKind", jsonb_build_object('en', 'The ${kind}'::text), jsonb_build_object('en', $1::text), $2)
    returning id, version, "createdAt"`;
 
 type VersionRow = { id: number; version: number; createdAt: Date };
@@ -815,7 +860,7 @@ describe('a version published while a consent is written', () => {
       const [row] = await db.rows<VersionRow>(
         `insert into cartlify.legal_documents
            (kind, title, content, "publishedById", "withdrawalDays", "returnAddress", "returnShippingPaidBy")
-         values ('contract'::cartlify."LegalDocumentKind", 'The contract', $1, $2, 30,
+         values ('contract'::cartlify."LegalDocumentKind", jsonb_build_object('en', 'The contract'::text), jsonb_build_object('en', $1::text), $2, 30,
                  'Returns, 3 Back Street', 'shop'::cartlify."ReturnShippingPayer")
          returning id, version, "createdAt"`,
         `The contract, ${Date.now()}.`,
