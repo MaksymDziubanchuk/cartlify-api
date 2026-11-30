@@ -4,7 +4,7 @@ import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
 import { getPgMessage, isRetryableTxError, tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
-import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
+import { setWorksFor } from '@db/returnLog.helper.js';
 import { failureOf } from '@helpers/failureOf.js';
 import { isWithdrawalCode } from '@helpers/withdrawalCode.js';
 import { withdrawalItemsOf } from '@routes/api/orders/services/helpers/withdrawalItems.helper.js';
@@ -75,6 +75,8 @@ export async function submitWithdrawalForm({
 
         const units = await withdrawalItemsOf(db, order, items, viaCode);
 
+        // the statement is the buyer's of the order
+        await setWorksFor(db, { id: order.userId, role: 'USER' });
         const [row] = await db.$queryRaw<{ id: number }[]>(Prisma.sql`
           select cartlify.create_return(
             ${orderId}::int,
@@ -95,25 +97,6 @@ export async function submitWithdrawalForm({
 
         // the statements of the form without the code that gave units up to one with the code
         const changed = viaCode ? await manualStatementsTakenOf(db, orderId) : [];
-
-        // the line names the buyer of the order, as the line of a payment given back late does
-        await writeAdminAuditLog(db, {
-          actorId: order.userId,
-          actorRole: 'USER',
-          entityType: 'order',
-          entityId: orderId,
-          action: 'OTHER',
-          event: 'return.create',
-          changes: [
-            { field: 'returnId', old: null, new: row.id },
-            { field: 'basis', old: null, new: 'withdrawal' },
-            { field: 'source', old: null, new: viaCode ? 'form_code' : 'form_manual' },
-            { field: 'items', old: null, new: units },
-            // the words of the buyer stay on the statement only
-            ...(description ? [{ field: 'described', old: null, new: true }] : []),
-            ...(changed.length ? [{ field: 'takenFrom', old: null, new: changed }] : []),
-          ],
-        });
 
         const waiting = await db.orderReturnItem.count({
           where: { returnId: row.id, goods: 'expected' },
@@ -156,8 +139,7 @@ export async function submitWithdrawalForm({
 
   if (made.goodsBack) {
     try {
-      // the statement of the form sends the money: the line in the name of the buyer, as the
-      // statement's
+      // the statement of the form sends the money: the steps of the buyer, as the statement's
       await giveMoneyBack({
         returnId: made.returnId,
         actor: null,

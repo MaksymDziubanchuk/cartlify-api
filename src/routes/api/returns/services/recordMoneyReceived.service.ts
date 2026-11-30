@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 
 import { getPgMessage, tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
-import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
+import { writeReturnAuditLog } from '@db/returnLog.helper.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import {
   BadRequestError,
@@ -20,7 +20,7 @@ import type { RecordMoneyReceivedDto, ReturnDto } from 'types/dto/returns.dto.js
 // outside the app for rows of a statement whose money the buyer had (goods paid ahead that never
 // came, more than the statement owed), on the day it really came
 // (record_money_received, db/05). The money journal gets one line money.received with the rows, the
-// statement has that much less back; the journal of the admins gets the line of the actor with it.
+// statement has that much less back; its journal gets the step with that line, the admin log who did it.
 // No mail: the buyer gave the money. The answer is the card of the statement
 
 const REFUSALS: Record<string, () => Error> = {
@@ -55,9 +55,7 @@ export async function recordMoneyReceived({
       await setUserContext(db, { userId: actorId, role: actorRole });
       await db.$executeRawUnsafe(`SET LOCAL lock_timeout = '1500ms'`);
 
-      const [row] = await db.$queryRaw<
-        { received: { id: number; orderId: number; amount: string } }[]
-      >(Prisma.sql`
+      const [row] = await db.$queryRaw<{ received: { orderId: number } }[]>(Prisma.sql`
         select cartlify.record_money_received(
           ${returnId}::int,
           ${JSON.stringify(items)}::jsonb,
@@ -68,24 +66,12 @@ export async function recordMoneyReceived({
       `);
       const received = row!.received;
 
-      await writeAdminAuditLog(db, {
+      await writeReturnAuditLog(db, {
         actorId,
         actorRole,
-        entityType: 'order',
-        entityId: received.orderId,
-        action: 'OTHER',
+        orderId: received.orderId,
+        returnId,
         event: 'return.money_received',
-        changes: [
-          { field: 'returnId', old: null, new: returnId },
-          { field: 'moneyLogId', old: null, new: received.id },
-          {
-            field: 'received',
-            old: null,
-            new: { method, at: day.toISOString(), items, amount: received.amount },
-          },
-          // the note is a field of its own: the anonymizer of the dev copy blanks the notes by name
-          { field: 'note', old: null, new: note },
-        ],
       });
 
       const card = await readReturnCard(db, returnId, actorRole);

@@ -1,8 +1,7 @@
 import { Prisma } from '@prisma/client';
 
 import { tx, isRetryableTxError } from '@db/client.js';
-import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
-import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
+import { setUserContext } from '@db/dbContext.service.js';
 import { returnErrorOf } from '@routes/api/returns/services/helpers/returnErrors.helper.js';
 import { sendReturnSplitEmail } from '@routes/api/returns/services/helpers/returnMoneyMail.helper.js';
 import {
@@ -65,27 +64,6 @@ export async function provideReturnProof({
           order by r.id
         `);
 
-        // the log accepts a line in the admin context only; the line names the buyer
-        await setAdminContext(db);
-        await writeAdminAuditLog(db, {
-          actorId,
-          actorRole,
-          entityType: 'order',
-          entityId: orderId,
-          action: 'OTHER',
-          event: 'return.proof_provide',
-          changes: [
-            { field: 'returnId', old: null, new: returnId },
-            // the number and the link of the parcel stay on the statement, which is cleaned after
-            // its term; the journal is never cleaned, so it keeps the carrier only
-            { field: 'proof', old: null, new: { carrier } },
-            ...(splits.length
-              ? [{ field: 'splitIds', old: null, new: splits.map((one) => one.id) }]
-              : []),
-          ],
-        });
-
-        await setUserContext(db, { userId: actorId, role: actorRole });
         const order = await readOrderResponse(db, orderId);
         if (!order) throw new InternalError({ reason: 'ORDER_NOT_FOUND_AFTER_PROOF' });
 

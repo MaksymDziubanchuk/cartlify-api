@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
-import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
+import { writeReturnAuditLog } from '@db/returnLog.helper.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import { BadRequestError, ForbiddenError, InternalError } from '@utils/errors.js';
 
@@ -62,46 +62,15 @@ export async function markReturnRefundedOutside({
       const read = await readReturnCard(db, returnId, actorRole);
       if (!read) throw new InternalError({ reason: 'RETURN_NOT_FOUND_AFTER_OUTSIDE' });
 
-      // the lines this step wrote: the money outside the app of the statement at the moment of the
-      // transaction
-      const written = await db.$queryRaw<{ id: number }[]>(Prisma.sql`
-        select l.id from cartlify.money_log as l
-        where l."returnId" = ${returnId}::int and l.event = 'money.outside'
-          and l."createdAt" = (now() at time zone 'UTC')::timestamp(3)
-        order by l.id
-      `);
-
-      await writeAdminAuditLog(db, {
+      await writeReturnAuditLog(db, {
         actorId,
         actorRole,
-        entityType: 'order',
-        entityId: read.orderId,
-        action: 'OTHER',
+        orderId: read.orderId,
+        returnId,
         event: 'return.refund_outside',
-        changes: [
-          { field: 'returnId', old: null, new: returnId },
-          {
-            field: 'moneyLogIds',
-            old: null,
-            new: written.map((line) => line.id),
-          },
-          {
-            field: 'refund',
-            old: null,
-            new: {
-              method,
-              at: day.toISOString(),
-              itemIds: row!.done.itemIds,
-              amount: row!.done.amount,
-            },
-          },
-          // the note is a field of its own: the anonymizer of the dev copy blanks the notes by name
-          { field: 'note', old: null, new: note },
-        ],
       });
 
-      // the card again: its history ends with the line just written
-      return { done: row!.done, card: (await readReturnCard(db, returnId, actorRole))! };
+      return { done: row!.done, card: read };
     }));
   } catch (err) {
     throw returnErrorOf(err);

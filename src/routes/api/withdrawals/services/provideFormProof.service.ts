@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 
 import { isRetryableTxError, tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
-import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
+import { setWorksFor } from '@db/returnLog.helper.js';
 import { isWithdrawalCode } from '@helpers/withdrawalCode.js';
 import { returnErrorOf } from '@routes/api/returns/services/helpers/returnErrors.helper.js';
 import { BadRequestError, InternalError, ResourceBusyError, isAppError } from '@utils/errors.js';
@@ -43,28 +43,14 @@ export async function provideFormProof({
         });
         if (!statement) throw rejected();
 
+        // the step is the buyer's of the order
+        await setWorksFor(db, { id: statement.order.userId, role: 'USER' });
         await db.$executeRaw(Prisma.sql`
           select 1 as done from cartlify.provide_return_proof(
             ${returnId}::int, ${carrier}::text, ${trackingNumber}::text, ${trackingUrl ?? null}::text,
             ${buyerPaid ?? null}::numeric
           )
         `);
-
-        // the line names the buyer of the order, as the line of a payment given back late does
-        await writeAdminAuditLog(db, {
-          actorId: statement.order.userId,
-          actorRole: 'USER',
-          entityType: 'order',
-          entityId: orderId,
-          action: 'OTHER',
-          event: 'return.proof_provide',
-          changes: [
-            { field: 'returnId', old: null, new: returnId },
-            // the number and the link of the parcel stay on the statement, which is cleaned after
-            // its term; the journal is never cleaned, so it keeps the carrier only
-            { field: 'proof', old: null, new: { carrier } },
-          ],
-        });
       },
       {
         maxRetries: 3,

@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
-import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
+import { writeReturnAuditLog } from '@db/returnLog.helper.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import { InternalError, NotFoundError } from '@utils/errors.js';
 
@@ -35,75 +35,38 @@ export async function setReturnShipmentCost({
       if (!mine) throw new NotFoundError('RETURN_SHIPMENT_NOT_FOUND');
 
       if (buyerPaid !== undefined) {
-        const [set] = await db.$queryRaw<
-          { done: { orderId: number; oldBuyerPaid: string | null } }[]
-        >(
+        const [set] = await db.$queryRaw<{ done: { orderId: number } }[]>(
           Prisma.sql`
             select cartlify.set_return_parcel_buyer_paid(${shipmentId}::int, ${buyerPaid}::numeric) as done
           `,
         );
         if (!set) throw new InternalError({ reason: 'RETURN_PARCEL_BUYER_PAID_NOT_SET' });
-        await writeAdminAuditLog(db, {
+        await writeReturnAuditLog(db, {
           actorId,
           actorRole,
-          entityType: 'order',
-          entityId: set.done.orderId,
-          action: 'OTHER',
+          orderId: set.done.orderId,
+          returnId,
           event: 'return.buyer_paid',
-          changes: [
-            { field: 'returnId', old: null, new: returnId },
-            { field: 'shipmentId', old: null, new: shipmentId },
-            {
-              field: 'buyerPaid',
-              old: set.done.oldBuyerPaid === null ? null : Number(set.done.oldBuyerPaid),
-              new: buyerPaid,
-            },
-          ],
         });
         return (await readReturnCard(db, returnId, actorRole))!;
       }
 
-      // the cost it had comes from the function, read under the lock of the order
-      const [row] = await db.$queryRaw<{ done: { oldCost: string | null } }[]>(Prisma.sql`
+      await db.$queryRaw(Prisma.sql`
         select cartlify.set_return_shipment_cost(${shipmentId}::int, ${cost}::numeric) as done
       `);
-      if (!row) throw new InternalError({ reason: 'RETURN_SHIPMENT_COST_NOT_SET' });
 
       const card = await readReturnCard(db, returnId, actorRole);
       if (!card) throw new InternalError({ reason: 'RETURN_NOT_FOUND_AFTER_SHIPMENT_COST' });
 
-      // the line of the money journal this call wrote: the first cost, or the correction with the
-      // difference; none when the cost did not change
-      const written = await db.$queryRaw<{ id: number }[]>(Prisma.sql`
-        select l.id from cartlify.money_log as l
-        where l."orderShipmentId" = ${shipmentId}::int
-          and l."createdAt" = (now() at time zone 'UTC')::timestamp(3)
-        order by l.id
-      `);
-
-      await writeAdminAuditLog(db, {
+      await writeReturnAuditLog(db, {
         actorId,
         actorRole,
-        entityType: 'order',
-        entityId: card.orderId,
-        action: 'OTHER',
+        orderId: card.orderId,
+        returnId,
         event: 'return.shipment_cost',
-        changes: [
-          { field: 'returnId', old: null, new: returnId },
-          { field: 'shipmentId', old: null, new: shipmentId },
-          ...(written.length
-            ? [{ field: 'moneyLogIds', old: null, new: written.map((line) => line.id) }]
-            : []),
-          {
-            field: 'cost',
-            old: row.done.oldCost === null ? null : Number(row.done.oldCost),
-            new: cost,
-          },
-        ],
       });
 
-      // the card again: its history ends with the line just written
-      return (await readReturnCard(db, returnId, actorRole))!;
+      return card;
     });
   } catch (err) {
     throw returnErrorOf(err);

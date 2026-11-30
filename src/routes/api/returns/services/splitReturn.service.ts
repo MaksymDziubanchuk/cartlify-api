@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
-import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
+import { writeReturnAuditLog } from '@db/returnLog.helper.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import { InternalError } from '@utils/errors.js';
 
@@ -38,22 +38,15 @@ export async function splitReturn({
       const made = await readReturnCard(db, row.id, actorRole);
       if (!made) throw new InternalError({ reason: 'RETURN_NOT_FOUND_AFTER_SPLIT' });
 
-      await writeAdminAuditLog(db, {
+      await writeReturnAuditLog(db, {
         actorId,
         actorRole,
-        entityType: 'order',
-        entityId: made.orderId,
-        action: 'OTHER',
+        orderId: made.orderId,
+        returnId,
         event: 'return.split',
-        changes: [
-          { field: 'returnId', old: null, new: returnId },
-          { field: 'splitId', old: null, new: row.id },
-          { field: 'itemIds', old: null, new: made.items.map((item) => item.id) },
-        ],
       });
 
-      // the card again: its history begins with the line just written
-      return (await readReturnCard(db, row.id, actorRole))!;
+      return made;
     });
   } catch (err) {
     throw returnErrorOf(err);

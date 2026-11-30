@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
-import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
+import { writeReturnAuditLog } from '@db/returnLog.helper.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import { ForbiddenError, InternalError } from '@utils/errors.js';
 
@@ -35,9 +35,7 @@ export async function closeReturnRows({
     card = await tx(async (db) => {
       await setUserContext(db, { userId: actorId, role: actorRole });
 
-      const [row] = await db.$queryRaw<
-        { done: { itemIds: number[]; closed: boolean } }[]
-      >(Prisma.sql`
+      await db.$queryRaw(Prisma.sql`
         select cartlify.close_return_without_refund(
           ${returnId}::int,
           ${itemIds ?? null}::int[],
@@ -49,23 +47,15 @@ export async function closeReturnRows({
       const read = await readReturnCard(db, returnId, actorRole);
       if (!read) throw new InternalError({ reason: 'RETURN_NOT_FOUND_AFTER_CLOSE' });
 
-      await writeAdminAuditLog(db, {
+      await writeReturnAuditLog(db, {
         actorId,
         actorRole,
-        entityType: 'order',
-        entityId: read.orderId,
-        action: 'OTHER',
+        orderId: read.orderId,
+        returnId,
         event: 'return.close',
-        changes: [
-          { field: 'returnId', old: null, new: returnId },
-          { field: 'closed', old: null, new: { code, itemIds: row!.done.itemIds } },
-          // the note is a field of its own: the anonymizer of the dev copy blanks the notes by name
-          { field: 'note', old: null, new: note },
-        ],
       });
 
-      // the card again: its history ends with the line just written
-      return (await readReturnCard(db, returnId, actorRole))!;
+      return read;
     });
   } catch (err) {
     throw returnErrorOf(err);

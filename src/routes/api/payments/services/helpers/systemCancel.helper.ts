@@ -2,7 +2,6 @@ import { Prisma } from '@prisma/client';
 
 import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
-import { writeSystemLog } from '@db/systemLog.helper.js';
 
 // The cancel of an order the system makes (the rule "an order is cancelled only by a statement of
 // return" holds): a paid order that was not sent, whose money went back to the buyer another way,
@@ -36,7 +35,8 @@ async function unitsLeftOf(db: Prisma.TransactionClient, orderId: number): Promi
 // by hand of all of it waits while a statement of it is open (a person handles it); a dispute lost
 // takes what is left beside the open statements (the buyer has the money of the bank: nothing is to
 // go), none when nothing is left. The lock of the payment is taken first, as every change of its
-// money, then the one of the order, so two events of one payment make one statement
+// money, then the one of the order, so two events of one payment make one statement. The caller
+// writes the line of the system log once its steps are done (writeSystemStatementLog)
 export async function cancelBySystem(
   db: Prisma.TransactionClient,
   orderId: number,
@@ -98,26 +98,5 @@ export async function cancelBySystem(
     ) as id
   `);
 
-  if (!made) return null;
-
-  // the statement and the cancel are the work of the system: a line of the system log says so (the
-  // one of the dispute or of the refund is about the money, in its own step)
-  const [after] = await db.$queryRaw<{ status: string }[]>(Prisma.sql`
-    select o.status::text as status from cartlify.orders as o where o.id = ${orderId}::int
-  `);
-  await writeSystemLog(db, {
-    entityType: 'order',
-    entityId: orderId,
-    action: 'OTHER',
-    event: 'return.system_create',
-    changes: [
-      { field: 'returnId', old: null, new: made.id },
-      { field: 'reason', old: null, new: reason },
-      ...(after && after.status !== order.status
-        ? [{ field: 'status', old: order.status, new: after.status }]
-        : []),
-    ],
-  });
-
-  return made.id;
+  return made?.id ?? null;
 }

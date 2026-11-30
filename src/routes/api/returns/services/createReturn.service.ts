@@ -4,7 +4,7 @@ import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
-import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
+import { writeReturnAuditLog } from '@db/returnLog.helper.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import { failureOf } from '@helpers/failureOf.js';
 import { BadRequestError, InternalError, NotFoundError } from '@utils/errors.js';
@@ -58,7 +58,7 @@ export async function createReturn({
       // the answers go to the buyer of the order: their name, or their email when they gave none
       const order = await db.order.findUnique({
         where: { id: orderId },
-        select: { userId: true, status: true },
+        select: { userId: true },
       });
       if (!order) throw new NotFoundError('RETURN_ORDER_NOT_FOUND');
       const buyer = await db.user.findUniqueOrThrow({
@@ -86,36 +86,32 @@ export async function createReturn({
 
       // a statement that holds the units of a parcel lost or back at the shop lets the order of a
       // carrier be delivered by the parcels that reached the buyer: no event of the carrier comes
-      // for it, so the statement moves it, and its line below says so
+      // for it, so the statement moves it, a step of the statement as the ones of the database
+      const placed = await db.order.findUniqueOrThrow({
+        where: { id: orderId },
+        select: { status: true },
+      });
       settled = await settleOrderByParcels(db, orderId);
+      if (settled?.shipped || settled?.delivered) {
+        await db.$executeRaw`
+          select cartlify.log_return_order_moved(
+            ${made.id}::int, ${placed.status}::cartlify."OrderStatus"
+          )
+        `;
+      }
 
       const read = await readReturnCard(db, made.id, actorRole);
       if (!read) throw new InternalError({ reason: 'RETURN_NOT_FOUND_AFTER_CREATE' });
 
-      await writeAdminAuditLog(db, {
+      await writeReturnAuditLog(db, {
         actorId,
         actorRole,
-        entityType: 'order',
-        entityId: orderId,
-        action: 'OTHER',
+        orderId,
+        returnId: made.id,
         event: 'return.create',
-        changes: [
-          { field: 'returnId', old: null, new: made.id },
-          { field: 'basis', old: null, new: basis },
-          ...(reason ? [{ field: 'reason', old: null, new: reason }] : []),
-          ...(extendsId ? [{ field: 'extendsId', old: null, new: extendsId }] : []),
-          { field: 'items', old: null, new: items },
-          // the statement can cancel the order (shop_cancel) or deliver it by its parcels: the log
-          // says who did it
-          ...(read.order.status !== order.status
-            ? [{ field: 'status', old: order.status, new: read.order.status }]
-            : []),
-          ...(description ? [{ field: 'description', old: null, new: description }] : []),
-        ],
       });
 
-      // the card again: its history ends with the line just written
-      return (await readReturnCard(db, made.id, actorRole))!;
+      return read;
     });
   } catch (err) {
     throw returnErrorOf(err);

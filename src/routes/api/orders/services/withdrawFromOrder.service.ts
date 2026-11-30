@@ -3,8 +3,7 @@ import { Prisma } from '@prisma/client';
 import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
 import { tx, isRetryableTxError } from '@db/client.js';
-import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
-import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
+import { setUserContext } from '@db/dbContext.service.js';
 import { failureOf } from '@helpers/failureOf.js';
 import { returnErrorOf } from '@routes/api/returns/services/helpers/returnErrors.helper.js';
 import {
@@ -88,10 +87,6 @@ export async function withdrawFromOrder({
         `);
         if (!row) throw new InternalError({ reason: 'RETURN_NOT_MADE' });
 
-        const after = await db.order.findUniqueOrThrow({
-          where: { id: orderId },
-          select: { status: true },
-        });
         // the goods came back at once, or they wait for the parcel: the statement says which (the
         // order may have been sent between the read and the lock of the statement)
         const waiting = await db.orderReturnItem.count({
@@ -99,29 +94,6 @@ export async function withdrawFromOrder({
         });
         // the statements of the form without the code that gave units up to this one
         const changed = await manualStatementsTakenOf(db, orderId);
-
-        // the log accepts a line in the admin context only; the line names the buyer, as the line of a
-        // payment given back late does
-        await setAdminContext(db);
-        await writeAdminAuditLog(db, {
-          actorId,
-          actorRole,
-          entityType: 'order',
-          entityId: orderId,
-          action: 'OTHER',
-          event: 'return.create',
-          changes: [
-            { field: 'returnId', old: null, new: row.id },
-            { field: 'basis', old: null, new: 'withdrawal' },
-            { field: 'items', old: null, new: units },
-            // the journal is never cleaned: the words of the buyer stay on the statement only
-            ...(description ? [{ field: 'described', old: null, new: true }] : []),
-            ...(changed.length ? [{ field: 'takenFrom', old: null, new: changed }] : []),
-            ...(after.status !== order.status
-              ? [{ field: 'status', old: order.status, new: after.status }]
-              : []),
-          ],
-        });
 
         return { returnId: row.id, sent: waiting > 0, changed };
       },
@@ -151,7 +123,7 @@ export async function withdrawFromOrder({
 
   if (!made.sent) {
     try {
-      // the buyer's own statement sends the money: the buyer's line, as the statement's
+      // the buyer's own statement sends the money: the buyer's steps, as the statement's
       await giveMoneyBack({
         returnId: made.returnId,
         actor: null,

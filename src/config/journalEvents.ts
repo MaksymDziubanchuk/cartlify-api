@@ -1,11 +1,11 @@
 import { IDENTITY_PROVIDER_NAMES } from '@providers/identity/names.js';
 
-// The events of the journals: admin_audit_log, system_log, product_price_change_logs, account_log,
-// legal_acceptances, stock_log and money_log. An event says what made the line, finer than an action or a
+// The events of the journals: admin_audit_log, system_log, return_log, product_price_change_logs,
+// account_log, legal_acceptances, stock_log and money_log. An event says what made the line, finer than an action or a
 // role: the route that wrote it, or the condition it was written under. Two lines of the same
 // action from two routes have two events. The database keeps the shape (domain.name, lower case,
 // db/06); this file is the list the app writes from and the journals can be filtered by. A line
-// from before the events has legacy.unknown (the stock log has none: it began with its events).
+// from before the events has legacy.unknown (the logs that began with their events have none).
 
 export const LEGACY_EVENT = 'legacy.unknown';
 
@@ -125,20 +125,20 @@ export const AUDIT_EVENTS = [
   // by hand of part of it, an early warning of fraud): send it, or cancel it (the statement of the
   // cancel with it), with the reason
   'order.hold_decide',
-  // a statement of withdrawal or of return: made, its goods taken in, the proof of the buyer
-  // confirmed, a transfer of its money started by an admin or root (with the lines of the money
-  // journal), money sent outside the app, rows closed without a refund
+  // what an admin or root did with a statement of withdrawal or of return: made it, took its goods
+  // in, confirmed the proof of the buyer, started a transfer of its money (also the one the system
+  // makes for their decision), sent money outside the app, closed rows without a refund. A line
+  // names the order, the statement and the steps it made in the journal of the statements
+  // (returnLogIds, RETURN_LOG_EVENTS), where everything else of it is
   'return.create',
   'return.receive',
   'return.proof_confirm',
   'return.accept',
-  // the buyer wrote how they sent the goods back
-  'return.proof_provide',
   // units of a statement went into a new statement of their own, sent in a parcel of their own
   'return.split',
   'return.refund',
   'return.refund_outside',
-  // root lowered what rows of a statement give back, with the reason
+  // root lowered what a row of a statement gives back (a line for each row)
   'return.amount_lower',
   'return.close',
   // a parcel of a statement recorded (back to the shop, or goods not accepted sent back to the
@@ -270,6 +270,9 @@ export const SYSTEM_EVENTS = [
   'payment.page_closed',
   'payment.refund_settled',
   'payment.hand_refund',
+  // a refund made by hand of all of a payment shared among the goods by the system, when it paid
+  // rows of statements: the line names the refund in the money journal and the steps of the statements
+  'payment.hand_refund_shared',
   'payment.bank_reference',
   'payment.dispute_synced',
   'payment.dispute_drafted',
@@ -280,7 +283,7 @@ export const SYSTEM_EVENTS = [
   'order.reservation_expired',
   // a statement of return the system made by itself: a parcel the carrier says the buyer refused,
   // a dispute the bank decided for the buyer, the whole payment given back by hand at the
-  // provider; with the order it cancelled, when it did
+  // provider. The line names the steps it made in the journal of the statements (returnLogIds)
   'return.system_create',
   // a transfer of the money of a statement the automation started by itself (after a dispute)
   'return.refund',
@@ -320,6 +323,48 @@ export const CONSENT_EVENTS = [
   // the versions an order is confirmed with
   'consent.order',
   LEGACY_EVENT,
+] as const;
+
+// the journal of the statements of return (db/05, log_return_step): the steps of a statement,
+// whoever took them. A line is written by the function of the database that takes the step, in its
+// transaction, and for each statement the step touches
+export const RETURN_LOG_EVENTS = [
+  // the statement made (where it came from, the basis, the reason, the items); an open statement of
+  // the form without the code gave units up to a new one, and the new one has them; a statement of
+  // that form accepted by an admin
+  'return.create',
+  'return.units_taken',
+  'return.units_added',
+  'return.accept',
+  // the buyer told of the parcel back, an admin confirmed it (with what the buyer paid for it); a
+  // parcel recorded (back to the shop, or goods not accepted sent back to the buyer), what the shop
+  // paid for it, what the buyer paid for it corrected
+  'return.proof_provide',
+  'return.proof_confirm',
+  'return.shipment_record',
+  'return.shipment_cost',
+  'return.buyer_paid',
+  // what became of the goods, also of the ones that came back to the shelf at once
+  'return.receive',
+  // units went into a new statement, and the new statement was made of them
+  'return.split',
+  'return.split_from',
+  // root lowered the sum of a row; a transfer started, its money sent, or failed (also after it was
+  // sent); rows or the delivery paid by money the buyer already has (given back by hand, taken by
+  // the bank); money sent outside the app, money the buyer gave back outside it
+  'return.amount_lower',
+  'return.refund',
+  'return.refund_settled',
+  'return.refund_failed',
+  'return.money_covered',
+  'return.refund_outside',
+  'return.money_received',
+  // rows closed without money; the statement over, and open again; the status of the order changed
+  // by a step of the statement
+  'return.close',
+  'return.finish',
+  'return.reopen',
+  'return.order_status',
 ] as const;
 
 export const STOCK_LOG_EVENTS = [
@@ -372,6 +417,7 @@ export type AccountEvent = (typeof ACCOUNT_EVENTS)[number];
 export type SystemSource = (typeof SYSTEM_SOURCES)[number];
 export type SystemEvent = (typeof SYSTEM_EVENTS)[number];
 export type ConsentEvent = (typeof CONSENT_EVENTS)[number];
+export type ReturnLogEvent = (typeof RETURN_LOG_EVENTS)[number];
 export type StockLogEvent = (typeof STOCK_LOG_EVENTS)[number];
 
 // the events a line is written with: all but the one of the lines from before the events

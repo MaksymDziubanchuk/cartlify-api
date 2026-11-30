@@ -21,6 +21,7 @@ import type { RefundAnswer, RefundFailure } from '@providers/payments/types.js';
 import type { UserId } from 'types/ids.js';
 import type { Role } from 'types/user.js';
 import { writeSystemLog } from '@db/systemLog.helper.js';
+import { returnLogIds, setWorksFor, takeReturnSteps, type WorksFor } from '@db/returnLog.helper.js';
 
 // who settles a refund: the admin or root whose request it is, or the system (the webhook, the
 // worker, a refund the system started) when the provider tells the end later
@@ -45,6 +46,8 @@ export type SettledMoneyRefund = {
   itemIds?: number[];
   // the lines of the refund in the journal
   lineIds?: number[];
+  // the lines that tell this end of it: the ones now sent, or the new ones of its failure
+  moneyLogIds?: number[];
 };
 
 // the failures the buyer is not told of: the money of the payment went back already another way,
@@ -61,7 +64,15 @@ const failureOf = (answer: RefundAnswer): RefundFailure | null =>
 // buyer's to know). Repeating it changes nothing and mails nothing, so the answer to the request,
 // the webhook and the worker may all meet
 export async function settleMoneyRefund(
-  args: { key: string | null; answer: RefundAnswer; actor?: MoneyActor; byDashboard?: boolean },
+  args: {
+    key: string | null;
+    answer: RefundAnswer;
+    actor?: MoneyActor;
+    // the person the system asks for (a transfer of their statement or decision, in their request):
+    // the author of the steps of the statement
+    startedBy?: WorksFor;
+    byDashboard?: boolean;
+  },
   log: PaymentRefundMailLogger,
 ): Promise<SettledMoneyRefund> {
   const { answer } = args;
@@ -69,7 +80,10 @@ export async function settleMoneyRefund(
   const settled = await tx(
     async (db) => {
       if (args.actor) await setUserContext(db, { userId: args.actor.id, role: args.actor.role });
-      else await setAdminContext(db);
+      else {
+        await setAdminContext(db);
+        await setWorksFor(db, args.startedBy);
+      }
       await db.$executeRawUnsafe(`SET LOCAL lock_timeout = '1500ms'`);
 
       const [row] = await db.$queryRaw<{ settled: SettledMoneyRefund }[]>(Prisma.sql`
@@ -84,8 +98,9 @@ export async function settleMoneyRefund(
       `);
 
       const settled = row!.settled;
-      // a refund of a person settled in the answer to the request is the line of the admin log of
-      // the person; what the provider tells later is the system's
+      // a refund of a person settled in the answer to the request has the line of its start in the
+      // admin log; what the provider tells later is the system's. The sum, the state and the reason
+      // of a failure are in the lines of the money journal, what it meant for a statement in its own
       if (settled.changed && !args.actor) {
         await writeSystemLog(db, {
           entityType: settled.orderId ? 'order' : 'payment',
@@ -93,12 +108,8 @@ export async function settleMoneyRefund(
           action: 'PAYMENT_CHANGE',
           event: 'payment.refund_settled',
           changes: [
-            { field: 'refundId', old: null, new: answer.refundId },
-            { field: 'status', old: 'in_transit', new: answer.status },
-            { field: 'purpose', old: null, new: settled.purpose ?? null },
-            ...(answer.status === 'failed'
-              ? [{ field: 'failure', old: null, new: answer.failure ?? 'unknown' }]
-              : []),
+            { field: 'moneyLogIds', old: null, new: settled.moneyLogIds ?? [] },
+            ...returnLogIds(await takeReturnSteps(db)),
           ],
         });
       }
