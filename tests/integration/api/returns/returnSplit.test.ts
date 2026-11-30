@@ -15,6 +15,7 @@ import {
 } from '../../../helpers/factories.js';
 import { watchMail } from '../../../helpers/mail.js';
 import { placeOrderOf } from '../../../helpers/orders.js';
+import { journalsOf, stepOf } from '../../../helpers/returnLog.js';
 
 // a statement splits when its goods come back in more than one parcel: POST
 // /api/returns/:returnId/split takes the units an admin names into a new statement of the order. The
@@ -116,7 +117,7 @@ describe('POST /api/returns/:returnId/split', () => {
     expect(own[0]!.text).toContain(`- ${productName} x 1`);
   });
 
-  it('keeps the step in the admin log with both statements and the rows that left', async () => {
+  it('keeps a step of each statement, and one line of the admin that names both', async () => {
     const { orderId, returnId, rowId } = await statement();
 
     const res = await post(`/api/returns/${returnId}/split`, {
@@ -125,20 +126,18 @@ describe('POST /api/returns/:returnId/split', () => {
 
     expect(res.statusCode).toBe(201);
     const second = res.json();
-    const lines = await asAdmin((tx) =>
-      tx.adminAuditLog.findMany({
-        where: { entityType: 'order', entityId: orderId, event: 'return.split' },
-        select: { meta: true },
-      }),
-    );
-    expect(lines).toEqual([
-      {
-        meta: [
-          { field: 'returnId', old: null, new: returnId },
-          { field: 'splitId', old: null, new: second.id },
-          { field: 'itemIds', old: null, new: [second.items[0].id] },
-        ],
-      },
+    const journals = await journalsOf(orderId);
+    expect(journals.admin.at(-1)).toEqual([
+      'return.split',
+      admin.id,
+      ['return.split', 'return.split_from'],
+    ]);
+    expect(stepOf(journals.steps, 'return.split')).toMatchObject({
+      returnId,
+      said: { toReturnId: second.id },
+    });
+    expect(second.history.map((line: { event: string }) => line.event)).toEqual([
+      'return.split_from',
     ]);
   });
 

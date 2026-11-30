@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
 
 import appStripe from '@providers/payments/stripe/stripeClient.js';
 import { followDisputes } from '@routes/api/payments/services/followDisputes.service.js';
+import { asAutomation } from '@db/systemLog.helper.js';
 import { settleRefundsInTransit } from '@routes/api/payments/services/settleRefundsInTransit.service.js';
 
 import { accessCookie } from '../../helpers/actors.js';
@@ -20,6 +21,7 @@ import {
 import { latePayment, moneyOfPayment, moneyStepsOf } from '../../helpers/lateRefund.js';
 import { takeLogs } from '../../helpers/logs.js';
 import { watchMail } from '../../helpers/mail.js';
+import { journalsOf, stepOf } from '../../helpers/returnLog.js';
 import { placePaidOrder, placePaidOrderOf } from '../../helpers/payments.js';
 import {
   closeOpenSessions,
@@ -203,7 +205,9 @@ describe('the transfers of the statements in transit', () => {
       const [row] = await rowsOf(returnId);
       await refundBecomes(row!.line!.refundId!, { status: 'succeeded' });
 
-      const settled = await settleRefundsInTransit(workerLog(), { olderThanMs: 0, returnId });
+      const settled = await asAutomation('worker.money_refund', () =>
+        settleRefundsInTransit(workerLog(), { olderThanMs: 0, returnId }),
+      );
 
       expect(settled).toBe(1);
       expect(await rowsOf(returnId)).toEqual([
@@ -212,6 +216,16 @@ describe('the transfers of the statements in transit', () => {
           line: expect.objectContaining({ state: 'sent', refundId: row!.line!.refundId }),
         }),
       ]);
+      // the worker learned the end: its line of the system log names the steps, which are nobody's
+      const journals = await journalsOf(orderId);
+      expect(journals.system).toEqual([
+        [
+          'payment.refund_settled',
+          'worker.money_refund',
+          expect.arrayContaining(['return.refund_settled']),
+        ],
+      ]);
+      expect(stepOf(journals.steps, 'return.refund_settled').actorId).toBeNull();
       // the admin started it: one line of the journal of the admins; the worker writes none
       const lines = await asAdmin((tx) =>
         tx.adminAuditLog.findMany({

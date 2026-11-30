@@ -22,6 +22,8 @@ import { watchMail } from '../../../helpers/mail.js';
 import { placeOrderOf } from '../../../helpers/orders.js';
 import { placePaidOrder } from '../../../helpers/payments.js';
 import { whileLocked } from '../../../helpers/variants.js';
+import { journalsOf } from '../../../helpers/returnLog.js';
+import { inRoleTx } from '../../../helpers/ownerDb.js';
 
 // the statements of withdrawal and of return an admin makes and settles: POST /api/returns makes a
 // statement for the items of a paid, shipped or delivered order, GET reads it, the goods of its rows
@@ -203,25 +205,14 @@ describe('POST /api/returns', () => {
     const mails = watchMail();
 
     const res = await make(orderId, [{ orderItemId: itemId, quantity: 1 }], { reason: 'damaged' });
-    const lines = await asAdmin((tx) =>
-      tx.adminAuditLog.findMany({
-        where: { entityType: 'order', entityId: orderId, event: 'return.create' },
-        select: { actorId: true, action: true, meta: true },
-      }),
-    );
+    const journals = await journalsOf(orderId);
 
     expect(res.statusCode).toBe(201);
-    expect(lines).toEqual([
-      expect.objectContaining({
-        actorId: admin.id,
-        action: 'OTHER',
-        meta: expect.arrayContaining([
-          { field: 'returnId', old: null, new: res.json().id },
-          { field: 'basis', old: null, new: 'other' },
-          { field: 'reason', old: null, new: 'damaged' },
-        ]),
-      }),
-    ]);
+    expect(journals.admin).toEqual([['return.create', admin.id, ['return.create']]]);
+    expect(journals.steps[0]).toMatchObject({
+      returnId: res.json().id,
+      said: { source: 'admin', basis: 'other', reason: 'damaged' },
+    });
     const own = mails.filter((mail) => mail.to.includes(buyer.email));
     expect(own).toHaveLength(1);
     expect(own[0]!.subject).toContain(`Return of order #${orderId}`);
@@ -479,8 +470,32 @@ describe('GET /api/returns/:returnId', () => {
     expect(card.history[0]).toMatchObject({
       actorRole: 'ADMIN',
       actor: { id: admin.id, name: null, email: admin.email },
-      changes: expect.arrayContaining([{ field: 'returnId', old: null, new: made.id }]),
+      changes: expect.arrayContaining([{ field: 'source', old: null, new: 'admin' }]),
     });
+  });
+
+  // the history is the steps of the statement, not the lines of the admin or the system log: those
+  // may be gone by their own terms
+  it('keeps the history when the old lines of the admin log are gone', async () => {
+    const { orderId, itemId } = await paidOrder(1);
+    const made = (await make(orderId, [{ orderItemId: itemId, quantity: 1 }])).json();
+
+    await inRoleTx(
+      'postgres',
+      async (db) => {
+        for (const journal of ['admin_audit_log', 'system_log']) {
+          await db.rows(
+            `delete from cartlify.${journal} where "entityType" = 'order' and "entityId" = $1`,
+            orderId,
+          );
+        }
+      },
+      { commit: true },
+    );
+
+    const card = (await get(`/api/returns/${made.id}`)).json();
+    expect(card.history).toHaveLength(1);
+    expect(card.history).toEqual(made.history);
   });
 
   // root is hidden from the admins, as the journals hide it
@@ -500,7 +515,10 @@ describe('GET /api/returns/:returnId', () => {
     // root has no name here: a name would be hidden too
     const hidden = { id: 0, name: null, email: 'hidden' };
     expect(seen.closedBy).toEqual(hidden);
-    expect(seen.history.at(-1)).toMatchObject({ event: 'return.close', actor: hidden });
+    expect(seen.history.slice(-2)).toMatchObject([
+      { event: 'return.close', actor: hidden },
+      { event: 'return.finish', actor: hidden },
+    ]);
     expect(JSON.stringify(seen)).not.toContain(root.email);
     expect(own.closedBy).toMatchObject({ id: root.id, email: root.email });
   });
@@ -554,18 +572,9 @@ describe('POST /api/returns/:returnId/receive', () => {
     expect(
       (await stockLogOf({ orderId })).filter((line) => line.event === 'stock.return'),
     ).toHaveLength(1);
-    const lines = await asAdmin((tx) =>
-      tx.adminAuditLog.findMany({
-        where: { entityType: 'order', entityId: orderId, event: 'return.receive' },
-        select: { actorId: true, meta: true },
-      }),
-    );
-    expect(lines).toEqual([
-      expect.objectContaining({
-        actorId: admin.id,
-        meta: expect.arrayContaining([{ field: 'returnId', old: null, new: made.json().id }]),
-      }),
-    ]);
+    const journals = await journalsOf(orderId);
+    expect(journals.admin.at(-1)).toEqual(['return.receive', admin.id, expect.any(Array)]);
+    expect(journals.admin.at(-1)![2]).toContain('return.receive');
   });
 
   it('closes the statement of goods that were not accepted and says declined for the order', async () => {

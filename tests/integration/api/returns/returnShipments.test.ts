@@ -16,6 +16,7 @@ import {
 import { placeOrderOf } from '../../../helpers/orders.js';
 import { inOwnerTx } from '../../../helpers/ownerDb.js';
 import { payByCard } from '../../../helpers/stripe.js';
+import { journalsOf, stepOf } from '../../../helpers/returnLog.js';
 
 // the parcels the shop paid to carry goods back from a buyer: POST /api/returns/:returnId/shipments
 // records one (an admin or root), PATCH .../shipments/:shipmentId writes or corrects its cost. What a
@@ -152,18 +153,12 @@ describe('POST /api/returns/:returnId/shipments', () => {
     });
   });
 
-  it('writes the step to the log of the admin, naming the statement, the order and the parcel', async () => {
+  it('writes the step with the parcel and the line of its cost, and the line of the admin that names it', async () => {
     const { returnId, orderId, paidAt } = await statement();
     const shippedAt = afterPay(paidAt, 1);
 
     const res = await record(returnId, { ...PARCEL, shippedAt });
 
-    const lines = await asAdmin((tx) =>
-      tx.adminAuditLog.findMany({
-        where: { entityType: 'order', entityId: orderId, event: 'return.shipment_record' },
-        select: { actor: { select: { id: true, role: true } }, meta: true },
-      }),
-    );
     const shipmentId = res.json().parcels[0].id as number;
     const cost = await asAdmin((tx) =>
       tx.moneyLog.findMany({
@@ -180,25 +175,17 @@ describe('POST /api/returns/:returnId/shipments', () => {
         actorId: admin.id,
       },
     ]);
-    expect(lines).toEqual([
-      {
-        actor: { id: admin.id, role: 'ADMIN' },
-        meta: [
-          { field: 'returnId', old: null, new: returnId },
-          { field: 'moneyLogIds', old: null, new: [cost[0]!.id] },
-          {
-            field: 'shipment',
-            old: null,
-            new: {
-              shipmentId: res.json().parcels[0].id,
-              direction: 'to_shop',
-              ...PARCEL,
-              shippedAt,
-            },
-          },
-        ],
-      },
+    const journals = await journalsOf(orderId);
+    expect(journals.admin.at(-1)).toEqual([
+      'return.shipment_record',
+      admin.id,
+      ['return.shipment_record'],
     ]);
+    expect(stepOf(journals.steps, 'return.shipment_record').said).toEqual({
+      direction: 'to_shop',
+      shipmentId,
+      moneyLogIds: [cost[0]!.id],
+    });
   });
 
   it('refuses a time of the future and a time before the order was paid (400 RETURN_SHIPMENT_TIME_INVALID)', async () => {
@@ -275,13 +262,6 @@ describe('PATCH /api/returns/:returnId/shipments/:shipmentId', () => {
     expect(written.statusCode).toBe(200);
     expect(written.json().parcels[0]).toMatchObject({ id: shipmentId, cost: 6.25 });
     expect(corrected.json().parcels[0]).toMatchObject({ cost: 7 });
-    const lines = await asAdmin((tx) =>
-      tx.adminAuditLog.findMany({
-        where: { entityType: 'order', entityId: orderId, event: 'return.shipment_cost' },
-        orderBy: { id: 'asc' },
-        select: { actor: { select: { id: true } }, meta: true },
-      }),
-    );
     // the first cost and the correction with the difference, each a line of the money journal
     const money = await asAdmin((tx) =>
       tx.moneyLog.findMany({
@@ -295,21 +275,16 @@ describe('PATCH /api/returns/:returnId/shipments/:shipmentId', () => {
       ['money.correction', '-0.75'],
     ]);
     expect(money[1]!.coversId).toBe(money[0]!.id);
-    expect(lines.map((line) => line.meta)).toEqual([
-      [
-        { field: 'returnId', old: null, new: returnId },
-        { field: 'shipmentId', old: null, new: shipmentId },
-        { field: 'moneyLogIds', old: null, new: [money[0]!.id] },
-        { field: 'cost', old: null, new: 6.25 },
-      ],
-      [
-        { field: 'returnId', old: null, new: returnId },
-        { field: 'shipmentId', old: null, new: shipmentId },
-        { field: 'moneyLogIds', old: null, new: [money[1]!.id] },
-        { field: 'cost', old: 6.25, new: 7 },
-      ],
+    const journals = await journalsOf(orderId);
+    expect(journals.admin.slice(-2)).toEqual([
+      ['return.shipment_cost', admin.id, ['return.shipment_cost']],
+      ['return.shipment_cost', root.id, ['return.shipment_cost']],
     ]);
-    expect(lines.map((line) => line.actor?.id)).toEqual([admin.id, root.id]);
+    expect(
+      journals.steps
+        .filter((step) => step.event === 'return.shipment_cost')
+        .map((step) => step.said),
+    ).toEqual(money.map((line) => ({ shipmentId, moneyLogIds: [line.id] })));
   });
 
   it('keeps the time of the parcel when its cost is written', async () => {

@@ -15,6 +15,7 @@ import {
 } from '../../../helpers/factories.js';
 import { watchMail } from '../../../helpers/mail.js';
 import { placeOrderOf } from '../../../helpers/orders.js';
+import { journalsOf, stepOf } from '../../../helpers/returnLog.js';
 
 // the goods the shop did not accept go back to the buyer: POST /api/returns/:returnId/shipments with
 // the direction to_buyer and the rows and units the parcel carries. The card lists the parcel with
@@ -149,24 +150,25 @@ describe('POST /api/returns/:returnId/shipments to the buyer', () => {
     expect(own[0]!.text).toContain('Follow the parcel: https://track.example.com/JD0146000900');
   });
 
-  it('keeps the step in the admin log with the parcel, its rows and the line of its cost', async () => {
+  it('keeps the step with the parcel, its rows and the line of its cost', async () => {
     const made = await refusedStatement();
     const { orderId, rowId } = made;
 
     const res = await sendBack(made, { items: [{ itemId: rowId, quantity: 3 }], cost: 5 });
 
     expect(res.statusCode).toBe(201);
-    const lines = await asAdmin((tx) =>
-      tx.adminAuditLog.findMany({
-        where: { entityType: 'order', entityId: orderId, event: 'return.shipment_record' },
-        select: { meta: true },
-      }),
-    );
-    expect(lines).toHaveLength(1);
-    const text = JSON.stringify(lines[0]!.meta);
-    expect(text).toContain('"direction":"to_buyer"');
-    expect(text).toContain(`"itemIds":[${rowId}]`);
-    expect(text).toContain('"field":"moneyLogIds"');
+    const journals = await journalsOf(orderId);
+    expect(journals.admin.at(-1)).toEqual([
+      'return.shipment_record',
+      admin.id,
+      ['return.shipment_record'],
+    ]);
+    expect(stepOf(journals.steps, 'return.shipment_record').said).toEqual({
+      direction: 'to_buyer',
+      shipmentId: expect.any(Number),
+      items: [{ itemId: rowId, quantity: 3 }],
+      moneyLogIds: [expect.any(Number)],
+    });
   });
 
   it('asks the rows of a parcel to the buyer (400 RETURN_ITEMS_REQUIRED) and takes none for a parcel to the shop (400 RETURN_ITEMS_NOT_ALLOWED)', async () => {

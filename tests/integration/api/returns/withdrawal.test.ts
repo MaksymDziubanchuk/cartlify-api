@@ -27,6 +27,7 @@ import { deliveryBody } from '../../../helpers/orders.js';
 import { placePaidOrderOf } from '../../../helpers/payments.js';
 import { refundsOf, withStripeOutOfReach } from '../../../helpers/stripe.js';
 import { whileLocked } from '../../../helpers/variants.js';
+import { journalsOf } from '../../../helpers/returnLog.js';
 
 // the buyer withdraws from the contract from their account: POST /api/orders/:orderId/withdrawal
 // makes the statement of withdrawal (the whole of what is left or the units named), for a paid order
@@ -185,19 +186,26 @@ describe('POST /api/orders/:orderId/withdrawal for a paid order that was not sen
     expect(notice.text).toContain(shopSettings().emailReplyTo);
     expect(own.some((mail) => mail.subject.includes('is closed'))).toBe(true);
 
-    // the log names the buyer for the statement and for the money it sent at once: the request was
-    // the buyer's, the system only ran it
-    const events = await asAdmin((tx) =>
-      tx.adminAuditLog.findMany({
-        where: { entityType: 'order', entityId: orderId },
-        select: { event: true, actorId: true, actorRole: true },
-        orderBy: { id: 'asc' },
-      }),
-    );
-    expect(events).toEqual([
-      { event: 'return.create', actorId: buyer.id, actorRole: 'USER' },
-      { event: 'return.refund', actorId: buyer.id, actorRole: 'USER' },
+    // every step is the buyer's, the money it sent at once and its end too: the request was the
+    // buyer's, the system only ran it. Nothing of it is in the admin or the system log
+    const journals = await journalsOf(orderId);
+    expect(journals).toMatchObject({ admin: [], system: [] });
+    expect(journals.steps.map((step) => step.event)).toEqual([
+      'return.create',
+      'return.receive',
+      'return.order_status',
+      'return.refund',
+      'return.refund_settled',
+      'return.finish',
     ]);
+    for (const step of journals.steps) {
+      expect(step).toMatchObject({
+        actorId: buyer.id,
+        actorRole: 'USER',
+        ip: expect.any(String),
+        userAgent: expect.any(String),
+      });
+    }
     const money = await asAdmin((tx) =>
       tx.moneyLog.findMany({
         where: { orderId, event: 'money.refund' },
@@ -577,9 +585,8 @@ describe('POST /api/orders/:orderId/withdrawal for a sent order', () => {
     expect(admins.json().returns).toHaveLength(1);
   });
 
-  // the journal of the admins is never cleaned: the words of the buyer and their parcel stay on
-  // the statement, which is cleaned after its term
-  it('keeps the words of the buyer and the number of the parcel out of the journal of the admins', async () => {
+  // the words of the buyer and the number of the parcel stay on the statement and the parcel
+  it('keeps the words of the buyer and the number of the parcel out of the journals', async () => {
     const product = await newProduct();
     const { orderId } = await order([{ item: product, quantity: 1 }], 'shipped');
     const returnId: number = (
@@ -591,25 +598,15 @@ describe('POST /api/orders/:orderId/withdrawal for a sent order', () => {
       trackingUrl: 'https://track.example.com/JD0146000999',
     });
 
-    const lines = await asAdmin((tx) =>
-      tx.adminAuditLog.findMany({
-        where: { entityType: 'order', entityId: orderId },
-        select: { event: true, meta: true },
-        orderBy: { id: 'asc' },
-      }),
-    );
+    const { steps, admin: adminLines } = await journalsOf(orderId);
 
-    expect(lines.map((line) => line.event)).toEqual(['return.create', 'return.proof_provide']);
-    const text = JSON.stringify(lines);
+    expect(adminLines).toEqual([]);
+    expect(steps.map((step) => step.event)).toEqual(['return.create', 'return.proof_provide']);
+    const text = JSON.stringify(steps);
     expect(text).not.toContain('It does not fit my sister.');
     expect(text).not.toContain('JD0146000999');
-    expect(lines[0]!.meta).toEqual(
-      expect.arrayContaining([{ field: 'described', old: null, new: true }]),
-    );
-    expect(lines[1]!.meta).toEqual([
-      { field: 'returnId', old: null, new: returnId },
-      { field: 'proof', old: null, new: { carrier: 'DHL' } },
-    ]);
+    expect(steps[0]!.said).toMatchObject({ described: true });
+    expect(steps[1]!.said).toEqual({ shipmentId: expect.any(Number), carrier: 'DHL' });
   });
 
   it('records the proof of the parcel, lets the buyer correct it, and stops when the shop confirms it', async () => {

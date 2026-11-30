@@ -14,6 +14,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { placeOrderOf } from '../../../helpers/orders.js';
+import { journalsOf, stepOf } from '../../../helpers/returnLog.js';
 
 // the parcel the goods go back to the shop in, as an admin confirms it: POST
 // /api/returns/:returnId/proof/confirm says who paid the carrier (the shop, cost, or the buyer,
@@ -74,16 +75,8 @@ async function statement() {
   return { orderId, returnId: made.json().id as number, rowId: made.json().items[0].id as number };
 }
 
-const auditOf = (orderId: number, event: string) =>
-  asAdmin((tx) =>
-    tx.adminAuditLog.findMany({
-      where: { entityType: 'order', entityId: orderId, event },
-      select: { meta: true },
-    }),
-  );
-
 describe('POST /api/returns/:returnId/proof/confirm with the sums of the parcel', () => {
-  it('sets what the buyer paid from the receipt, in the card and in the admin log', async () => {
+  it('sets what the buyer paid from the receipt, in the card and in its step', async () => {
     const { orderId, returnId } = await statement();
 
     const res = await post(`/api/returns/${returnId}/proof/confirm`, { buyerPaid: 6.5 });
@@ -97,9 +90,16 @@ describe('POST /api/returns/:returnId/proof/confirm with the sums of the parcel'
         confirmedBy: expect.objectContaining({ id: admin.id }),
       }),
     ]);
-    const [line] = await auditOf(orderId, 'return.proof_confirm');
-    expect(JSON.stringify(line!.meta)).toContain('"field":"buyerPaid"');
-    expect(JSON.stringify(line!.meta)).toContain('6.5');
+    const journals = await journalsOf(orderId);
+    expect(journals.admin.at(-1)).toEqual([
+      'return.proof_confirm',
+      admin.id,
+      ['return.proof_confirm'],
+    ]);
+    expect(stepOf(journals.steps, 'return.proof_confirm').said).toEqual({
+      shipmentId: res.json().parcels[0].id,
+      buyerPaid: 6.5,
+    });
   });
 
   it('writes what the shop paid the carrier as the cost of the parcel, with no sum of the buyer', async () => {
@@ -111,8 +111,10 @@ describe('POST /api/returns/:returnId/proof/confirm with the sums of the parcel'
     expect(res.json().parcels).toEqual([
       expect.objectContaining({ direction: 'to_shop', cost: 4, buyerPaid: null }),
     ]);
-    const [line] = await auditOf(orderId, 'return.proof_confirm');
-    expect(JSON.stringify(line!.meta)).toContain('"field":"cost"');
+    expect(stepOf((await journalsOf(orderId)).steps, 'return.proof_confirm').said).toEqual({
+      shipmentId: res.json().parcels[0].id,
+      moneyLogIds: [expect.any(Number)],
+    });
   });
 
   it('asks the sum of the buyer when the shop pays the way back and did not pay the carrier (400), and takes no two sums (400)', async () => {
@@ -168,7 +170,7 @@ describe('POST /api/returns/:returnId/receive with the parcel', () => {
     expect(res.json().parcels).toEqual([]);
   });
 
-  it('confirms a parcel nobody told of in the same step, and keeps its number out of the admin log', async () => {
+  it('confirms a parcel nobody told of in the same step, and keeps its number out of the journals', async () => {
     const { orderId, returnId, rowId } = await statement();
 
     const res = await post(`/api/returns/${returnId}/receive`, {
@@ -187,11 +189,14 @@ describe('POST /api/returns/:returnId/receive with the parcel', () => {
         confirmedBy: expect.objectContaining({ id: admin.id }),
       }),
     ]);
-    const [line] = await auditOf(orderId, 'return.receive');
-    const text = JSON.stringify(line!.meta);
-    expect(text).toContain('"field":"parcel"');
-    expect(text).toContain('DHL');
-    expect(text).not.toContain('JD0146000555');
+    // one action of the admin, its steps in order (all the goods are back); the number stays on the parcel
+    const journals = await journalsOf(orderId);
+    expect(journals.admin.at(-1)).toEqual([
+      'return.receive',
+      admin.id,
+      ['return.proof_confirm', 'return.receive', 'return.order_status'],
+    ]);
+    expect(JSON.stringify(journals.steps)).not.toContain('JD0146000555');
   });
 
   it('takes the cost the shop paid for the parcel in the same step', async () => {
