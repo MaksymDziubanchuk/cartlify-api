@@ -1,3 +1,4 @@
+import type { Texts, TextsInput, TextsPatch } from '@helpers/texts.js';
 import type { WithdrawalRuleName } from '@helpers/withdrawal.js';
 import type { CategoryId, IdParam, UserId } from 'types/ids.js';
 import type { Role } from 'types/user.js';
@@ -13,6 +14,8 @@ export interface GetAllCategoriesQueryDto {
 
 export interface FindAllCategoriesDto {
   limit: number;
+  // what the answer shows of the texts: the language of the request, or every language
+  view: 'buyer' | 'admin';
   cursor?: string;
 
   search?: string;
@@ -21,9 +24,10 @@ export interface FindAllCategoriesDto {
 
 export interface CategoryResponseDto {
   id: CategoryId;
-  name: string;
+  // the language of the request for a buyer, every language for admin and root
+  name: string | Texts;
   slug?: string;
-  description?: string;
+  description?: string | Texts;
   parentId?: CategoryId;
   // the picture of the category in three sizes, null without one
   imageUrls: ProductImagesUrls | null;
@@ -58,9 +62,10 @@ export interface CategoryTreeResponseDto {
 }
 
 export interface CreateCategoryBodyDto {
-  name: string;
+  // a text of the language of the shop, or of several languages (src/helpers/texts.ts)
+  name: TextsInput;
   slug: string;
-  description?: string;
+  description?: TextsInput;
   parentId?: CategoryId;
   // one of the rules of withdrawal, or none (the category follows the one above); checked by the service
   withdrawal?: string | null;
@@ -78,9 +83,10 @@ export interface UpdateCategoryParamsDto {
 }
 
 export interface UpdateCategoryBodyDto {
-  name?: string;
+  // the languages given are put in or replaced, null takes one out (mergeTexts)
+  name?: TextsPatch;
   slug?: string;
-  description?: string;
+  description?: TextsPatch | null;
   parentId?: CategoryId;
   // one of the rules, or null (empty) to follow the category above; checked by the service
   withdrawal?: string | null;

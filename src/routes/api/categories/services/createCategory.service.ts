@@ -3,6 +3,7 @@ import { getPgMessage, prisma } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { AppError, ConflictError, InternalError, isAppError } from '@utils/errors.js';
+import { asTexts } from '@helpers/texts.js';
 import { normalizeCreateCategoryInput } from './helpers/index.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import { parseWithdrawalRule } from '@helpers/withdrawal.js';
@@ -54,7 +55,7 @@ export async function createCategory({
         data: {
           name: nameNorm,
           slug: slugNorm,
-          description: descriptionNorm,
+          description: descriptionNorm ?? Prisma.DbNull,
           parentId: parentIdNorm,
           withdrawal: withdrawalNorm,
         },
@@ -87,9 +88,9 @@ export async function createCategory({
     // map db row into api dto
     return {
       id: created.id,
-      name: created.name,
+      name: asTexts(created.name) ?? {},
       slug: created.slug,
-      ...(created.description ? { description: created.description } : {}),
+      ...(created.description ? { description: asTexts(created.description)! } : {}),
       ...(created.parentId ? { parentId: created.parentId } : {}),
       // a new category has no picture, it comes with PUT /api/categories/{categoryId}/image
       imageUrls: null,

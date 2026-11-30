@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { getPgMessage, prisma } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
+import { asTexts, mergeTexts } from '@helpers/texts.js';
 import { parseWithdrawalRule } from '@helpers/withdrawal.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 
@@ -88,9 +89,16 @@ export async function updateCategory({
 
       // build update payload only for provided fields
       const data: Prisma.CategoryUpdateInput = {
-        ...(name !== undefined ? { name: nameNorm! } : {}),
+        ...(name !== undefined ? { name: mergeTexts(asTexts(before.name), nameNorm!) } : {}),
         ...(slug !== undefined ? { slug: slugNorm! } : {}),
-        ...(description !== undefined ? { description: descriptionNorm ?? null } : {}),
+        ...(description !== undefined
+          ? {
+              description:
+                descriptionNorm == null
+                  ? Prisma.DbNull
+                  : mergeTexts(asTexts(before.description), descriptionNorm),
+            }
+          : {}),
         ...(parentId !== undefined ? { parentId: parentIdNorm ?? null } : {}),
         ...(withdrawalNorm !== undefined ? { withdrawal: withdrawalNorm } : {}),
       };
@@ -165,9 +173,9 @@ export async function updateCategory({
 
     return {
       id: updated.id,
-      name: updated.name,
+      name: asTexts(updated.name) ?? {},
       slug: updated.slug,
-      ...(updated.description != null ? { description: updated.description } : {}),
+      ...(updated.description != null ? { description: asTexts(updated.description)! } : {}),
       ...(updated.parentId != null ? { parentId: updated.parentId } : {}),
       imageUrls: categoryImageUrlsOf(updated.imageUrl),
       withdrawal: updated.withdrawal,

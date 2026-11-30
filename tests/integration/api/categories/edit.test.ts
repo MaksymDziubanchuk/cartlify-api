@@ -95,9 +95,9 @@ describe('PATCH /api/categories/:categoryId', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({
       id: category.id,
-      name: `Renamed ${tag}`,
+      name: { en: `Renamed ${tag}` },
       slug: `renamed-${tag}`,
-      description: 'A new description.',
+      description: { en: 'A new description.' },
     });
     const lines = await asAdmin((tx) =>
       tx.adminAuditLog.findMany({
@@ -109,9 +109,9 @@ describe('PATCH /api/categories/:categoryId', () => {
       {
         actorId: admin.id,
         meta: [
-          { field: 'name', old: before.name, new: `Renamed ${tag}` },
+          { field: 'name', old: before.name, new: { en: `Renamed ${tag}` } },
           { field: 'slug', old: before.slug, new: `renamed-${tag}` },
-          { field: 'description', old: before.description, new: 'A new description.' },
+          { field: 'description', old: before.description, new: { en: 'A new description.' } },
         ],
       },
     ]);

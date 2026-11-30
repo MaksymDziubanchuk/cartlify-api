@@ -1,6 +1,7 @@
 import { BadRequestError } from '@utils/errors.js';
 import { toNumberSafe, toStringSafe } from '@helpers/safeNormalizer.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
+import { shownText, textsOf, type TextsInput, type TextsPatch } from '@helpers/texts.js';
 
 import { fileStorage } from '@providers/files/index.js';
 
@@ -16,22 +17,26 @@ export const categoryImageUrlsOf = (imageUrl: string | null): ProductImagesUrls 
   imageUrl && fileStorage.isOwnUrl(imageUrl) ? fileStorage.imageUrls(imageUrl, 'product') : null;
 
 // the answer for a row of a category: the nullable columns are left out, the picture is its sizes
-export function categoryResponseOf(row: {
-  id: number;
-  name: string;
-  slug: string;
-  description: string | null;
-  parentId: number | null;
-  imageUrl: string | null;
-  withdrawal: WithdrawalRuleName | null;
-  createdAt: Date;
-  updatedAt: Date;
-}): CategoryResponseDto {
+export function categoryResponseOf(
+  row: {
+    id: number;
+    name: unknown;
+    slug: string;
+    description: unknown;
+    parentId: number | null;
+    imageUrl: string | null;
+    withdrawal: WithdrawalRuleName | null;
+    createdAt: Date;
+    updatedAt: Date;
+  },
+  view: 'buyer' | 'admin' = 'admin',
+): CategoryResponseDto {
+  const description = shownText(row.description, view);
   return {
     id: row.id as any,
-    name: row.name,
+    name: shownText(row.name, view) ?? '',
     slug: row.slug,
-    ...(row.description != null ? { description: row.description } : {}),
+    ...(description ? { description } : {}),
     ...(row.parentId != null ? { parentId: row.parentId as any } : {}),
     imageUrls: categoryImageUrlsOf(row.imageUrl),
     withdrawal: row.withdrawal,
@@ -67,10 +72,11 @@ export function normalizeCreateCategoryInput(args: {
   description?: unknown;
   parentId?: unknown;
 }) {
-  // normalize required name
-  const nameRaw = toStringSafe(args.name);
-  const nameNorm = typeof nameRaw === 'string' ? nameRaw.trim() : '';
-  if (!nameNorm.length) throw new BadRequestError('CATEGORY_NAME_INVALID');
+  // the required name, of several languages (src/helpers/texts.ts)
+  if (typeof args.name === 'string' && !args.name.trim()) {
+    throw new BadRequestError('CATEGORY_NAME_INVALID');
+  }
+  const nameNorm = textsOf(args.name as TextsInput);
 
   // normalize required slug
   const slugRaw = toStringSafe(args.slug);
@@ -80,10 +86,11 @@ export function normalizeCreateCategoryInput(args: {
   const slugNorm = slugifyLoose(slugTrim);
   if (!slugNorm.length) throw new BadRequestError('CATEGORY_SLUG_INVALID');
 
-  // normalize optional description
-  const descriptionRaw = args.description != null ? toStringSafe(args.description) : undefined;
-  const descriptionTrim = typeof descriptionRaw === 'string' ? descriptionRaw.trim() : '';
-  const descriptionNorm = descriptionTrim.length ? descriptionTrim : null;
+  // the optional description; an empty one is none
+  const descriptionNorm =
+    args.description == null || (typeof args.description === 'string' && !args.description.trim())
+      ? null
+      : textsOf(args.description as TextsInput);
 
   // normalize optional parent id
   const parentIdRaw = args.parentId != null ? toNumberSafe(args.parentId) : undefined;
@@ -107,29 +114,19 @@ export function normalizeUpdateCategoryInput(args: {
   description?: unknown;
   parentId?: unknown;
 }) {
-  // normalize optional scalars
-  const nameRaw = args.name !== undefined ? toStringSafe(args.name) : undefined;
+  // normalize optional scalars; the texts are merged with the ones of the category when written
+  // (updateCategory.service.ts, mergeTexts)
   const slugRaw = args.slug !== undefined ? toStringSafe(args.slug) : undefined;
-
-  const descriptionRaw =
-    args.description === null
-      ? null
-      : args.description !== undefined
-        ? toStringSafe(args.description)
-        : undefined;
-
-  const nameNorm = typeof nameRaw === 'string' ? nameRaw.trim() : undefined;
+  const nameNorm = args.name as TextsPatch | undefined;
 
   const slugTrim = typeof slugRaw === 'string' ? slugRaw.trim() : undefined;
   const slugNorm = slugTrim !== undefined ? slugifyLoose(slugTrim) : undefined;
 
-  const descriptionTrim = typeof descriptionRaw === 'string' ? descriptionRaw.trim() : undefined;
+  // null or an empty text takes the description out
   const descriptionNorm =
-    descriptionRaw === null
+    args.description === null || (typeof args.description === 'string' && !args.description.trim())
       ? null
-      : descriptionTrim !== undefined
-        ? descriptionTrim || null
-        : undefined;
+      : (args.description as TextsPatch | undefined);
 
   // normalize optional parent id with explicit clear
   const parentIdNorm =
@@ -140,7 +137,10 @@ export function normalizeUpdateCategoryInput(args: {
         : undefined;
 
   // validate optional name
-  if (args.name !== undefined && (!nameNorm || !nameNorm.length)) {
+  if (
+    args.name !== undefined &&
+    (args.name === null || (typeof args.name === 'string' && !args.name.trim()))
+  ) {
     throw new BadRequestError('CATEGORY_NAME_INVALID');
   }
 

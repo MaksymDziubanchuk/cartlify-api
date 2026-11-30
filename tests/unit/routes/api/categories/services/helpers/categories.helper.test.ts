@@ -49,9 +49,9 @@ describe('normalizeCreateCategoryInput', () => {
         parentId: 2,
       }),
     ).toEqual({
-      nameNorm: 'Desk Lamps',
+      nameNorm: { en: 'Desk Lamps' },
       slugNorm: 'desk-lamps',
-      descriptionNorm: 'For work',
+      descriptionNorm: { en: 'For work' },
       parentIdNorm: 2,
     });
   });
