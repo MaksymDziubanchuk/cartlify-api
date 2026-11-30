@@ -76,7 +76,7 @@ describe('POST /api/admin/attribute-groups', () => {
     const res = await send(who(), 'POST', '/api/admin/attribute-groups', { name: `  ${name} ` });
 
     expect(res.statusCode).toBe(201);
-    expect(res.json()).toMatchObject({ name, attributesCount: 0 });
+    expect(res.json()).toMatchObject({ name: { en: name }, attributesCount: 0 });
     expect(res.json().position).toBeGreaterThan(last.position);
   });
 
@@ -162,12 +162,16 @@ describe('PATCH /api/admin/attribute-groups/:groupId', () => {
     });
 
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ id: group.id, name: 'New name', position: group.position });
+    expect(res.json()).toMatchObject({
+      id: group.id,
+      name: { en: 'New name' },
+      position: group.position,
+    });
     expect(await auditLinesOf(group.id, 'attribute_group.update')).toEqual([
       {
         actorId: admin.id,
         action: 'OTHER',
-        meta: [{ field: 'name', old: group.name, new: 'New name' }],
+        meta: [{ field: 'name', old: { en: group.name }, new: { en: 'New name' } }],
       },
     ]);
   });
@@ -218,7 +222,7 @@ describe('DELETE /api/admin/attribute-groups/:groupId', () => {
       {
         actorId: admin.id,
         action: 'OTHER',
-        meta: [{ field: 'name', old: group.name, new: null }],
+        meta: [{ field: 'name', old: { en: group.name }, new: null }],
       },
     ]);
   });

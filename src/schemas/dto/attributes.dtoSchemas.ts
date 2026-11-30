@@ -8,12 +8,13 @@ import {
   UNIT_MAX,
 } from '@helpers/attributeFields.js';
 import { MAX_ID, idPathParam } from '@schemas/idPathParam.js';
+import { textsInputSchema } from '@schemas/textsFields.js';
 
 // the names, the unit, the colour and the settings of a number are checked by the service, which
 // names a wrong one with a code of its own and `details.fields`; the schemas hold the types and the
 // enum of the types of a characteristic
 
-const nameDescription = `The name, kept trimmed, up to ${DIRECTORY_NAME_MAX} signs, one in its scope with the letter case ignored.`;
+const nameDescription = `The name, in each language kept trimmed, up to ${DIRECTORY_NAME_MAX} signs, one in its scope in each language with the letter case ignored.`;
 
 const typeField = {
   type: 'string',
@@ -72,7 +73,7 @@ const groupCreateBody = {
   $id: 'attributeGroupCreateBodySchema',
   type: 'object',
   additionalProperties: false,
-  properties: { name: { type: 'string', description: nameDescription } },
+  properties: { name: textsInputSchema({ description: nameDescription }) },
   required: ['name'],
 } as const;
 
@@ -80,7 +81,7 @@ const groupUpdateBody = {
   $id: 'attributeGroupUpdateBodySchema',
   type: 'object',
   additionalProperties: false,
-  properties: { name: { type: 'string', description: nameDescription } },
+  properties: { name: textsInputSchema({ description: nameDescription, patch: true }) },
 } as const;
 
 const groupResponse = {
@@ -89,7 +90,11 @@ const groupResponse = {
   additionalProperties: false,
   properties: {
     id: { type: 'integer' },
-    name: { type: 'string' },
+    name: {
+      type: 'object',
+      additionalProperties: { type: 'string' },
+      description: 'Every language of the name.',
+    },
     position: { type: 'integer', description: 'The place of the group in the card, from 1.' },
     attributesCount: { type: 'integer', description: 'How many characteristics it has.' },
   },
@@ -137,7 +142,7 @@ const attributeCreateBody = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    name: { type: 'string', description: nameDescription },
+    name: textsInputSchema({ description: nameDescription }),
     type: typeField,
     groupId: {
       ...idField,
@@ -153,7 +158,7 @@ const attributeUpdateBody = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    name: { type: 'string', description: nameDescription },
+    name: textsInputSchema({ description: nameDescription, patch: true }),
     type: {
       ...typeField,
       description:
@@ -170,14 +175,25 @@ const attributeUpdateBody = {
 
 const attributeFields = {
   id: { type: 'integer' },
-  name: { type: 'string' },
+  name: {
+    type: 'object',
+    additionalProperties: { type: 'string' },
+    description: 'Every language of the name.',
+  },
   type: typeField,
   unit: { type: ['string', 'null'] },
   groupId: { type: 'integer' },
   group: {
     type: 'object',
     additionalProperties: false,
-    properties: { id: { type: 'integer' }, name: { type: 'string' } },
+    properties: {
+      id: { type: 'integer' },
+      name: {
+        type: 'object',
+        additionalProperties: { type: 'string' },
+        description: 'Every language of the name.',
+      },
+    },
     required: ['id', 'name'],
   },
   position: { type: 'integer', description: 'The place in its group, from 1.' },
@@ -253,7 +269,7 @@ const optionCreateBody = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    name: { type: 'string', description: nameDescription },
+    name: textsInputSchema({ description: nameDescription }),
     colorCode: {
       type: ['string', 'null'],
       description: `For a swatch of a colour on the storefront: ${COLOR_PATTERN.source.replace('^', '').replace('$', '')} as #RRGGBB, kept in small letters.`,
@@ -266,7 +282,10 @@ const optionUpdateBody = {
   $id: 'attributeOptionUpdateBodySchema',
   type: 'object',
   additionalProperties: false,
-  properties: optionCreateBody.properties,
+  properties: {
+    ...optionCreateBody.properties,
+    name: textsInputSchema({ description: nameDescription, patch: true }),
+  },
 } as const;
 
 const optionReplaceBody = {
@@ -302,7 +321,11 @@ const optionReplaceResponse = {
 const optionFields = {
   id: { type: 'integer' },
   attributeId: { type: 'integer' },
-  name: { type: 'string' },
+  name: {
+    type: 'object',
+    additionalProperties: { type: 'string' },
+    description: 'Every language of the name.',
+  },
   position: { type: 'integer', description: 'The place among the values, from 1.' },
   colorCode: { type: ['string', 'null'] },
   createdAt: { type: 'string', format: 'date-time' },

@@ -4,7 +4,8 @@ import {
   checkAttributeSettings,
   checkOrderIds,
   normalizeColor,
-  normalizeDirectoryName,
+  directoryNameOf,
+  directoryNamePatchOf,
   normalizeUnit,
 } from '@helpers/attributeFields.js';
 
@@ -13,26 +14,55 @@ import { thrownBy } from '../../helpers/errors.js';
 // the values of the directory of characteristics: names, the unit, the colour of a value, the
 // settings of a number and the order of a scope
 
-describe('normalizeDirectoryName', () => {
-  it('trims a name and keeps one of 100 signs', () => {
-    expect(normalizeDirectoryName('  Screen  ', 'ATTRIBUTE_GROUP')).toBe('Screen');
-    expect(normalizeDirectoryName('x'.repeat(100), 'ATTRIBUTE')).toHaveLength(100);
+// a name of several languages (src/helpers/texts.ts): a plain text is the language of the shop
+// (en in the unit tests, tests/helpers/shopSettings.ts)
+describe('directoryNameOf', () => {
+  it('trims a name and keeps one of 100 signs in each language', () => {
+    expect(directoryNameOf('  Screen  ', 'ATTRIBUTE_GROUP')).toEqual({ en: 'Screen' });
+    expect(directoryNameOf({ en: 'x'.repeat(100), uk: ' Екран ' }, 'ATTRIBUTE')).toEqual({
+      en: 'x'.repeat(100),
+      uk: 'Екран',
+    });
   });
 
   it('counts the signs a person sees, not the code units', () => {
-    expect(normalizeDirectoryName('\u{1F600}'.repeat(100), 'ATTRIBUTE')).toHaveLength(200);
+    expect(directoryNameOf('\u{1F600}'.repeat(100), 'ATTRIBUTE').en).toHaveLength(200);
   });
 
-  it.each([['   '], [''], [null], [undefined], [5], ['x'.repeat(101)]])(
-    'refuses %p with the code of its kind and names the field',
-    (value) => {
-      expect(thrownBy(() => normalizeDirectoryName(value, 'ATTRIBUTE_OPTION'))).toMatchObject({
-        statusCode: 400,
-        errorCode: 'ATTRIBUTE_OPTION_FIELDS_INVALID',
-        details: { fields: ['name'] },
-      });
-    },
-  );
+  it('refuses a new name without the language of the shop', () => {
+    expect(thrownBy(() => directoryNameOf({ uk: 'Екран' }, 'ATTRIBUTE'))).toMatchObject({
+      errorCode: 'TEXT_SHOP_LOCALE_REQUIRED',
+    });
+  });
+
+  it('takes null for a language only in a change', () => {
+    expect(directoryNamePatchOf({ uk: null, en: 'Screen' }, 'ATTRIBUTE')).toEqual({
+      uk: null,
+      en: 'Screen',
+    });
+    expect(thrownBy(() => directoryNameOf({ uk: null, en: 'Screen' }, 'ATTRIBUTE'))).toMatchObject({
+      errorCode: 'ATTRIBUTE_FIELDS_INVALID',
+    });
+  });
+
+  it.each([
+    ['   '],
+    [''],
+    [null],
+    [undefined],
+    [5],
+    ['x'.repeat(101)],
+    [{}],
+    [{ en: '' }],
+    [{ english: 'x' }],
+    [{ en: 'x'.repeat(101) }],
+  ])('refuses %p with the code of its kind and names the field', (value) => {
+    expect(thrownBy(() => directoryNameOf(value, 'ATTRIBUTE_OPTION'))).toMatchObject({
+      statusCode: 400,
+      errorCode: 'ATTRIBUTE_OPTION_FIELDS_INVALID',
+      details: { fields: ['name'] },
+    });
+  });
 });
 
 describe('normalizeUnit', () => {

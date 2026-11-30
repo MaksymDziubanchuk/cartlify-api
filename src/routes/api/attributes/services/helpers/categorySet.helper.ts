@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 
 import type { Tx } from './directory.helper.js';
+import { requestText } from '@helpers/texts.js';
 
 // how far up the tree the walk goes: a guard against a loop the database does not let in
 const CATEGORY_DEPTH_MAX = 50;
@@ -40,9 +41,11 @@ export async function requiredAttributesOf(
     .map((row) => row.attributeId);
   if (!required.length) return [];
 
-  return tx.attribute.findMany({
+  // the names in the language of the request: they go into a refusal the admin reads
+  const rows = await tx.attribute.findMany({
     where: { id: { in: required } },
     select: { id: true, name: true },
     orderBy: { id: 'asc' },
   });
+  return rows.map((row) => ({ id: row.id, name: requestText(row.name) ?? '' }));
 }

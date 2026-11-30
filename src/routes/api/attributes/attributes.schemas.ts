@@ -20,11 +20,11 @@ const orderMismatch =
   '`ORDER_IDS_MISMATCH`: the list leaves a row of the scope out, names one that is not of it, or ' +
   'names one twice (`details`: `missing`, `unknown`, `repeated`).';
 
-const groupExample = { id: 2, name: 'Screen', position: 2, attributesCount: 5 };
+const groupExample = { id: 2, name: { en: 'Screen' }, position: 2, attributesCount: 5 };
 const optionExample = {
   id: 14,
   attributeId: 6,
-  name: 'black',
+  name: { en: 'black' },
   position: 1,
   colorCode: '#000000',
   createdAt: '2026-10-31T10:00:00.000Z',
@@ -32,11 +32,11 @@ const optionExample = {
 };
 const attributeExample = {
   id: 6,
-  name: 'Colour',
+  name: { en: 'Colour' },
   type: 'option',
   unit: null,
   groupId: 1,
-  group: { id: 1, name: 'General' },
+  group: { id: 1, name: { en: 'General' } },
   position: 1,
   isMain: true,
   inFilters: true,

@@ -1,18 +1,20 @@
 import { Prisma } from '@prisma/client';
 
-import { prisma } from '@db/client.js';
+import { getPgMessage } from '@db/client.js';
 import type { AuditChange } from '@db/adminAudit.helper.js';
 import {
   ATTRIBUTE_TYPES,
   CHOICE_ATTRIBUTE_TYPES,
   checkAttributeSettings,
   checkOrderIds,
-  normalizeDirectoryName,
+  directoryNameOf,
+  directoryNamePatchOf,
   normalizeUnit,
   type AttributeType,
 } from '@helpers/attributeFields.js';
 import { likePattern } from '@helpers/likePattern.js';
 import { decimalToNumber } from '@helpers/safeNormalizer.js';
+import { asTexts, givenTextsOf, mergeTexts, sameTexts, type Texts } from '@helpers/texts.js';
 import { BadRequestError, ConflictError, NotFoundError } from '@utils/errors.js';
 
 import {
@@ -20,7 +22,7 @@ import {
   attributeSelect,
   inAdminTx,
   isForeignKeyViolation,
-  isUniqueViolationOn,
+  rowNamed,
   lockRow,
   logDirectory,
   mapAttributeRow,
@@ -55,22 +57,12 @@ const FIELDS = [
   'maxValue',
 ] as const;
 
-// the characteristic that holds a name already (letter case ignored), another than skipId
-async function attributeNamed(name: string, skipId?: number): Promise<number | null> {
-  const rows = await prisma.$queryRaw<{ id: number }[]>(Prisma.sql`
-    SELECT id FROM cartlify.attributes
-    WHERE lower(name) = lower(${name})
-      ${skipId === undefined ? Prisma.empty : Prisma.sql`AND id <> ${skipId}`}
-    LIMIT 1
-  `);
+// the characteristic that holds one of the names given in its language, the trigger of the table
+// refused the write for it
+const nameTaken = (names: Texts | undefined, skipId?: number) => async (err: unknown) => {
+  if (names === undefined || getPgMessage(err) !== 'ATTRIBUTE_NAME_TAKEN') return null;
 
-  return rows[0]?.id ?? null;
-}
-
-const nameTaken = (name: string | undefined, skipId?: number) => async (err: unknown) => {
-  if (name === undefined || !isUniqueViolationOn(err, 'attributes_name_uidx')) return null;
-
-  const attributeId = await attributeNamed(name, skipId);
+  const attributeId = await rowNamed('attributes', names, skipId);
   return attributeId === null ? null : new ConflictError('ATTRIBUTE_NAME_TAKEN', { attributeId });
 };
 
@@ -103,7 +95,7 @@ export async function createAttribute(
   actor: AttributeActorDto & { body: unknown },
 ): Promise<AttributeDto> {
   const b = isRecord(actor.body) ? actor.body : {};
-  const name = normalizeDirectoryName(b.name, 'ATTRIBUTE');
+  const name = directoryNameOf(b.name, 'ATTRIBUTE');
   const type = typeOf(b.type);
   const unit = b.unit === undefined ? null : normalizeUnit(b.unit);
   const isMain = b.isMain === true;
@@ -165,7 +157,8 @@ export async function listAttributes(
   actor: AttributeActorDto & AttributesListQueryDto,
 ): Promise<AttributesListResponseDto> {
   const filters: Prisma.Sql[] = [Prisma.sql`TRUE`];
-  if (actor.q) filters.push(Prisma.sql`a.name ILIKE ${likePattern(actor.q)}`);
+  if (actor.q)
+    filters.push(Prisma.sql`cartlify.texts_search(a.name) ILIKE ${likePattern(actor.q)}`);
   if (actor.groupId !== undefined) filters.push(Prisma.sql`a."groupId" = ${actor.groupId}`);
   if (actor.type) filters.push(Prisma.sql`a.type = ${actor.type}::cartlify."AttributeType"`);
 
@@ -226,7 +219,7 @@ export async function updateAttribute(
   const b = isRecord(actor.body) ? actor.body : {};
   if (!FIELDS.some((key) => b[key] !== undefined)) throw new BadRequestError('NO_FIELDS_TO_UPDATE');
 
-  const name = b.name !== undefined ? normalizeDirectoryName(b.name, 'ATTRIBUTE') : undefined;
+  const patch = b.name !== undefined ? directoryNamePatchOf(b.name, 'ATTRIBUTE') : undefined;
   const unit = b.unit !== undefined ? normalizeUnit(b.unit) : undefined;
   const newType = b.type !== undefined ? typeOf(b.type) : undefined;
 
@@ -289,7 +282,7 @@ export async function updateAttribute(
       if (groupId !== before.groupId) await assertGroupExists(tx, groupId);
 
       const next = {
-        name: name ?? before.name,
+        name: patch === undefined ? before.name : mergeTexts(asTexts(before.name), patch),
         type,
         unit: unit === undefined ? before.unit : unit,
         groupId,
@@ -310,7 +303,9 @@ export async function updateAttribute(
         minValue: before.minValue === null ? null : decimalToNumber(before.minValue),
         maxValue: before.maxValue === null ? null : decimalToNumber(before.maxValue),
       };
-      const changed = FIELDS.filter((key) => next[key] !== was[key]);
+      const changed = FIELDS.filter((key) =>
+        key === 'name' ? !sameTexts(asTexts(next.name), asTexts(was.name)) : next[key] !== was[key],
+      );
       if (!changed.length) return mapAttributeRow(before);
 
       const updated = await tx.attribute.update({
@@ -330,7 +325,7 @@ export async function updateAttribute(
 
       return mapAttributeRow(updated);
     },
-    nameTaken(name, actor.attributeId),
+    nameTaken(patch === undefined ? undefined : givenTextsOf(patch), actor.attributeId),
   );
 }
 

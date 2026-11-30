@@ -1,13 +1,15 @@
 import type { Role } from 'types/user.js';
 import type { UserId } from 'types/ids.js';
 import type { AttributeType } from '@helpers/attributeFields.js';
+import type { Texts } from '@helpers/texts.js';
 
 // the directory of characteristics: groups (sections of the tab of a card), characteristics, and
 // the values of a characteristic that is a choice
 
 export interface AttributeGroupDto {
   id: number;
-  name: string;
+  // every language (docs/languages.md): admin and root read and write the directory
+  name: Texts;
   position: number;
   attributesCount: number;
 }
@@ -19,7 +21,8 @@ export interface AttributeGroupsListResponseDto {
 export interface AttributeOptionDto {
   id: number;
   attributeId: number;
-  name: string;
+  // every language (docs/languages.md): admin and root read and write the directory
+  name: Texts;
   position: number;
   colorCode: string | null;
   createdAt: string;
@@ -32,11 +35,12 @@ export interface AttributeOptionsListResponseDto {
 
 export interface AttributeDto {
   id: number;
-  name: string;
+  // every language (docs/languages.md): admin and root read and write the directory
+  name: Texts;
   type: AttributeType;
   unit: string | null;
   groupId: number;
-  group: { id: number; name: string };
+  group: { id: number; name: Texts };
   position: number;
   isMain: boolean;
   inFilters: boolean;

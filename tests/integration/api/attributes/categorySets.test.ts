@@ -122,7 +122,7 @@ describe('GET /api/categories/:categoryId/attributes', () => {
     ]);
     expect(res.json().items[1].attribute).toMatchObject({
       id: b.id,
-      name: b.name,
+      name: { en: b.name },
       type: 'text',
       group: { id: second.id },
     });
