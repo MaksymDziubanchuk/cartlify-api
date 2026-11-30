@@ -27,6 +27,9 @@ export interface SubscribeDto extends NewsletterRequestInfoDto {
   email?: string;
   locale?: string;
   captchaToken?: string;
+  // the language of the request (Accept-Language, src/helpers/locale.ts), for a subscription the
+  // body gives no language of
+  requestLocale?: string;
 }
 
 // the subscription of a person as the profile shows it
@@ -507,7 +510,8 @@ export interface NewsletterSnapshotProductsDto {
 // a block of a category: the category as the shop keeps it; null when it is gone
 export interface NewsletterSnapshotCategoryDto {
   kind: 'category';
-  category: { id: number; name: string; imageUrl: string | null } | null;
+  // the name of every language (docs/languages.md); a mail shows the one of its reader
+  category: { id: number; name: Record<string, string>; imageUrl: string | null } | null;
 }
 
 // What a mail needs of the shop that the content does not hold: for each block of the content, in

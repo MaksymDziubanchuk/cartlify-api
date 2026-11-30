@@ -1,4 +1,5 @@
 import { idPathParam } from '@schemas/idPathParam.js';
+import { LOCALE_CODE_BODY } from '@config/locales.js';
 import {
   NO_LOCALE_FILTER,
   SUBSCRIBERS_DEFAULT_LIMIT,
@@ -35,7 +36,7 @@ const localeBucketSchema = {
     locale: {
       type: ['string', 'null'],
       description:
-        'The language, two small letters. null is the bucket of the subscriptions that have none: ' +
+        'The code of the language (`uk`, `pt-BR`). null is the bucket of the subscriptions that have none: ' +
         'their mails go in the language of the shop, and the page shows it as "shop language".',
     },
     count: { type: 'integer', description: 'How many subscriptions in force have it.' },
@@ -125,9 +126,9 @@ const newslettersSubscribersQuerySchema = {
     },
     locale: {
       type: 'string',
-      pattern: namesPattern(['[a-z]{2}', NO_LOCALE_FILTER]),
+      pattern: namesPattern([LOCALE_CODE_BODY, NO_LOCALE_FILTER]),
       description:
-        `The language of the mails, one or several through commas, two small letters each; ` +
+        `The language of the mails, one or several through commas, each a code of a language (\`uk\`, \`pt-BR\`); ` +
         `\`${NO_LOCALE_FILTER}\` stands for the subscriptions that have no language. Every language ` +
         'unless given.',
     },

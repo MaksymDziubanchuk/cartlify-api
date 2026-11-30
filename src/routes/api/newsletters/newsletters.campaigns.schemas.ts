@@ -340,7 +340,8 @@ const patchCampaignSchema = {
       description:
         CONTENT_ERRORS +
         ' `NEWSLETTER_CONTENT_INCOMPLETE`: the campaign is scheduled and the new content could not ' +
-        'go out (`details.missing` as when it is scheduled); a draft may be unfinished.',
+        'go out (`details.missing` as when it is scheduled); a draft may be unfinished. ' +
+        '`SHOP_LOCALE_NOT_SET`: root has not set the language of the shop yet (GET /api/shop-settings, `shopLocale` null). ',
       $ref: 'errorResponseSchema#',
     },
     404: {
@@ -456,6 +457,7 @@ const postScheduleCampaignSchema = {
     },
     400: {
       description:
+        '`SHOP_LOCALE_NOT_SET`: root has not set the language of the shop yet (GET /api/shop-settings, `shopLocale` null). ' +
         '`NEWSLETTER_SCHEDULE_IN_PAST`: the time is before now (`details`: `scheduledAt`, ' +
         '`now`). `NEWSLETTER_CONTENT_INCOMPLETE`: the campaign cannot go out as it is, ' +
         '`details.missing` lists what is missing as `{ field, locale }` (at least one block; the ' +
@@ -712,6 +714,7 @@ const postTranslateSchema = {
       description:
         '`LOCALE_INVALID`: a language is not one the shop answers in, or is the language of the ' +
         'texts, or is asked twice (`details`: `field`, `locale`). ' +
+        '`SHOP_LOCALE_NOT_SET`: root has not set the language of the shop yet (GET /api/shop-settings, `shopLocale` null). ' +
         '`NEWSLETTER_TRANSLATE_TOO_MUCH_TEXT`: the texts have more than 20000 characters in all ' +
         '(`details`: `limit`, `length`). `VALIDATION_ERROR`: the body has the wrong shape, a limit is ' +
         'passed, or a `key` is used twice.',

@@ -9,7 +9,7 @@ const LOGO_URL = 'https://res.cloudinary.com/cartlify-test/image/upload/v1/test/
 
 const confirmUrl = 'https://shop.test/newsletter/confirm?token=abc123';
 const declineUrl = 'https://shop.test/newsletter/decline?token=abc123';
-const args = { confirmUrl, declineUrl };
+const args = { locale: 'en', confirmUrl, declineUrl };
 
 afterEach(() => {
   jest.useRealTimers();
@@ -181,6 +181,7 @@ describe('buildSubscriptionConfirmTemplate', () => {
 
   it('escapes the links so they cannot break out of the href', () => {
     const { html } = buildSubscriptionConfirmTemplate({
+      locale: 'en',
       confirmUrl: 'https://shop.test/c?a=1&b="><script>alert(1)</script>',
       declineUrl: 'https://shop.test/d?a=1&b="><script>alert(2)</script>',
     });
@@ -211,7 +212,7 @@ describe('buildSubscriptionConfirmTemplate', () => {
     ['"this is not me" link is empty', { confirmUrl, declineUrl: '' }],
     ['"this is not me" link is blank', { confirmUrl, declineUrl: '  ' }],
   ])('refuses to build the mail when the %s', (_case, bad) => {
-    expect(() => buildSubscriptionConfirmTemplate(bad)).toThrow();
+    expect(() => buildSubscriptionConfirmTemplate({ ...args, ...bad })).toThrow();
   });
 
   // the dictionary of the language the subscription asked for (src/locales), English unless told

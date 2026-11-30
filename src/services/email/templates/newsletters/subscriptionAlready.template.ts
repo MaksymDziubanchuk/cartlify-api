@@ -9,7 +9,7 @@ export type SubscriptionAlreadyTemplateArgs = {
   appName?: string;
   logoUrl?: string | null;
   // the language of the subscription that exists, not of the request that came
-  locale?: string;
+  locale: string;
   // the subscription that exists is paused after a spam mark: the mail says so and where to resume
   // it, instead of "you are already subscribed"
   paused?: boolean;
@@ -23,7 +23,7 @@ export function buildSubscriptionAlreadyTemplate(args: SubscriptionAlreadyTempla
 } {
   const appName = args.appName?.trim() || shopSettings().shopName;
   const manageUrl = args.manageUrl?.trim() || '';
-  const locale = args.locale || 'en';
+  const { locale } = args;
   // the words of the mail: those of "you are already subscribed", or of "your subscription is paused"
   const words = args.paused
     ? {

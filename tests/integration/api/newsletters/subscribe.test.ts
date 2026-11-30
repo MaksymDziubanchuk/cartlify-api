@@ -172,6 +172,30 @@ describe('POST /api/newsletters/subscriptions, a guest', () => {
     expectConfirmMail(mails[0], email, 'uk');
   });
 
+  it('takes the language of the request for a guest who names none, the one asked before it', async () => {
+    const quiet = fresh();
+    const asking = fresh();
+    const mails = watchNewsletterMail();
+    const header = { 'accept-language': 'es-ES,es;q=0.9' };
+
+    const fromRequest = await subscribe(withCaptcha({ email: quiet }), { headers: header });
+    const asked = await subscribe(guestBody(asking, 'uk'), { headers: header });
+
+    expect(fromRequest.statusCode).toBe(202);
+    expect(asked.statusCode).toBe(202);
+    expectConfirmMail(
+      mails.find((m) => m.to.includes(quiet)),
+      quiet,
+      'es',
+    );
+    expectConfirmMail(
+      mails.find((m) => m.to.includes(asking)),
+      asking,
+      'uk',
+    );
+    expect((await rowsOf(quiet))[0]).toMatchObject({ locale: 'es' });
+  });
+
   it('accepts a new address, mails the confirmation in the language asked and keeps a request', async () => {
     const email = fresh();
     const mails = watchNewsletterMail();
@@ -382,7 +406,7 @@ describe('POST /api/newsletters/subscriptions, a guest', () => {
         prepare: async (email) => {
           await arrange({ email, locale: null });
         },
-        mail: { kind: 'already', locale: () => shopSettings().shopLocale },
+        mail: { kind: 'already', locale: () => shopSettings().shopLocale ?? '' },
       },
       {
         name: 'a subscription of the form mailed an hour ago',
@@ -992,6 +1016,19 @@ describe('POST /api/newsletters/subscriptions, a signed-in user for their own ad
       ]);
     },
   );
+
+  it('takes the language of the request when the account has none and the body names none', async () => {
+    const without = await createUser();
+    const withLocale = await createUser({ locale: 'uk' });
+    emails.push(without.email, withLocale.email);
+    const header = { 'accept-language': 'de-DE, es;q=0.8' };
+
+    const fromRequest = await subscribe({}, { cookie: accessCookie(without), headers: header });
+    const fromAccount = await subscribe({}, { cookie: accessCookie(withLocale), headers: header });
+
+    expect(fromRequest.json()).toMatchObject({ locale: 'es' });
+    expect(fromAccount.json()).toMatchObject({ locale: 'uk' });
+  });
 
   it('takes the language asked, then the one of the account, then none', async () => {
     const withLocale = await createUser({ locale: 'uk' });

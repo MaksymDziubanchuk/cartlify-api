@@ -21,7 +21,7 @@ const REFUSALS: readonly (readonly [string, () => AppError])[] = [
   // the link was never given, or its subscription is over; the same answer for both
   ['NEWSLETTER_LINK_INVALID', () => new BadRequestError('NEWSLETTER_LINK_INVALID')],
   // the server checks the languages of the shop before it asks; this is the database saying that
-  // a code is not two small letters
+  // a code is not a code of a language (cartlify.locale_code_valid, db/05)
   ['NEWSLETTER_LOCALE_INVALID', () => new BadRequestError('LOCALE_INVALID')],
   // the language of a subscription of the form is changed on the page of its links, of an account
   // in the profile

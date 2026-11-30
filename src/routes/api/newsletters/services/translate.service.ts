@@ -1,7 +1,6 @@
 import type { FastifyBaseLogger } from 'fastify';
 
-import { shopSettings } from '@config/shopSettings.js';
-import { enabledLocaleOf } from '@helpers/locale.js';
+import { enabledLocaleOf, requireShopLocale } from '@helpers/locale.js';
 import { mapWithLimit } from '@helpers/mapWithLimit.js';
 import { newsletterAllowedDomains } from '@helpers/newsletterDomains.js';
 import { NEWSLETTER_TRANSLATE_TOTAL_MAX } from '@schemas/dto/newslettersCampaign.dtoSchemas.js';
@@ -58,7 +57,7 @@ function checkLocales(dto: NewsletterTranslateBodyDto): string {
 
   if (dto.from !== undefined && !exact(dto.from)) throw invalidLocale('from', dto.from);
 
-  const from = dto.from ?? shopSettings().shopLocale;
+  const from = dto.from ?? requireShopLocale();
   const seen = new Set<string>();
 
   dto.to.forEach((code, index) => {

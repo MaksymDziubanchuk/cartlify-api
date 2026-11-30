@@ -1,6 +1,6 @@
 import { Prisma, type NewsletterCampaignStatus as CampaignStatus } from '@prisma/client';
 
-import { shopSettings } from '@config/shopSettings.js';
+import { holdShopLocale, shopSettings } from '@config/shopSettings.js';
 import { tx } from '@db/client.js';
 import { writeNewsletterAuditLog, type AuditChange } from '@db/adminAudit.helper.js';
 import { setUserContext } from '@db/dbContext.service.js';
@@ -42,9 +42,12 @@ type Tx = Prisma.TransactionClient;
 // it does not go out (nobody has the language, the sending takes the language of each person at the
 // start), and it goes again if the language is turned on and someone chooses it, so the campaign is
 // judged by the languages that are on. Asked when a campaign is scheduled and when the text of a
-// scheduled one changes: a scheduled campaign is always one that can go out
-export function assertCampaignComplete(content: NewsletterContentDto): void {
-  const { enabledLocales, shopLocale } = shopSettings();
+// scheduled one changes: a scheduled campaign is always one that can go out. The language of the
+// shop is held until the transaction ends (holdShopLocale): a change of it waits, then finds the
+// campaign among the scheduled ones (cartlify.texts_missing_locale, db/05)
+export async function assertCampaignComplete(db: Tx, content: NewsletterContentDto): Promise<void> {
+  const shopLocale = await holdShopLocale(db);
+  const { enabledLocales } = shopSettings();
   const checked = checkNewsletterContent(content as NewsletterContentInputDto, {
     locales: localesForContent(enabledLocales, content),
     origin: webOrigin,
@@ -379,7 +382,7 @@ export async function updateCampaign(dto: UpdateCampaignDto): Promise<Newsletter
       if (content !== undefined && !sameJson(content, current.content)) {
         // a scheduled campaign stays one that can go out: its new text is as complete as scheduling
         // asked (a draft may be unfinished)
-        if (current.status === 'scheduled') assertCampaignComplete(content);
+        if (current.status === 'scheduled') await assertCampaignComplete(db, content);
 
         data.content = content as unknown as Prisma.InputJsonValue;
         changes.push({ field: 'content', old: null, new: null });

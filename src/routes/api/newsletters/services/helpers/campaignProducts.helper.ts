@@ -3,6 +3,7 @@ import { prisma } from '@db/client.js';
 import { findAll } from '@routes/api/products/services/getAllProducts.service.js';
 import { categoryImageUrlsOf } from '@routes/api/categories/services/helpers/categories.helper.js';
 import { InternalError, isAppError } from '@utils/errors.js';
+import { asTexts } from '@helpers/texts.js';
 import type {
   NewsletterBlockDto,
   NewsletterContentDto,
@@ -39,7 +40,11 @@ async function categoriesOf(blocks: readonly NewsletterBlockDto[]): Promise<Map<
   return new Map(
     rows.map((row) => [
       row.id,
-      { id: row.id, name: row.name, imageUrl: categoryImageUrlsOf(row.imageUrl)?.url400 ?? null },
+      {
+        id: row.id,
+        name: asTexts(row.name) ?? {},
+        imageUrl: categoryImageUrlsOf(row.imageUrl)?.url400 ?? null,
+      },
     ]),
   );
 }

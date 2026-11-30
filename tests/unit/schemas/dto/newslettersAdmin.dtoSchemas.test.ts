@@ -67,7 +67,7 @@ describe('the query of the list of subscribers', () => {
     ['a state in capitals', { status: 'ACTIVE' }],
     ['a source that does not exist', { source: 'import' }],
     ['a language in capitals', { locale: 'UK' }],
-    ['a language of three letters', { locale: 'ukr' }],
+    ['a language that is no code', { locale: 'ukrainian' }],
     ['a language of one letter', { locale: 'u' }],
     ['a limit of zero', { limit: 0 }],
     ['a limit over a hundred', { limit: 101 }],

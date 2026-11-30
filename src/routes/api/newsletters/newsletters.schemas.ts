@@ -118,14 +118,17 @@ const postSubscriptionSchema = {
     '**A signed-in user for their own address** (no `email`, or their own): the subscription of ' +
     'the account comes into force at once, no captcha and no mail; the answer is 201 with the ' +
     'subscription, the same object GET /api/newsletters/me gives. `locale` is optional: the ' +
-    'language asked, otherwise the one of the account if the shop answers in it, otherwise none ' +
-    '(the mails then go in the language of the shop). A request that waits for its confirmation ' +
+    'language asked, otherwise the one of the account if the shop answers in it, otherwise the ' +
+    'one of the request (`Accept-Language`), otherwise none (the mails then go in the language ' +
+    'of the shop). A request that waits for its confirmation ' +
     'on the address becomes this subscription. `NEWSLETTER_ALREADY_SUBSCRIBED` (409) when a ' +
     'subscription is in force already, whoever made it; `NEWSLETTER_EMAIL_NOT_VERIFIED` (403) ' +
     'when the account has not verified its address.\n\n' +
-    '**Anybody else**, a guest or a signed-in user about another address: `email`, `captchaToken` ' +
-    'and `locale` are required (the language of an account is the language of its owner, not of ' +
-    'the person whose address this is, so a signed-in user names one too). The captcha is checked ' +
+    '**Anybody else**, a guest or a signed-in user about another address: `email` and ' +
+    '`captchaToken` are required, and a language: `locale`, otherwise the one of the request ' +
+    '(`Accept-Language`), the language of the page the person is on (the language of an account ' +
+    'is the language of its owner, not of the person whose address this is, so it is not taken); ' +
+    'with neither, `LOCALE_INVALID`. The captcha is checked ' +
     'after the cheap checks and before anything is done. A request is recorded and, by the state of the address, a mail goes ' +
     'out (always after the request is saved): a confirmation with two buttons, "Confirm the ' +
     'subscription" and "This is not me, do not send more" (the link lives 3 days; asking again ' +
