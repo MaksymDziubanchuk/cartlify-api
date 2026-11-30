@@ -58,13 +58,13 @@ afterAll(async () => {
 const attributeOf = async (db: DbSession, name: string): Promise<number> => {
   await db.as({ role: 'ADMIN', userId: admin.id });
   const [group] = await db.rows<{ id: number }>(
-    'insert into cartlify.attribute_groups (name, position) values ($1, $2) returning id',
+    "insert into cartlify.attribute_groups (name, position) values (jsonb_build_object('en', $1::text), $2) returning id",
     `Required group ${uniqueTag()}`,
     5_000_000 + Math.floor(Math.random() * 1_000_000),
   );
   const [attribute] = await db.rows<{ id: number }>(
     `insert into cartlify.attributes (name, type, "groupId", position)
-     values ($1, 'text', $2, 1) returning id`,
+     values (jsonb_build_object('en', $1::text), 'text', $2, 1) returning id`,
     `${name} ${uniqueTag()}`,
     group!.id,
   );
@@ -89,7 +89,7 @@ const require_ = async (
 const valueOf = async (db: DbSession, variantId: number, attributeId: number, text = 'x') => {
   await db.rows(
     `insert into cartlify.variant_attribute_values ("variantId", "attributeId", "textValue")
-     values ($1, $2, $3) returning id`,
+     values ($1, $2, CASE WHEN $3::text IS NULL THEN NULL ELSE jsonb_build_object('en', $3::text) END) returning id`,
     variantId,
     attributeId,
     text,

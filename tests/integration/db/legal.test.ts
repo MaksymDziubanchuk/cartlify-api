@@ -40,7 +40,7 @@ afterAll(async () => {
 const as = (user: TestUser): Actor => ({ role: user.role, userId: user.id });
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 
-type Published = { id: number; version: number; sha256: string };
+type Published = { id: number; version: number; sha256: Record<string, string> };
 
 const publish = (
   db: DbSession,
@@ -50,7 +50,7 @@ const publish = (
   db.attempt<Published>(
     `insert into cartlify.legal_documents
        (kind, title, content, "publishedById", "withdrawalDays", "returnAddress", "returnShippingPaidBy")
-     values ($1::cartlify."LegalDocumentKind", $2, $3, $4, $5::int, $6, $7::cartlify."ReturnShippingPayer")
+     values ($1::cartlify."LegalDocumentKind", jsonb_build_object('en', $2::text), jsonb_build_object('en', $3::text), $4, $5::int, $6, $7::cartlify."ReturnShippingPayer")
      returning id, version, sha256`,
     kind,
     opts.title ?? `Terms ${kind}`,
@@ -115,17 +115,17 @@ describe('legal_documents', () => {
     expect(first.version).toBe(before + 1);
     expect(second.version).toBe(before + 2);
     expect(contract.version).toBe(contractBefore + 1);
-    expect(first.sha256).toBe(sha256('First words.'));
-    expect(second.sha256).toBe(sha256('Second words.'));
+    expect(first.sha256).toEqual({ en: sha256('First words.') });
+    expect(second.sha256).toEqual({ en: sha256('Second words.') });
   });
 
   it('takes the number and the sha256 from the database, not from the row', async () => {
     const row = await inRolledBackTx(async (db) => {
       await db.as(as(root));
       const before = await lastVersionOf(db, 'terms');
-      const [made] = await db.rows<{ version: number; sha256: string }>(
+      const [made] = await db.rows<{ version: number; sha256: Record<string, string> }>(
         `insert into cartlify.legal_documents (kind, title, content, "publishedById", version, sha256)
-         values ('terms'::cartlify."LegalDocumentKind", 'Terms', 'Words.', $1, 999, $2)
+         values ('terms'::cartlify."LegalDocumentKind", jsonb_build_object('en', 'Terms'::text), jsonb_build_object('en', 'Words.'::text), $1, 999, jsonb_build_object('en', $2::text))
          returning version, sha256`,
         root.id,
         'f'.repeat(64),
@@ -134,7 +134,7 @@ describe('legal_documents', () => {
     });
 
     expect(row.made.version).toBe(row.before + 1);
-    expect(row.made.sha256).toBe(sha256('Words.'));
+    expect(row.made.sha256).toEqual({ en: sha256('Words.') });
   });
 
   it.each([
@@ -172,24 +172,66 @@ describe('legal_documents', () => {
     expect(outcome).toMatchObject({ ok: false, code: '23514' });
   });
 
-  // the column itself is 200 characters long
+  // a title of a language is no more than 200 characters (the check of its texts)
   it('refuses a title past 200 characters', async () => {
     const outcome = await inRolledBackTx(async (db) => {
       await db.as(as(root));
       return publish(db, 'terms', { title: 'T'.repeat(201) });
     });
 
-    expect(outcome).toMatchObject({ ok: false, code: '22001' });
+    expect(outcome).toMatchObject({ ok: false, code: '23514' });
   });
 
-  it('lets nobody change or take away a version, root neither', async () => {
-    const { changed, removed } = await inRolledBackTx(async (db) => {
+  // a published text of a language is what people agreed to: root may only add a language
+  it.each([
+    ['another title', `title = '{"en": "Other"}'`, 'LEGAL_DOCUMENT_TEXT_FIXED'],
+    ['another text', `content = '{"en": "Other"}'`, 'LEGAL_DOCUMENT_TEXT_FIXED'],
+    [
+      'a title of a language without its text',
+      `title = title || '{"uk": "Other"}'`,
+      'LEGAL_DOCUMENT_TEXT_FIXED',
+    ],
+    ['another number', 'version = version + 1', 'LEGAL_DOCUMENT_UPDATE_FORBIDDEN'],
+    ['another day', `"createdAt" = now()`, 'LEGAL_DOCUMENT_UPDATE_FORBIDDEN'],
+  ])('refuses root %s of a published version', async (_case, set, code) => {
+    const changed = await inRolledBackTx(async (db) => {
       const doc = await published(db, 'terms');
       await db.as(as(root));
-      const changed = await db.attempt(
-        `update cartlify.legal_documents set title = 'Other' where id = $1 returning id`,
+      return db.attempt(
+        `update cartlify.legal_documents set ${set} where id = $1 returning id`,
         doc.id,
       );
+    });
+
+    expect(changed).toMatchObject({ ok: false, code: '42501', message: code });
+  });
+
+  it('lets root add a language, with the sha256 of its text, and an admin nothing', async () => {
+    const ADD = `update cartlify.legal_documents
+      set title = title || '{"uk": "Other"}', content = content || '{"uk": "Other text."}'
+      where id = $1 returning sha256`;
+
+    const { refused, added } = await inRolledBackTx(async (db) => {
+      const doc = await published(db, 'terms', 'The text.');
+      await db.as(as(admin));
+      const refused = await db.attempt(ADD, doc.id);
+      await db.as(as(root));
+      return { refused, added: await db.rows(ADD, doc.id) };
+    });
+
+    expect(changedRows(refused)).toBe(false);
+    expect(added).toEqual([{ sha256: { en: sha256('The text.'), uk: sha256('Other text.') } }]);
+  });
+
+  it('lets nobody change or take away a version but root, who takes away none', async () => {
+    const { changed, removed } = await inRolledBackTx(async (db) => {
+      const doc = await published(db, 'terms');
+      await db.as(as(buyer));
+      const changed = await db.attempt(
+        `update cartlify.legal_documents set title = title where id = $1 returning id`,
+        doc.id,
+      );
+      await db.as(as(root));
       const removed = await db.attempt(
         'delete from cartlify.legal_documents where id = $1 returning id',
         doc.id,

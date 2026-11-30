@@ -293,9 +293,9 @@ enum WithdrawalRule {
 // children of a deleted category to its parent.
 model Category {
   id          Int     @id @default(autoincrement())
-  name        String
+  name        Json
   slug        String  @unique
-  description String?
+  description Json?
 
   // the picture of the category, optional: where it lies at the file storage and its id there (both or
   // none, db/06)
@@ -348,7 +348,7 @@ model Party {
 // transaction so that a new order is written row by row).
 model AttributeGroup {
   id        Int      @id @default(autoincrement())
-  name      String
+  name      Json
   position  Int
   createdAt DateTime @default(now())
   updatedAt DateTime @default(now()) @updatedAt
@@ -360,7 +360,7 @@ model AttributeGroup {
 
 model Attribute {
   id        Int            @id @default(autoincrement())
-  name      String
+  name      Json
   type      AttributeType
   // a label only ("GB", "mm"): nothing is converted
   unit      String?
@@ -392,7 +392,7 @@ model AttributeOption {
   id          Int       @id @default(autoincrement())
   attributeId Int
   attribute   Attribute @relation(fields: [attributeId], references: [id], onDelete: Cascade)
-  name        String
+  name        Json
   position    Int
   // for a swatch of a colour on the storefront: #RRGGBB
   colorCode   String?
@@ -462,7 +462,7 @@ model Product {
   name        String
   // plain text; the safety and origin data of the product are the manufacturer and the person
   // responsible in the EU below, and the warnings
-  description String?
+  description Json?
 
   // what a buyer chooses and buys: the price, the sale, the stock, the article number, the weight
   // and the size are not here, every variant has its own. A product has at least one variant
@@ -676,8 +676,8 @@ model VariantAttributeValue {
   optionId Int?
   option   AttributeOption? @relation(fields: [optionId], references: [id], onDelete: Restrict)
 
-  // a text, trimmed, up to 500 signs
-  textValue   String?
+  // a text of several languages, each trimmed, up to 500 signs
+  textValue   Json?
   // a number, within the digits after the point and the bounds of the characteristic
   numberValue Decimal? @db.Decimal(18, 3)
   // yes or no
@@ -1230,7 +1230,7 @@ model OrderItem {
   // the name of the variant (the name of the product and the values that tell the variants
   // apart): it follows the variant while the order is a cart, and the confirmation keeps the name
   // of that moment (db/05); empty on old items
-  productName String?
+  productName Json?
   // the rule of withdrawal of the product: set by the database on every write of the item, the
   // confirmation keeps the rule of that moment (db/05); allowed on old items
   withdrawal  WithdrawalRule @default(allowed)
@@ -2245,10 +2245,12 @@ model LegalDocument {
   kind          LegalDocumentKind
   // the number within the kind, from 1; set by the database
   version       Int
-  title         String            @db.VarChar(200)
-  content       String
-  // the sha256 of the text in hex; set by the database
-  sha256        String            @db.VarChar(64)
+  // of several languages, { "<language>": text } (docs/languages.md): the same languages in both,
+  // a published one never changes, another may be added
+  title         Json
+  content       Json
+  // the sha256 of the text of each language in hex; set by the database
+  sha256        Json
   publishedById Int
   publishedBy   User              @relation("LegalDocumentPublisher", fields: [publishedById], references: [id])
 
@@ -2301,6 +2303,8 @@ model LegalAcceptance {
   // where the person agreed: consent.register, consent.login, consent.oauth_signup,
   // consent.oauth_login, consent.accept, consent.order (the list is src/config/journalEvents.ts)
   event      String        @db.VarChar(60)
+  // the language the text was shown in when the person agreed (a version has several, docs/languages.md)
+  locale     String?       @db.VarChar(35)
 
   createdAt DateTime @default(now())
 
@@ -2418,7 +2422,7 @@ model ShopCountry {
   // the words printed before the number and what the number is for the customs papers
   registered     Boolean        @default(false)
   taxNumber      String?        @db.VarChar(50)
-  taxNumberLabel String?        @db.VarChar(30)
+  taxNumberLabel Json?
   taxNumberKind  TaxNumberKind?
 
   // the rule recipient holds up to this price of a parcel, the delivery counted in or not, the price
@@ -2450,7 +2454,7 @@ model ShopCountry {
   exportPrice   ExportPriceRule?
   // why a document of a sale without tax has none (a reference to the law), in the language of the
   // shop; required where exportPrice is
-  exemptionText String?          @db.VarChar(500)
+  exemptionText Json?
 
   // the rates of the country (the rule recipient, and the own country of a shop that takes the
   // tax): a list of { group, rate, from }, group null for the main rate, from null for a rate in force
@@ -2511,7 +2515,7 @@ model TaxDocument {
   receipts    TaxDocument[] @relation("TaxDocumentReceipt")
 
   // the language of the shop and the currency of the order
-  locale   String @db.VarChar(2)
+  locale   String @db.VarChar(35)
   currency String @db.VarChar(3)
 
   // the copies at the moment it was made: the seller (name, address, tax number with its label, the
@@ -2675,8 +2679,8 @@ model NewsletterSubscription {
   userId    Int?
   user      User?                        @relation("NewsletterSubscriptionAccount", fields: [userId], references: [id], onDelete: Restrict)
   source    NewsletterSource
-  // the language of the mails (two letters); empty means "no language": the shop language is used
-  locale    String?                      @db.VarChar(2)
+  // the language of the mails (its code); empty means "no language": the shop language is used
+  locale    String?                      @db.VarChar(35)
   status    NewsletterSubscriptionStatus
 
   // the link that confirms a pending subscription, the sha256 of its token and its deadline; empty
@@ -2732,7 +2736,7 @@ model NewsletterSubscriptionEvent {
   ip        String?
   userAgent String?
   // the language of the subscription at that time
-  locale    String? @db.VarChar(2)
+  locale    String? @db.VarChar(35)
 
   // the campaign whose mail the person unsubscribed from (the one-click button or the link of it)
   campaignId Int?
@@ -2818,7 +2822,7 @@ model NewsletterRecipient {
   subscriptionId Int
   subscription   NewsletterSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
 
-  locale String                    @db.VarChar(2)
+  locale String                    @db.VarChar(35)
   status NewsletterRecipientStatus @default(queued)
 
   // how many times the sending was tried, the id the mail provider gave the mail, when it was accepted

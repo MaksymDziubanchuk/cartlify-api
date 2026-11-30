@@ -60,7 +60,7 @@ async function freshProduct(db: DbSession) {
   await db.as(asAdmin());
   const tag = uniqueTag();
   const [category] = await db.rows<{ id: number }>(
-    'insert into cartlify.categories (name, slug) values ($1, $2) returning id',
+    "insert into cartlify.categories (name, slug) values (jsonb_build_object('en', $1::text), $2) returning id",
     `Variants category ${tag}`,
     `variants-category-${tag}`,
   );
@@ -1202,7 +1202,7 @@ describe('the rows that name a variant and a product', () => {
 describe('cartlify.variant_display_name', () => {
   const nameOf = async (db: DbSession, variantId: number) => {
     const [row] = await db.rows<{ name: string | null }>(
-      'select cartlify.variant_display_name($1::int) as name',
+      "select cartlify.text_in(cartlify.variant_display_name($1::int), 'en', 'en') as name",
       variantId,
     );
     return row!.name;

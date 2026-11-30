@@ -464,6 +464,13 @@ function expectStatus(res, statuses, what) {
 
 // the admin logs in in two steps: the password, then the code of the authenticator app; the
 // ticket between them is a cookie of the session
+// a name of the directory is of several languages (docs/languages.md): it is the one wanted when any of
+// its languages holds it, letter case ignored
+function hasName(name, wanted) {
+  const texts = typeof name === 'string' ? [name] : Object.values(name ?? {});
+  return texts.some((text) => text.toLowerCase() === wanted.toLowerCase());
+}
+
 async function loginAdmin(session) {
   const res = await session.send('POST', '/api/auth/login', {
     json: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
@@ -617,7 +624,7 @@ async function makeCharacteristics(admin) {
     [200],
     'the groups',
   );
-  let groupId = groups.body.items.find((group) => group.name === GROUP)?.id;
+  let groupId = groups.body.items.find((group) => hasName(group.name, GROUP))?.id;
   if (groupId === undefined) {
     const res = await admin.send('POST', '/api/admin/attribute-groups', { json: { name: GROUP } });
     groupId = expectStatus(res, [201], 'the group of the characteristics').body.id;
@@ -631,9 +638,7 @@ async function makeCharacteristics(admin) {
       [200],
       `the characteristic ${spec.name}`,
     );
-    let attribute = list.body.items.find(
-      (item) => item.name.toLowerCase() === spec.name.toLowerCase(),
-    );
+    let attribute = list.body.items.find((item) => hasName(item.name, spec.name));
     if (!attribute) {
       const res = await admin.send('POST', '/api/admin/attributes', {
         json: {
@@ -655,9 +660,7 @@ async function makeCharacteristics(admin) {
         [200],
         `the values of ${spec.name}`,
       );
-      let value = listed.body.items.find(
-        (item) => item.name.toLowerCase() === option.name.toLowerCase(),
-      );
+      let value = listed.body.items.find((item) => hasName(item.name, option.name));
       if (!value) {
         const res = await admin.send('POST', `/api/admin/attributes/${attribute.id}/options`, {
           json: option,

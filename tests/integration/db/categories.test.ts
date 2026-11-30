@@ -20,7 +20,7 @@ async function tree(db: DbSession) {
   const tag = uniqueTag();
   const add = async (name: string, parentId: number | null) => {
     const [row] = await db.rows<{ id: number }>(
-      'insert into cartlify.categories (name, slug, "parentId") values ($1, $2, $3) returning id',
+      'insert into cartlify.categories (name, slug, "parentId") values (jsonb_build_object(\'en\', $1::text), $2, $3) returning id',
       name,
       `${name.toLowerCase()}-${tag}`,
       parentId,
@@ -82,7 +82,7 @@ describe('trg_categories_before_parent_change', () => {
       )) as [{ id: number }];
 
       const inserted = await db.attempt(
-        'insert into cartlify.categories (id, name, slug, "parentId") values ($1, $2, $3, $1)',
+        'insert into cartlify.categories (id, name, slug, "parentId") values ($1, jsonb_build_object(\'en\', $2::text), $3, $1)',
         id,
         'Loop',
         `loop-${uniqueTag()}`,
@@ -120,7 +120,7 @@ describe('trg_categories_before_parent_change', () => {
       const t = await tree(db);
 
       const renamed = await db.attempt(
-        'update cartlify.categories set name = $2 where id = $1 returning id',
+        "update cartlify.categories set name = jsonb_build_object('en', $2::text) where id = $1 returning id",
         t.phones,
         'Mobile phones',
       );

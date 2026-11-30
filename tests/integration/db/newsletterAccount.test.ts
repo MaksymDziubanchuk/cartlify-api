@@ -550,8 +550,8 @@ describe('the subscription of the account', () => {
     },
   );
 
-  it.each(['EN', 'eng', '', 'e1'])(
-    'is refused a language that is not two lower-case letters: %p',
+  it.each(['EN', 'english', '', 'e1'])(
+    'is refused a language that is not a code of a language: %p',
     async (locale) => {
       await inRolledBackTx(async (db) => {
         const outcome = await subscribe(db, users.none, subscribeArgs({ locale }));
@@ -732,9 +732,9 @@ describe('the language from the profile', () => {
     });
   });
 
-  it('is changed to a language only: two lower-case letters, never none', async () => {
+  it('is changed to a language only: a code of a language, never none', async () => {
     await inRolledBackTx(async (db) => {
-      for (const locale of ['EN', 'eng', '', 'e1', null]) {
+      for (const locale of ['EN', 'english', '', 'e1', null]) {
         const outcome = await attemptAs(
           db,
           owner(users.account),

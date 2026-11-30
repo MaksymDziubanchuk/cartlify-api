@@ -70,6 +70,19 @@ const APP_FUNCTIONS = [
   // the right of an admin to handle the money: root gives and takes it, the guard of the money routes asks it
   'cartlify.money_set_manager(integer, boolean)',
   'cartlify.money_manager()',
+  // the form of a code of a language, the digits of the money of the shop, the texts of several
+  // languages (db/05): the CHECK constraints and the triggers the role writes through ask them
+  'cartlify.locale_code_pattern()',
+  'cartlify.locale_code_valid(text)',
+  'cartlify.money_digits()',
+  'cartlify.shop_setting_now(text)',
+  'cartlify.texts_valid(jsonb, integer)',
+  'cartlify.texts_as_sent_valid(jsonb, integer)',
+  'cartlify.text_in(jsonb, text[])',
+  'cartlify.texts_search(jsonb)',
+  'cartlify.legal_hashes_of(jsonb)',
+  'cartlify.legal_hashes_valid(jsonb, jsonb)',
+  'cartlify.texts_missing_locale(text)',
   'cartlify.newsletter_locale_counts()',
   'cartlify.newsletter_reset_locale(text)',
   // the sending of the newsletters: the system starts a campaign, takes a portion of the mails and

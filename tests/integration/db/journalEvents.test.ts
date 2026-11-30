@@ -272,7 +272,7 @@ describe('the events of the log of consents', () => {
       await db.as({ role: 'ROOT', userId: root.id });
       await db.rows(
         `insert into cartlify.legal_documents (kind, title, content, "publishedById")
-         values ('terms'::cartlify."LegalDocumentKind", 'Terms', 'The words.', $1) returning id`,
+         values ('terms'::cartlify."LegalDocumentKind", jsonb_build_object('en', 'Terms'::text), jsonb_build_object('en', 'The words.'::text), $1) returning id`,
         root.id,
       );
       await db.as(asBuyer());

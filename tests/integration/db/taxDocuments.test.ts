@@ -105,14 +105,14 @@ describe('the invoice of a paid order', () => {
         name: 'Cartlify S.L.',
         country: 'ES',
         taxNumber: 'ESB12345678',
-        taxNumberLabel: 'NIF',
+        taxNumberLabel: { en: 'NIF' },
       },
       buyer: { country: 'UA', city: expect.any(String) },
       net: 20.84,
       tax: 4.16,
       gross: 25,
       totals: [{ rate: 20, net: 20.84, tax: 4.16, gross: 25 }],
-      details: { footer: 'Registro Mercantil de Madrid' },
+      details: { footer: { en: 'Registro Mercantil de Madrid' } },
     });
     expect(invoice!.lines).toEqual([
       expect.objectContaining({

@@ -631,8 +631,8 @@ describe('the request of an address', () => {
     expect(row).toMatchObject({ locale: null, status: 'pending' });
   });
 
-  it.each(['EN', 'eng', 'e', '', 'e1', ' en'])(
-    'is refused a language that is not two lower-case letters: %p',
+  it.each(['EN', 'english', 'e', '', 'e1', ' en'])(
+    'is refused a language that is not a code of a language: %p',
     async (locale) => {
       const outcome = await inRolledBackTx(async (db) =>
         requestAs(db, GUEST(), requestArgs({ locale })),

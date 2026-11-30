@@ -77,8 +77,8 @@ async function publish(
   const values = Object.values(fields);
   const marks = [
     '$1::cartlify."LegalDocumentKind"',
-    '$2',
-    '$3',
+    "jsonb_build_object('en', $2::text)",
+    "jsonb_build_object('en', $3::text)",
     '$4',
     ...Object.keys(fields).map((key, i) => `$${i + 5}${ENUMS[key] ? `::${ENUMS[key]}` : ''}`),
   ];

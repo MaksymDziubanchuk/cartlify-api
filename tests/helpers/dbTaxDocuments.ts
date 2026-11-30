@@ -23,15 +23,16 @@ export async function invoiceShopOf(
   await db.as({ role: 'ROOT', userId: rootId });
   for (const [key, value] of [
     ['invoiceMode', mode],
+    ['documentLocale', 'shop'],
     ['invoicePrefix', series.invoice],
     ['creditNotePrefix', series.credit],
     ['invoiceYearly', false],
     ['sellerLegalName', 'Cartlify S.L.'],
     ['sellerAddress', 'Calle Mayor 1, Madrid'],
     ['sellerTaxId', 'ESB12345678'],
-    ['sellerTaxIdLabel', 'NIF'],
+    ['sellerTaxIdLabel', { en: 'NIF' }],
     ['sellerCountry', 'ES'],
-    ['documentFooter', 'Registro Mercantil de Madrid'],
+    ['documentFooter', { en: 'Registro Mercantil de Madrid' }],
   ] as const) {
     await db.rows(
       `insert into cartlify.shop_settings (key, value, "setById") values ($1, $2::jsonb, $3)`,

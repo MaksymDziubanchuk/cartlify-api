@@ -46,13 +46,13 @@ afterAll(async () => {
 async function twoVariants(db: DbSession, values: [string, string]): Promise<number> {
   await db.as({ role: 'ADMIN', userId: admin.id });
   const [group] = await db.rows<{ id: number }>(
-    'insert into cartlify.attribute_groups (name, position) values ($1, $2) returning id',
+    "insert into cartlify.attribute_groups (name, position) values (jsonb_build_object('en', $1::text), $2) returning id",
     `Names group ${uniqueTag()}`,
     4_000_000 + Math.floor(Math.random() * 1_000_000),
   );
   const [attribute] = await db.rows<{ id: number }>(
     `insert into cartlify.attributes (name, type, "groupId", position)
-     values ($1, 'text', $2, 1) returning id`,
+     values (jsonb_build_object('en', $1::text), 'text', $2, 1) returning id`,
     `Names text ${uniqueTag()}`,
     group!.id,
   );
@@ -71,7 +71,7 @@ async function twoVariants(db: DbSession, values: [string, string]): Promise<num
   ] as const) {
     await db.rows(
       `insert into cartlify.variant_attribute_values ("variantId", "attributeId", "textValue")
-       values ($1, $2, $3) returning id`,
+       values ($1, $2, CASE WHEN $3::text IS NULL THEN NULL ELSE jsonb_build_object('en', $3::text) END) returning id`,
       variantId,
       attribute!.id,
       text,
@@ -82,7 +82,7 @@ async function twoVariants(db: DbSession, values: [string, string]): Promise<num
 
 const nameFromCard = async (db: DbSession, variantId: number) => {
   const [row] = await db.rows<{ name: string }>(
-    'select name from cartlify.variant_names(array[$1::int])',
+    "select cartlify.text_in(name, 'en', 'en') as name from cartlify.variant_names(array[$1::int])",
     variantId,
   );
   return row!.name;
@@ -91,7 +91,8 @@ const nameFromCard = async (db: DbSession, variantId: number) => {
 const itemName = async (db: DbSession, orderId: number) => {
   await db.as({ role: 'ADMIN', userId: admin.id });
   const [row] = await db.rows<{ name: string | null }>(
-    'select "productName" as name from cartlify.order_items where "orderId" = $1',
+    // the copy of every language, read in the language of the test shop (en)
+    `select "productName" ->> 'en' as name from cartlify.order_items where "orderId" = $1`,
     orderId,
   );
   return row!.name;
@@ -100,7 +101,7 @@ const itemName = async (db: DbSession, orderId: number) => {
 const setText = async (db: DbSession, variantId: number, attributeId: number, text: string) => {
   await db.as({ role: 'ADMIN', userId: admin.id });
   await db.rows(
-    `update cartlify.variant_attribute_values set "textValue" = $3
+    `update cartlify.variant_attribute_values set "textValue" = CASE WHEN $3::text IS NULL THEN NULL ELSE jsonb_build_object('en', $3::text) END
      where "variantId" = $1 and "attributeId" = $2 returning id`,
     variantId,
     attributeId,

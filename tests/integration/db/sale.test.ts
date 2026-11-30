@@ -45,7 +45,7 @@ async function freshVariant(db: DbSession, price = 20) {
   await db.as(asAdmin());
   const tag = uniqueTag();
   const [category] = await db.rows<{ id: number }>(
-    'insert into cartlify.categories (name, slug) values ($1, $2) returning id',
+    "insert into cartlify.categories (name, slug) values (jsonb_build_object('en', $1::text), $2) returning id",
     `Sale category ${tag}`,
     `sale-category-${tag}`,
   );

@@ -2196,6 +2196,8 @@ DROP POLICY IF EXISTS legal_documents_insert ON cartlify.legal_documents;
 
 DROP POLICY IF EXISTS legal_documents_update_deny ON cartlify.legal_documents;
 
+DROP POLICY IF EXISTS legal_documents_update_root ON cartlify.legal_documents;
+
 DROP POLICY IF EXISTS legal_documents_delete_deny ON cartlify.legal_documents;
 
 CREATE POLICY legal_documents_select ON cartlify.legal_documents FOR
@@ -2209,12 +2211,13 @@ WITH
     AND "publishedById" = cartlify.current_actor_id ()
   );
 
--- UPDATE: denied to every role
-CREATE POLICY legal_documents_update_deny ON cartlify.legal_documents
+-- UPDATE: root adds a language to a version; what may change is the guard's
+-- (legal_documents_update_columns, db/05)
+CREATE POLICY legal_documents_update_root ON cartlify.legal_documents
 FOR UPDATE
-  USING (false)
+  USING (cartlify.is_root ())
 WITH
-  CHECK (false);
+  CHECK (cartlify.is_root ());
 
 -- DELETE: denied to every role
 CREATE POLICY legal_documents_delete_deny ON cartlify.legal_documents FOR DELETE USING (false);
@@ -2644,10 +2647,20 @@ DROP POLICY IF EXISTS shop_settings_delete_deny ON cartlify.shop_settings;
 -- Every row is open to admin/root at this level (a self-querying USING clause, such as "the
 -- latest row of each key", makes Postgres recurse into the same policy and refuse the query);
 -- the app shows root every row (GET /api/root/shop-settings/history) and admin only the current
--- values (GET /api/admin/shop-settings, docs/shop-settings.md).
+-- values (GET /api/admin/shop-settings, docs/shop-settings.md). The rows of the public settings
+-- (src/config/shopSettings.ts, PUBLIC_SHOP_SETTINGS_FIELDS; GET /api/shop-settings gives them to a
+-- guest) are open to everybody: the functions the work of a buyer runs read the language and the
+-- currency of the shop (cartlify.shop_setting_now, cartlify.money_digits, the texts of the catalog).
 CREATE POLICY shop_settings_select ON cartlify.shop_settings FOR
 SELECT
-  USING (cartlify.is_admin ());
+  USING (
+    cartlify.is_admin ()
+    OR key IN (
+      'shopCurrency', 'shopName', 'logoUrl', 'shopLocale', 'enabledLocales', 'sellerLegalName',
+      'sellerAddress', 'sellerTaxId', 'sellerEmail', 'sellerPhone', 'sellerCountry',
+      'sellerTaxIdLabel', 'maxOrderTotal', 'invoiceMode', 'documentLocale'
+    )
+  );
 
 -- INSERT: root writes a setting in their own name; the system writes one with no author, only to
 -- fill in the default of a setting that has no row yet.

@@ -55,7 +55,7 @@ async function freshProduct(db: DbSession, price = 10) {
   await db.as(asAdmin());
   const tag = uniqueTag();
   const [category] = await db.rows<{ id: number }>(
-    'insert into cartlify.categories (name, slug) values ($1, $2) returning id',
+    "insert into cartlify.categories (name, slug) values (jsonb_build_object('en', $1::text), $2) returning id",
     `Db category ${tag}`,
     `db-category-${tag}`,
   );
@@ -116,7 +116,7 @@ describe('categories', () => {
       await db.as(asAdmin());
       const tag = uniqueTag();
       const created = await db.attempt<{ id: number }>(
-        'insert into cartlify.categories (name, slug) values ($1, $2) returning id',
+        "insert into cartlify.categories (name, slug) values (jsonb_build_object('en', $1::text), $2) returning id",
         `Db category ${tag}`,
         `db-category-${tag}`,
       );
@@ -124,7 +124,7 @@ describe('categories', () => {
       return [
         created,
         await db.attempt(
-          `update cartlify.categories set name = 'Renamed' where id = $1 returning id`,
+          `update cartlify.categories set name = '{"en": "Renamed"}' where id = $1 returning id`,
           id,
         ),
         await db.attempt('delete from cartlify.categories where id = $1 returning id', id),
@@ -143,12 +143,12 @@ describe('categories', () => {
       const tag = uniqueTag();
       return [
         await db.attempt(
-          'insert into cartlify.categories (name, slug) values ($1, $2) returning id',
+          "insert into cartlify.categories (name, slug) values (jsonb_build_object('en', $1::text), $2) returning id",
           `Db category ${tag}`,
           `db-category-${tag}`,
         ),
         await db.attempt(
-          `update cartlify.categories set name = 'Renamed' where id = $1 returning id`,
+          `update cartlify.categories set name = '{"en": "Renamed"}' where id = $1 returning id`,
           product.categoryId,
         ),
         await db.attempt(
@@ -224,7 +224,7 @@ describe('products', () => {
     const outcomes = await inRolledBackTx(async (db) => {
       const fresh = await freshProduct(db);
       return [
-        await updateProduct(db, `description = 'New'`, fresh.id),
+        await updateProduct(db, `description = '{"en": "New"}'`, fresh.id),
         await updateVariant(db, 'price = 12', fresh.variantId),
       ];
     });
