@@ -315,7 +315,7 @@ describe('mapOrderRowToResponse', () => {
 
   // the name of the confirmation is a copy, a cart follows the variant
   it('keeps the copy of the name once the order is confirmed and follows the variant before', () => {
-    const named = item({ productName: 'Mug (old name)' });
+    const named = item({ productName: { en: 'Mug (old name)' } });
 
     expect(map({ confirmed: true, status: 'waiting', items: [named] }).items[0]?.variant.name).toBe(
       'Mug (old name)',

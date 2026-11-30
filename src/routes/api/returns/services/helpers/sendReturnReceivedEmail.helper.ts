@@ -92,11 +92,15 @@ export async function sendReturnReceivedEmail(
     // the goods that came back at once belong to an order that was not sent
     const beforeShipment = row.items.every((item) => item.goods !== 'expected');
 
-    const units = new Map<string, number>();
-    for (const item of row.items) {
-      const name = itemNameOf(item.orderItem);
-      units.set(name, (units.get(name) ?? 0) + item.quantity);
-    }
+    // the same item named by its parts once, in the language of the mail
+    const unitsIn = (locale: string) => {
+      const units = new Map<string, number>();
+      for (const item of row.items) {
+        const name = itemNameOf(item.orderItem, locale);
+        units.set(name, (units.get(name) ?? 0) + item.quantity);
+      }
+      return [...units].map(([name, quantity]) => ({ name, quantity }));
+    };
 
     // a statement of the public form: the account of the order may be gone, so the buyer is greeted by
     // the name they gave, the mail links no order, and with the code it links the page of the parcel
@@ -130,7 +134,7 @@ export async function sendReturnReceivedEmail(
                 ? { proofUrl: withdrawalLinkOf(row.orderId, row.id) }
                 : {}),
             }),
-        items: [...units].map(([name, quantity]) => ({ name, quantity })),
+        items: unitsIn(mailLocaleOf(locale)),
         statedAt: row.statedAt,
         beforeShipment,
         returnAddress: row.returnAddress,

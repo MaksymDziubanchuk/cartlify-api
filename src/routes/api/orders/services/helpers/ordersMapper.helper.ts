@@ -9,6 +9,7 @@ import { deliveryPriceOf, deliveryQuotesOf } from '@helpers/deliveryPrice.js';
 import { holdsOf, type OrderHoldReason } from '@helpers/orderHolds.js';
 import { returnCodeOf } from '@helpers/returns.js';
 import { decimalToNumber } from '@helpers/safeNormalizer.js';
+import { requestText } from '@helpers/texts.js';
 import { readProductWithdrawals } from '@db/productWithdrawal.helper.js';
 import { withdrawalOf, withdrawalRightOf, type WithdrawalRuleName } from '@helpers/withdrawal.js';
 import { withdrawalEndsOf, withdrawalOpenOf } from './withdrawal.helper.js';
@@ -283,7 +284,7 @@ export async function orderContextOf(
       withdrawal: WithdrawalRuleName;
       productId: number;
       variantId: number;
-      productName: string | null;
+      productName: unknown;
     }[];
   }[],
   // who reads: an admin needs the summaries of the statements, the buyer their path and what they can
@@ -798,7 +799,7 @@ function mapItem(
 ): OrderItemDto {
   // an item that keeps its name needs none of now
   const named = context.names.get(it.variantId) ?? {
-    name: it.productName ?? it.product.name,
+    name: requestText(it.productName) ?? it.product.name,
     values: [],
   };
   const live = variantShortOf(
@@ -815,7 +816,7 @@ function mapItem(
 
   // the name kept at the confirmation; a cart and an unconfirmed order follow the variant, an item
   // from before the name was kept shows the name of now
-  const name = (row.confirmed && it.productName) || live.name;
+  const name = (row.confirmed && requestText(it.productName)) || live.name;
   const unitPrice = decimalToNumber(it.unitPrice);
 
   return {

@@ -15,6 +15,7 @@ import {
 import { getRedis, isRedisReady } from '@redis/client.js';
 import { redisKeys } from '@redis/keys.js';
 import { isAppError } from '@utils/errors.js';
+import { shopText } from '@helpers/texts.js';
 
 // The cart as the carriers of the delivery provider need it, and their prices for it: one box of
 // the items (decision 8), the prices kept five minutes in redis for the address and the box, so a
@@ -84,7 +85,7 @@ export async function cartForDelivery(
     itemId: item.id,
     variantId: item.variantId,
     productId: item.productId,
-    name: item.productName ?? item.product.name,
+    name: shopText(item.productName) ?? item.product.name,
     quantity: item.quantity,
     unitPrice: decimalToNumber(item.unitPrice),
     weightGrams: item.variant.weightGrams,

@@ -78,7 +78,7 @@ async function statement() {
     returnId: made.json().id as number,
     code: made.json().code as string,
     rowId: made.json().items[0].id as number,
-    productName: item!.productName,
+    productName: (item!.productName as Record<string, string>).en!,
   };
 }
 
