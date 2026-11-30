@@ -50,6 +50,31 @@ const formOnlyBody = (formSchemaId: string): unknown => ({
     },
 });
 
+// A schema, its references followed, holds a text of several languages: the field of one names
+// the code it is refused with (textsInputSchema, src/schemas/textsFields.ts)
+const holdsTexts = (
+    node: unknown,
+    getSchema: (schemaId: string) => unknown,
+    seen = new Set<string>(),
+): boolean => {
+    if (Array.isArray(node)) return node.some((item) => holdsTexts(item, getSchema, seen));
+    if (!isSchemaNode(node)) return false;
+    if (typeof node.description === 'string' && node.description.includes('`TEXT_SHOP_LOCALE_REQUIRED`')) {
+        return true;
+    }
+    if (typeof node.$ref === 'string') {
+        const id = node.$ref.split('#')[0]!;
+        if (id && !seen.has(id)) {
+            seen.add(id);
+            if (holdsTexts(getSchema(id), getSchema, seen)) return true;
+        }
+    }
+    return Object.entries(node).some(
+        ([key, value]) =>
+            key !== 'examples' && typeof value === 'object' && holdsTexts(value, getSchema, seen),
+    );
+};
+
 // Parameters are documented one by one, so a single example object is spread over its properties.
 // The referenced schema is inlined for documentation only.
 const spreadExampleOverParams = (
@@ -123,6 +148,8 @@ const sharedRefusals = (
     needsCsrf: boolean,
     // the form of the route carries files (a form of text fields does not)
     takesFiles: boolean,
+    // the body or the form carries a text of several languages (textsInputSchema)
+    takesTexts: boolean,
 ): Refusal[] => {
     const hooks = hooksOf(route);
     const refusals: Refusal[] = [];
@@ -147,6 +174,25 @@ const sharedRefusals = (
                 status: '415',
                 code: 'UNSUPPORTED_MEDIA_TYPE',
                 text: 'the body comes in a content type the route does not read.',
+            },
+        );
+    }
+    if (takesTexts) {
+        refusals.push(
+            {
+                status: '400',
+                code: 'TEXT_SHOP_LOCALE_REQUIRED',
+                text: 'a text of several languages has no text in the language of the shop, or a change takes that language out (`details.locale`).',
+            },
+            {
+                status: '400',
+                code: 'SHOP_LOCALE_NOT_SET',
+                text: 'root has not set the language of the shop yet (GET /api/shop-settings, `shopLocale` null), so no text of several languages is written.',
+            },
+            {
+                status: '400',
+                code: 'LOCALE_INVALID',
+                text: 'a text names a language by what is no code of one, in a field of a form or in the value of a variant (`details.locale`); elsewhere in a json body it is VALIDATION_ERROR.',
             },
         );
     }
@@ -328,9 +374,10 @@ const openApiPlugin: FastifyPluginAsync = async (app) => {
                 ? getSchema(route.config.formBodySchema)
                 : undefined;
             const takesFiles = JSON.stringify(formSchema ?? {}).includes('"binary"');
+            const takesTexts = [schema.body, formSchema].some((node) => holdsTexts(node, getSchema));
             const response = withRefusals(
                 ownResponse,
-                sharedRefusals(url, schema as Record<string, unknown>, route, needsCsrf, takesFiles),
+                sharedRefusals(url, schema as Record<string, unknown>, route, needsCsrf, takesFiles, takesTexts),
             );
 
             return {

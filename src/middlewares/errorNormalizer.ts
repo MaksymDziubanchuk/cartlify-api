@@ -4,6 +4,7 @@ import { AccessTokenExpiredError, isAppError, ApiErrorResponse } from '@utils/er
 import { maskUrlSecrets } from '@helpers/maskUrlSecrets.js';
 import { readActorRole } from '@db/actorRole.helper.js';
 import { getPgCode } from '@db/client.js';
+import { textsRefusalOf } from '@helpers/texts.js';
 
 // the swagger contract: message is the standard http phrase of the status, for every error;
 // a status without a phrase gets the one of its class
@@ -95,7 +96,13 @@ async function staleRoleRefusal(error: FastifyError, req: FastifyRequest) {
 // normalize errors to a stable api shape
 export default function errorNormalizer(app: FastifyInstance) {
   app.setErrorHandler(async (raised: FastifyError, req: FastifyRequest, reply: FastifyReply) => {
-    const error = ((await staleRoleRefusal(raised, req)) ?? raised) as FastifyError;
+    // a text written while the language of the shop changed meets the guard of the database
+    // (src/helpers/texts.ts); the cause of an error of ours is asked too
+    const textsRefusal =
+      textsRefusalOf(raised) ?? (isAppError(raised) ? textsRefusalOf(raised.cause) : null);
+    const error = (textsRefusal ??
+      (await staleRoleRefusal(raised, req)) ??
+      raised) as FastifyError;
 
     // a request that failed its route schema (body, query, params or headers)
     const isValidation = !isAppError(error) && Array.isArray(error.validation);

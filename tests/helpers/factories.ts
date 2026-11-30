@@ -314,6 +314,11 @@ export async function createDocument(
   });
 }
 
+// a text of the catalog as the database keeps it, of the language of the test shop (en,
+// tests/helpers/shopSettings.ts), and the text back from such a column
+export const en = (text: string): Record<string, string> => ({ en: text });
+export const enOf = (value: unknown): string => (value as Record<string, string>).en ?? '';
+
 export type TestAttributeGroup = { id: number; name: string; position: number };
 
 // the next free place in a scope: one more than the last, the way the API puts a new row at the end
@@ -347,10 +352,11 @@ export async function createAttributeGroup(
         select: { position: true },
       });
 
-      return tx.attributeGroup.create({
-        data: { name: opts.name ?? `Test group ${tag}`, position: nextPlace(last) },
+      const row = await tx.attributeGroup.create({
+        data: { name: en(opts.name ?? `Test group ${tag}`), position: nextPlace(last) },
         select: { id: true, name: true, position: true },
       });
+      return { ...row, name: enOf(row.name) };
     }),
   );
 }
@@ -390,9 +396,9 @@ export async function createAttribute(
         select: { position: true },
       });
 
-      return tx.attribute.create({
+      const row = await tx.attribute.create({
         data: {
-          name: opts.name ?? `Test attribute ${tag}`,
+          name: en(opts.name ?? `Test attribute ${tag}`),
           type,
           groupId,
           position: nextPlace(last),
@@ -405,6 +411,7 @@ export async function createAttribute(
         },
         select: { id: true, name: true, type: true, groupId: true, position: true },
       });
+      return { ...row, name: enOf(row.name) };
     }),
   );
 }
@@ -426,15 +433,16 @@ export async function createAttributeOption(
         select: { position: true },
       });
 
-      return tx.attributeOption.create({
+      const row = await tx.attributeOption.create({
         data: {
           attributeId,
-          name: opts.name ?? `Test value ${tag}`,
+          name: en(opts.name ?? `Test value ${tag}`),
           position: nextPlace(last),
           ...(opts.colorCode !== undefined ? { colorCode: opts.colorCode } : {}),
         },
         select: { id: true, name: true, position: true },
       });
+      return { ...row, name: enOf(row.name) };
     }),
   );
 }
@@ -455,7 +463,7 @@ export const createVariantValue = (variantId: number, attributeId: number, value
       data: {
         variantId,
         attributeId,
-        ...(value.text !== undefined ? { textValue: value.text } : {}),
+        ...(value.text !== undefined ? { textValue: en(value.text) } : {}),
         ...(value.number !== undefined ? { numberValue: value.number } : {}),
         ...(value.bool !== undefined ? { boolValue: value.bool } : {}),
         ...(value.optionId !== undefined ? { optionId: value.optionId } : {}),
@@ -540,17 +548,18 @@ export const createCategory = (
 ) => {
   const tag = uniqueTag();
 
-  return asAdmin((tx) =>
-    tx.category.create({
+  return asAdmin(async (tx) => {
+    const row = await tx.category.create({
       data: {
-        name: opts.name ?? `Test category ${tag}`,
+        name: en(opts.name ?? `Test category ${tag}`),
         slug: `test-category-${tag}`,
         ...(opts.parentId ? { parentId: opts.parentId } : {}),
         ...(opts.withdrawal ? { withdrawal: opts.withdrawal } : {}),
       },
       select: { id: true, name: true },
-    }),
-  );
+    });
+    return { ...row, name: enOf(row.name) };
+  });
 };
 
 // the picture of the gallery every test product has
@@ -595,7 +604,7 @@ export async function createProduct(
     const category = opts.categoryId
       ? { id: opts.categoryId }
       : await tx.category.create({
-          data: { name: `Test category ${tag}`, slug: `test-category-${tag}` },
+          data: { name: en(`Test category ${tag}`), slug: `test-category-${tag}` },
         });
 
     const created = await tx.product.create({
