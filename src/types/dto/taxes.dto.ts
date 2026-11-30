@@ -1,3 +1,4 @@
+import type { TextsInput } from '@helpers/texts.js';
 import type {
   ThresholdPeriodName,
   DeliveryVatName,
@@ -44,7 +45,7 @@ export interface ShopCountryDto {
   rule: TaxRuleName | null;
   registered: boolean;
   taxNumber: string | null;
-  taxNumberLabel: string | null;
+  taxNumberLabel: TextsInput | null;
   taxNumberKind: TaxNumberKindName | null;
   parcelLimit: ShopCountryParcelLimitDto | null;
   threshold:
@@ -52,7 +53,7 @@ export interface ShopCountryDto {
     | null;
   deliveryVat: DeliveryVatName | null;
   exportPrice: ExportPriceName | null;
-  exemptionText: string | null;
+  exemptionText: TextsInput | null;
   rates: TaxRateEntry[];
   createdAt: string;
   updatedAt: string;
@@ -69,13 +70,13 @@ export interface PutShopCountryBodyDto {
   rule: TaxRuleName | null;
   registered: boolean;
   taxNumber: string | null;
-  taxNumberLabel: string | null;
+  taxNumberLabel: TextsInput | null;
   taxNumberKind: TaxNumberKindName | null;
   parcelLimit: ShopCountryParcelLimitDto | null;
   threshold: ShopCountryThresholdDto | null;
   deliveryVat: DeliveryVatName | null;
   exportPrice: ExportPriceName | null;
-  exemptionText: string | null;
+  exemptionText: TextsInput | null;
   rates: TaxRateEntry[];
 }
 

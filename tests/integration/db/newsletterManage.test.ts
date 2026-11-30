@@ -580,9 +580,9 @@ describe('the page of management', () => {
       });
     });
 
-    it('is set to a language only: two lower-case letters, never none', async () => {
+    it('is set to a language only: a code of a language, never none', async () => {
       await inRolledBackTx(async (db) => {
-        for (const locale of ['EN', 'eng', '', 'e1', null]) {
+        for (const locale of ['EN', 'english', '', 'e1', null]) {
           const outcome = await attemptAs(
             db,
             GUEST(),

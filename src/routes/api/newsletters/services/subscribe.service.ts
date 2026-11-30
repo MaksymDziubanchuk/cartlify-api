@@ -59,8 +59,9 @@ async function subscribeAccount(
   asked: string | undefined,
   accountLocale: string | null,
 ): Promise<NewsletterSubscriptionDto> {
-  // the language asked, then the one of the account if the shop still answers in it, then none
-  const locale = asked ?? enabledLocaleOf(accountLocale);
+  // the language asked, then the one of the account if the shop still answers in it, then the one
+  // of the request, then none
+  const locale = asked ?? enabledLocaleOf(accountLocale) ?? dto.requestLocale ?? null;
   const salt = makeManageSalt();
   const manageHash = manageHashOf(manageTokenOf(salt));
   const unsubscribeHash = manageHashOf(unsubscribeTokenOf(salt));
@@ -194,14 +195,16 @@ export async function subscribe(
     // from here the request is about an address nobody has proved is theirs
     if (dto.email === undefined || dto.email === '') throw new BadRequestError('EMAIL_REQUIRED');
 
-    // the language of the mail: the one asked for, from a guest and from a signed-in user alike (the
-    // cheap checks come before the captcha, which costs a call to its provider and works once)
-    if (!asked) throw new BadRequestError('LOCALE_INVALID');
+    // the language of the mail: the one asked for, else the one of the request, from a guest and
+    // from a signed-in user alike (the cheap checks come before the captcha, which costs a call to
+    // its provider and works once)
+    const mailLocale = asked ?? dto.requestLocale;
+    if (!mailLocale) throw new BadRequestError('LOCALE_INVALID');
 
     await captchaProvider.verify({ token: dto.captchaToken, ip: dto.ip ?? undefined, log });
     await hooks.afterCaptcha?.();
 
-    await requestSubscription(dto, normalizeEmail(dto.email), asked, log);
+    await requestSubscription(dto, normalizeEmail(dto.email), mailLocale, log);
 
     return { kind: 'accepted' };
   });

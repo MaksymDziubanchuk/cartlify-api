@@ -84,7 +84,7 @@ beforeAll(async () => {
     await tx.$executeRaw`
       update cartlify.shop_countries
       set rule = 'recipient', registered = true, "taxNumber" = 'DE123456789',
-          "taxNumberLabel" = 'USt-IdNr.', "taxNumberKind" = 'other', "deliveryVat" = 'main',
+          "taxNumberLabel" = '{"en": "USt-IdNr."}'::jsonb, "taxNumberKind" = 'other', "deliveryVat" = 'main',
           rates = '[{"group": null, "rate": 19, "from": null}]'::jsonb
       where country = 'DE'`;
     return row?.j ?? null;
@@ -111,7 +111,7 @@ afterAll(async () => {
           set rule = (${JSON.stringify(germany)}::jsonb ->> 'rule')::cartlify."TaxRule",
               registered = (${JSON.stringify(germany)}::jsonb ->> 'registered')::boolean,
               "taxNumber" = ${JSON.stringify(germany)}::jsonb ->> 'taxNumber',
-              "taxNumberLabel" = ${JSON.stringify(germany)}::jsonb ->> 'taxNumberLabel',
+              "taxNumberLabel" = nullif(${JSON.stringify(germany)}::jsonb -> 'taxNumberLabel', 'null'::jsonb),
               "taxNumberKind" = (${JSON.stringify(germany)}::jsonb ->> 'taxNumberKind')::cartlify."TaxNumberKind",
               "deliveryVat" = (${JSON.stringify(germany)}::jsonb ->> 'deliveryVat')::cartlify."DeliveryVatRule",
               rates = ${JSON.stringify(germany)}::jsonb -> 'rates'

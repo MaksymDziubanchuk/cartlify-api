@@ -951,7 +951,7 @@ export interface AdminConsentLogItemDto {
   userId: UserId | null;
   user: AdminLogAccountDto & { deleted: boolean };
   documentId: number;
-  document: { kind: 'terms' | 'contract'; version: number; title: string };
+  document: { kind: 'terms' | 'contract'; version: number; title: string; locale: string | null };
   orderId: number | null;
   ip: string | null;
   userAgent: string | null;

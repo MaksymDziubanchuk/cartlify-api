@@ -10,7 +10,8 @@ export type PasswordChangedTemplateArgs = {
   userName?: string;
   appName?: string;
   logoUrl?: string | null;
-  locale?: string;
+  // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
+  locale: string;
 };
 
 // "2026-10-23 09:05 UTC"
@@ -24,13 +25,14 @@ export function buildPasswordChangedTemplate(args: PasswordChangedTemplateArgs):
 } {
   const appName = args.appName?.trim() || shopSettings().shopName;
   const loginUrl = args.loginUrl?.trim() || '';
-  const locale = args.locale || 'en';
+  const locale = args.locale;
 
   if (!loginUrl) throw new Error('LOGIN_URL_REQUIRED');
 
   const changedAt = utcMinute(args.changedAt);
 
   const values = {
+    lang: locale,
     appName,
     loginUrl,
     changedAt,

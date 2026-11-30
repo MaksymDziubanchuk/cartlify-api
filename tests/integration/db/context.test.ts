@@ -370,6 +370,8 @@ describe('without a context', () => {
   // user did, the review keeps the counts. The versions of the terms and of the contract are
   // public too: everybody reads them before accepting them
   const CATALOG = [
+    // the rows of the public settings, the ones GET /api/shop-settings gives a guest
+    'shop_settings',
     'attribute_groups',
     'attribute_options',
     'attributes',
@@ -400,6 +402,7 @@ describe('without a context', () => {
         await db.as({ role: 'ROOT', userId: admin.id });
         for (const [key, value] of [
           ['invoiceMode', 'every_order'],
+          ['documentLocale', 'shop'],
           ['invoicePrefix', 'CTX'],
           ['creditNotePrefix', 'CTXR'],
           ['invoiceYearly', false],
@@ -418,7 +421,7 @@ describe('without a context', () => {
         await db.as({ role: 'ROOT', userId: admin.id });
         const [terms] = await db.rows<{ id: number }>(
           `insert into cartlify.legal_documents (kind, title, content, "publishedById")
-           values ('terms'::cartlify."LegalDocumentKind", 'Terms', 'Words.', $1) returning id`,
+           values ('terms'::cartlify."LegalDocumentKind", jsonb_build_object('en', 'Terms'::text), jsonb_build_object('en', 'Words.'::text), $1) returning id`,
           admin.id,
         );
         await db.as({ role: 'USER', userId: owner.id });

@@ -11,7 +11,7 @@
 | [Delivery](delivery.md)                 | methods, zones, customs, carriers of ShippyPro, parcels and boxes, events, voids                          |
 | [Return scenarios](return-scenarios.md) | each case of a withdrawal or a return, step by step, with the routes                                      |
 | [Shop settings](shop-settings.md)       | the data of the shop root changes without a deploy, a row a setting                                       |
-| [Languages](languages.md)               | how the server picks a language, mails, the chat bot and payment pages                                    |
+| [Languages](languages.md)               | the language and the currency of the shop, texts of several languages                                     |
 | [Newsletters](newsletters.md)           | subscription, the pages behind the mail links, campaigns, sending, setup                                  |
 | [Two-factor login](two-factor.md)       | the second step of the login of the admins and root: the app, recovery codes, trusted browsers            |
 | [Journals](journals.md)                 | the journals of the shop: who writes and reads each, the terms and what goes with the old lines           |

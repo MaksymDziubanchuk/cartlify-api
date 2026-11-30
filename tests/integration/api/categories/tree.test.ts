@@ -44,7 +44,7 @@ async function newCategory(name: string, parentId?: number) {
   const { id } = await asAdmin((tx) =>
     tx.category.create({
       data: {
-        name: `${name} ${tag}`,
+        name: { en: `${name} ${tag}` },
         slug: `${name.toLowerCase()}-${tag}`,
         parentId: parentId ?? null,
       },

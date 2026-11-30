@@ -1,4 +1,6 @@
 import { BadRequestError } from '@utils/errors.js';
+import { LOCALE_CODE } from '@config/locales.js';
+import { textsOf, type Texts, type TextsInput, type TextsPatch } from '@helpers/texts.js';
 
 // the values of the directory of characteristics (src/routes/api/attributes): the names, the unit,
 // the colour of a value, the settings of a number. db/06 holds the same values, so a value that
@@ -31,13 +33,37 @@ export type DirectoryKind = 'ATTRIBUTE_GROUP' | 'ATTRIBUTE' | 'ATTRIBUTE_OPTION'
 const invalid = (kind: DirectoryKind, fields: string[]) =>
   new BadRequestError(`${kind}_FIELDS_INVALID`, { fields });
 
-// a name as it is kept: trimmed, not blank, within DIRECTORY_NAME_MAX signs as a person counts them
-export function normalizeDirectoryName(input: unknown, kind: DirectoryKind): string {
-  const name = typeof input === 'string' ? input.trim() : '';
-  if (!name || [...name].length > DIRECTORY_NAME_MAX) throw invalid(kind, ['name']);
-
-  return name;
+// a name as a request gives it: a text of the language of the shop, or of several languages (a change
+// may give null for a language to take it out), each trimmed, not blank, within DIRECTORY_NAME_MAX
+// signs as a person counts them (src/helpers/texts.ts)
+export function directoryNamePatchOf(
+  input: unknown,
+  kind: DirectoryKind,
+  patch = true,
+): TextsPatch {
+  const fits = (text: unknown) =>
+    typeof text === 'string' && !!text.trim() && [...text.trim()].length <= DIRECTORY_NAME_MAX;
+  if (typeof input === 'string') {
+    if (!fits(input)) throw invalid(kind, ['name']);
+    return input;
+  }
+  if (input === null || typeof input !== 'object' || Array.isArray(input))
+    throw invalid(kind, ['name']);
+  const entries = Object.entries(input as Record<string, unknown>);
+  if (
+    !entries.length ||
+    !entries.every(
+      ([code, text]) => LOCALE_CODE.test(code) && (fits(text) || (patch && text === null)),
+    )
+  ) {
+    throw invalid(kind, ['name']);
+  }
+  return input as TextsPatch;
 }
+
+// the name of a new group, characteristic or value: every language given, the one of the shop among them
+export const directoryNameOf = (input: unknown, kind: DirectoryKind): Texts =>
+  textsOf(directoryNamePatchOf(input, kind, false) as TextsInput);
 
 // the unit of a characteristic: trimmed, blank or null is none, up to UNIT_MAX signs
 export function normalizeUnit(input: unknown): string | null {

@@ -1,3 +1,5 @@
+import type { Texts, TextsInput } from '@helpers/texts.js';
+
 // LEGAL: the versions of the terms, of the contract and of the privacy policy of the shop, and the
 // consents to the terms and to the contract
 
@@ -45,9 +47,11 @@ export interface LegalDocumentDto {
   id: number;
   kind: LegalDocumentKind;
   version: number;
-  title: string;
-  content: string;
-  sha256: string;
+  // a person reads one language (locale: which), root reads every one (docs/languages.md)
+  locale?: string;
+  title: string | Texts;
+  content: string | Texts;
+  sha256: string | Texts;
   publishedAt: string;
   contract: ContractTermsDto | null;
   retention: PrivacyRetentionDto | null;
@@ -66,16 +70,17 @@ export interface LegalDocumentHistoryItemDto {
   id: number;
   kind: LegalDocumentKind;
   version: number;
-  title: string;
-  sha256: string;
+  title: Texts;
+  sha256: Texts;
   publishedAt: string;
   publishedBy: { id: number; name: string | null; email: string | null };
 }
 
 export interface PublishLegalDocumentBodyDto {
   kind: LegalDocumentKind;
-  title: string;
-  content: string;
+  // a text of the language of the shop, or of several languages, the same in both
+  title: TextsInput;
+  content: TextsInput;
   // a contract has contract, a privacy policy has retention, the terms have neither
   contract?: ContractTermsDto;
   retention?: PrivacyRetentionDto;
@@ -113,4 +118,11 @@ export interface LegalAcceptanceStatusDto {
 
 export interface AcceptLegalDocumentsBodyDto {
   documentIds: number[];
+}
+
+// a language more for a version (POST /api/root/legal-documents/{documentId}/locales)
+export interface AddLegalDocumentLocaleBodyDto {
+  locale: string;
+  title: string;
+  content: string;
 }

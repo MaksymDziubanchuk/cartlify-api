@@ -45,7 +45,10 @@ const getCategories: ControllerRouter<
       ? parentIdRaw
       : undefined;
 
-  const args = pickDefined<FindAllCategoriesDto>({ limit }, { cursor, search, parentId });
+  // admin and root write the texts and read every language, the others the one of the request
+  const role = (req.user as User | undefined)?.role;
+  const view = role === 'ADMIN' || role === 'ROOT' ? 'admin' : 'buyer';
+  const args = pickDefined<FindAllCategoriesDto>({ limit, view }, { cursor, search, parentId });
   const result = await categoriesServices.findAllCategories(args);
   return reply.code(200).send(result);
 };

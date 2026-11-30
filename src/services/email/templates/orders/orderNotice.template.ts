@@ -18,7 +18,8 @@ export type OrderNoticeTemplateArgs = {
   userName?: string;
   appName?: string;
   logoUrl?: string | null;
-  locale?: string;
+  // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
+  locale: string;
 };
 
 // the mail itself is orderNotice.html and orderNotice.txt next to this file. It is the mail of an
@@ -35,9 +36,10 @@ export function buildOrderNoticeTemplate(args: OrderNoticeTemplateArgs): {
   if (!orderUrl) throw new Error('ORDER_URL_REQUIRED');
   if (!args.paragraphs?.length) throw new Error('ORDER_NOTICE_TEXT_REQUIRED');
 
-  const locale = args.locale || 'en';
+  const locale = args.locale;
 
   const values = {
+    lang: locale,
     appName,
     orderId: String(args.orderId),
     orderUrl,

@@ -1,5 +1,7 @@
 import { sendsToAddress } from '@config/deliveryMethods.js';
 import { prisma } from '@db/client.js';
+import { t } from '@config/i18n.js';
+import { shopSettings } from '@config/shopSettings.js';
 import { mailLocaleOf } from '@helpers/locale.js';
 import { assertRedisReady } from '@redis/client.js';
 import {
@@ -215,6 +217,9 @@ export async function createCheckoutSession({
         });
       }
 
+      // the language of the buyer: the page opens in it, and its words are in it
+      const locale = mailLocaleOf(buyer.locale);
+
       return {
         orderId: order.id,
         userId: order.userId,
@@ -223,7 +228,7 @@ export async function createCheckoutSession({
         // the name each item was confirmed with (the name of its variant), the page shows what is
         // bought
         items: order.items.map((item) => ({
-          name: itemNameOf(item),
+          name: itemNameOf(item, mailLocaleOf(buyer.locale)),
           unitPrice: Number(item.unitPrice),
           quantity: item.quantity,
         })),
@@ -249,7 +254,14 @@ export async function createCheckoutSession({
               }
             : null,
         customerEmail: buyer.deletedAt ? null : buyer.email,
-        locale: mailLocaleOf(buyer.locale),
+        locale,
+        texts: {
+          delivery: t('paymentPage.delivery', locale),
+          description: t('paymentPage.description', locale, {
+            shopName: shopSettings().shopName,
+            orderId: order.id,
+          }),
+        },
       };
     });
 

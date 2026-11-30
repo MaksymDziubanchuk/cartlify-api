@@ -1,5 +1,6 @@
 import { WITHDRAWAL_RULES } from '@helpers/withdrawal.js';
 import { idPathParam, MAX_ID } from '@schemas/idPathParam.js';
+import { shownTextSchema, textsInputSchema } from '@schemas/textsFields.js';
 
 // a plain text, not an enum: a rule there is not is WITHDRAWAL_RULE_INVALID
 const withdrawalBodyField = {
@@ -80,9 +81,9 @@ const categoriesCategoryResponseSchema = {
   additionalProperties: false,
   properties: {
     id: { type: 'number' },
-    name: { type: 'string' },
+    name: shownTextSchema('The name of the category.'),
     slug: { type: 'string' },
-    description: { type: 'string' },
+    description: shownTextSchema('The description of the category.'),
     parentId: { type: 'number' },
     imageUrls: { anyOf: [{ $ref: 'categoryImageUrlsSchema#' }, { type: 'null' }] },
     withdrawal: {
@@ -126,7 +127,10 @@ const categoryTreeNodeSchema = {
   additionalProperties: false,
   properties: {
     id: { type: 'integer' },
-    name: { type: 'string' },
+    name: {
+      type: 'string',
+      description: 'The name of the category in the language of the request (else of the shop).',
+    },
     slug: { type: 'string' },
     imageUrls: { anyOf: [{ $ref: 'categoryImageUrlsSchema#' }, { type: 'null' }] },
     productCount: {
@@ -165,7 +169,7 @@ const categoriesCreateBodySchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    name: { type: 'string' },
+    name: textsInputSchema({ description: 'The name of the category.' }),
     slug: {
       type: 'string',
       description:
@@ -173,7 +177,7 @@ const categoriesCreateBodySchema = {
         'latin letters and digits, any other sign becomes a dash, so a slug of other letters only ' +
         'is refused (CATEGORY_SLUG_INVALID). Unique (CATEGORY_SLUG_TAKEN).',
     },
-    description: { type: 'string' },
+    description: textsInputSchema({ description: 'The description of the category.' }),
     parentId: parentIdField,
     withdrawal: withdrawalBodyField,
   },
@@ -200,9 +204,18 @@ const categoriesUpdateBodySchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    name: { type: 'string' },
+    name: textsInputSchema({ description: 'The name of the category.', patch: true }),
     slug: { type: 'string' },
-    description: { type: 'string' },
+    description: {
+      anyOf: [
+        textsInputSchema({
+          description: 'The description of the category; null or an empty text takes it out.',
+          patch: true,
+        }),
+        { type: 'null' },
+        { const: '' },
+      ],
+    },
     parentId: {
       type: ['integer', 'null'],
       minimum: 1,

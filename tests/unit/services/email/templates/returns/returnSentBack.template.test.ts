@@ -9,6 +9,7 @@ const supportEmail = 'support@shop.example.com';
 // they go in, where to write, and the order linked
 
 const base = {
+  locale: 'en',
   orderId: 42,
   orderUrl,
   items: [

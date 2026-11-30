@@ -54,7 +54,7 @@ type Attr = { id: number; type: string };
 
 async function aGroup(db: DbSession, position = nextPlace()): Promise<number> {
   const [row] = await db.rows<{ id: number }>(
-    'insert into cartlify.attribute_groups (name, position) values ($1, $2) returning id',
+    "insert into cartlify.attribute_groups (name, position) values (jsonb_build_object('en', $1::text), $2) returning id",
     `Values group ${uniqueTag()}`,
     position,
   );
@@ -76,7 +76,7 @@ async function anAttribute(db: DbSession, type: string, over: AttrOver = {}): Pr
   const groupId = over.groupId ?? (await aGroup(db));
   const [row] = await db.rows<{ id: number }>(
     `insert into cartlify.attributes (name, type, unit, "groupId", position, "isMain", decimals, "minValue", "maxValue")
-     values ($1, $2::cartlify."AttributeType", $3, $4, $5, $6, $7, $8, $9) returning id`,
+     values (jsonb_build_object('en', $1::text), $2::cartlify."AttributeType", $3, $4, $5, $6, $7, $8, $9) returning id`,
     over.name ?? `Characteristic ${uniqueTag()}`,
     type,
     over.unit ?? null,
@@ -97,7 +97,7 @@ async function anOption(
   position = nextPlace(),
 ): Promise<number> {
   const [row] = await db.rows<{ id: number }>(
-    'insert into cartlify.attribute_options ("attributeId", name, position) values ($1, $2, $3) returning id',
+    'insert into cartlify.attribute_options ("attributeId", name, position) values ($1, jsonb_build_object(\'en\', $2::text), $3) returning id',
     attribute.id,
     name,
     position,
@@ -110,7 +110,7 @@ async function aProduct(db: DbSession) {
   await db.as(asAdmin());
   const tag = uniqueTag();
   const [category] = await db.rows<{ id: number }>(
-    'insert into cartlify.categories (name, slug) values ($1, $2) returning id',
+    "insert into cartlify.categories (name, slug) values (jsonb_build_object('en', $1::text), $2) returning id",
     `Values category ${tag}`,
     `values-category-${tag}`,
   );
@@ -164,7 +164,7 @@ type Value = {
 const putValue = (db: DbSession, variantId: number, attribute: Attr, value: Value) =>
   db.attempt<{ id: number }>(
     `insert into cartlify.variant_attribute_values ("variantId", "attributeId", "textValue", "numberValue", "boolValue", "optionId")
-     values ($1, $2, $3, $4::numeric, $5, $6) returning id`,
+     values ($1, $2, CASE WHEN $3::text IS NULL THEN NULL ELSE jsonb_build_object('en', $3::text) END, $4::numeric, $5, $6) returning id`,
     variantId,
     attribute.id,
     value.text ?? null,
@@ -181,14 +181,28 @@ async function set(db: DbSession, variantId: number, attribute: Attr, value: Val
 
 type NameRow = { variant_id: number; name: string; values: unknown };
 
+// a text of the languages read in English, the language of the test shop; a number and a yes/no as
+// they are
+const en = (value: unknown) =>
+  value !== null && typeof value === 'object' ? (value as Record<string, string>).en : value;
+
 const namesOf = async (db: DbSession, ids: number[]) =>
   new Map(
     (
-      await db.rows<NameRow>(
+      await db.rows<{ variant_id: number; name: Record<string, string>; values: unknown }>(
         'select variant_id, name, "values" from cartlify.variant_names($1::int[])',
         ids,
       )
-    ).map((row) => [row.variant_id, row]),
+    ).map((row): [number, NameRow] => [
+      row.variant_id,
+      {
+        variant_id: row.variant_id,
+        name: row.name.en ?? '',
+        values: (row.values as { attributeId: number; name: unknown; value: unknown }[]).map(
+          (one) => ({ attributeId: one.attributeId, name: en(one.name), value: en(one.value) }),
+        ),
+      },
+    ]),
   );
 
 const nameOf = async (db: DbSession, variantId: number) =>
@@ -215,7 +229,7 @@ describe('variant_attribute_values: who reads and writes', () => {
       );
     });
 
-    expect(found).toEqual([{ textValue: 'Matte' }]);
+    expect(found).toEqual([{ textValue: { en: 'Matte' } }]);
   });
 
   it.each([
@@ -232,7 +246,7 @@ describe('variant_attribute_values: who reads and writes', () => {
       return [
         made,
         await db.attempt(
-          `update cartlify.variant_attribute_values set "textValue" = 'Two' where id = $1 returning id`,
+          `update cartlify.variant_attribute_values set "textValue" = '{"en": "Two"}' where id = $1 returning id`,
           id,
         ),
         await db.attempt(
@@ -263,7 +277,7 @@ describe('variant_attribute_values: who reads and writes', () => {
       return [
         await putValue(db, variantId, other, { text: 'x' }),
         await db.attempt(
-          `update cartlify.variant_attribute_values set "textValue" = 'Two' where id = $1 returning id`,
+          `update cartlify.variant_attribute_values set "textValue" = '{"en": "Two"}' where id = $1 returning id`,
           row!.id,
         ),
         await db.attempt(
@@ -298,7 +312,7 @@ describe('variant_attribute_values: who reads and writes', () => {
         await run(`"variantId" = ${second}`),
         await run(`"attributeId" = ${other.id}`),
         await run('id = id + 1000000'),
-        await run(`"textValue" = 'Two'`),
+        await run(`"textValue" = '{"en": "Two"}'`),
       ];
     });
 
@@ -745,11 +759,12 @@ describe('cartlify.variant_names', () => {
       };
     });
 
-    expect(found.first.name.split(` ${DASH} `)[1]).toBe('1.5 kg, 100, Waterproof: yes');
-    expect(found.second.name.split(` ${DASH} `)[1]).toBe('2 kg, 0.25, Waterproof: no');
+    // a yes is named by the characteristic, a no is left out of the name; the values keep true/false
+    expect(found.first.name.split(` ${DASH} `)[1]).toBe('1.5 kg, 100, Waterproof');
+    expect(found.second.name.split(` ${DASH} `)[1]).toBe('2 kg, 0.25');
     expect(found.first.values).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ name: 'Waterproof', value: 'yes' }),
+        expect.objectContaining({ name: 'Waterproof', value: true }),
         expect.objectContaining({ attributeId: found.plainId, value: '100' }),
       ]),
     );
@@ -906,7 +921,7 @@ describe('cartlify.variant_names', () => {
       await set(db, second, memory, { number: 256 });
       const before = await nameOf(db, first);
       await db.rows(
-        `update cartlify.attribute_options set name = 'graphite' where id = $1 returning id`,
+        `update cartlify.attribute_options set name = '{"en": "graphite"}' where id = $1 returning id`,
         black,
       );
       await db.rows(
@@ -955,7 +970,7 @@ describe('cartlify.variant_names', () => {
       await set(db, first, colour, { text: 'black' });
       await set(db, second, colour, { text: 'white' });
       const [row] = await db.rows<{ name: string }>(
-        'select cartlify.variant_display_name($1::int) as name',
+        "select cartlify.text_in(cartlify.variant_display_name($1::int), 'en', 'en') as name",
         first,
       );
       return { display: row!.name, names: await nameOf(db, first) };
@@ -968,7 +983,7 @@ describe('cartlify.variant_names', () => {
   it('gives null for a variant that is not there', async () => {
     const found = await inRolledBackTx(async (db) => {
       const [row] = await db.rows<{ name: string | null }>(
-        'select cartlify.variant_display_name($1::int) as name',
+        "select cartlify.text_in(cartlify.variant_display_name($1::int), 'en', 'en') as name",
         2_000_000_000,
       );
       return row!.name;

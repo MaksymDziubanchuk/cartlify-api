@@ -12,7 +12,8 @@ export type AvatarRemovedTemplateArgs = {
   userName?: string | null;
   appName?: string;
   logoUrl?: string | null;
-  locale?: string;
+  // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
+  locale: string;
 };
 
 // the mail itself is avatarRemoved.html and avatarRemoved.txt next to this file. Before the limit
@@ -24,11 +25,12 @@ export function buildAvatarRemovedTemplate(args: AvatarRemovedTemplateArgs): {
   html: string;
 } {
   const appName = args.appName?.trim() || shopSettings().shopName;
-  const locale = args.locale || 'en';
+  const locale = args.locale;
   const removals = String(args.removals);
   const limit = String(args.limit);
 
   const values = {
+    lang: locale,
     appName,
     userName: args.userName?.trim() || '',
     logoUrl: args.logoUrl?.trim() || '',

@@ -741,7 +741,7 @@ describe('the name of the variant of an item', () => {
     await db.as({ role: 'ADMIN', userId: admin.id });
     return (
       await db.rows<{ name: string | null }>(
-        'select "productName" as name from cartlify.order_items where "orderId" = $1 order by id',
+        `select "productName" ->> 'en' as name from cartlify.order_items where "orderId" = $1 order by id`,
         orderId,
       )
     ).map((row) => row.name);

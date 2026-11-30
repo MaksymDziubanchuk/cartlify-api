@@ -1,5 +1,6 @@
 import { t } from '@config/i18n.js';
 import { shopSettings } from '@config/shopSettings.js';
+import { moneyFormat } from '@helpers/money.js';
 import { greetingOf } from '@services/email/greeting.js';
 import { renderTemplate } from '@services/email/renderTemplate.js';
 import { sellerLineOf } from '@services/email/seller.js';
@@ -21,7 +22,8 @@ export type ReturnRefundFailedTemplateArgs = {
   userName?: string;
   appName?: string;
   logoUrl?: string | null;
-  locale?: string;
+  // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
+  locale: string;
 };
 
 // the mail itself is returnRefundFailed.html and returnRefundFailed.txt next to this file. It goes
@@ -33,20 +35,18 @@ export function buildReturnRefundFailedTemplate(args: ReturnRefundFailedTemplate
 } {
   const appName = args.appName?.trim() || shopSettings().shopName;
   const orderUrl = args.orderUrl?.trim() || '';
-  const locale = args.locale || 'en';
+  const locale = args.locale;
 
   if (!orderUrl) throw new Error('ORDER_URL_REQUIRED');
 
-  const money = new Intl.NumberFormat(locale, {
-    style: 'currency',
-    currency: args.currency.trim().toUpperCase(),
-  });
+  const money = moneyFormat(locale, args.currency);
 
   const orderId = String(args.orderId);
   const code = args.code?.trim() || '';
   const amount = money.format(Number(args.amount));
 
   const values = {
+    lang: locale,
     appName,
     orderId,
     code,

@@ -98,6 +98,7 @@ describe('the logo in the templates of the mails', () => {
           ignoreEmail: 'i',
           questionsIntro: 'q',
           orTo: 'or',
+          lang: 'en',
         },
         { html: true, name: 'verifyEmail.html' },
       );

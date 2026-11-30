@@ -1,3 +1,5 @@
+import { MONEY_STEP } from '@helpers/money.js';
+
 // what the buyer paid the carrier for the parcel the goods go back to the shop in, and how an admin
 // confirms that parcel (db/05, confirm_return_parcel): the routes of the buyer, of the public form
 // and of the admins share them
@@ -6,9 +8,9 @@ export const buyerPaidField = {
   type: 'number',
   minimum: 0,
   maximum: 99_999_999.99,
-  multipleOf: 0.01,
+  multipleOf: MONEY_STEP,
   description:
-    'What the buyer paid the carrier for the parcel, to the cent: a hint for the shop, which sets ' +
+    'What the buyer paid the carrier for the parcel, to the smallest unit of the currency: a hint for the shop, which sets ' +
     'the sum from the receipt when it confirms the parcel. When the shop pays the way back it gives ' +
     'that sum back, never more.',
 } as const;
@@ -17,7 +19,7 @@ const costField = {
   type: 'number',
   minimum: 0,
   maximum: 99_999_999.99,
-  multipleOf: 0.01,
+  multipleOf: MONEY_STEP,
   description:
     'What the shop paid the carrier for the parcel, to the cent (a label of the shop, a parcel paid on receipt, a courier of the shop).',
 } as const;

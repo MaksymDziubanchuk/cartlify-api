@@ -31,11 +31,27 @@ describe('localesIn', () => {
     for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
   });
 
-  it('lists the two-letter json files, sorted, and leaves out anything else', () => {
-    const dir = folderWith('en.json', 'uk.json', 'README.md', 'ES.json', 'abc.json', 'e.json');
+  it('lists the json files named by a code of a language, a region or a script too, sorted', () => {
+    const dir = folderWith(
+      'en.json',
+      'uk.json',
+      'pt-BR.json',
+      'zh-Hant.json',
+      'fil.json',
+      'README.md',
+    );
 
-    expect(localesIn(dir)).toEqual(['en', 'uk']);
+    expect(localesIn(dir)).toEqual(['en', 'fil', 'pt-BR', 'uk', 'zh-Hant']);
   });
+
+  it.each(['ES.json', 'e.json', 'english.json', 'pt-br.json', 'pt_BR.json'])(
+    'stops the start for a dictionary not named by a code: %s',
+    (file) => {
+      const dir = folderWith('en.json', file);
+
+      expect(() => localesIn(dir)).toThrow(/is not named by a code of a language/);
+    },
+  );
 
   it('stops the start when the base dictionary is missing', () => {
     const dir = folderWith('uk.json');

@@ -140,8 +140,9 @@ async function valuesOf(variantId: number): Promise<Record<number, unknown>> {
         row.optionId,
       ];
     } else {
+      // a text in the language of the test shop
       found[row.attributeId] =
-        row.textValue ??
+        (row.textValue as Record<string, string> | null)?.en ??
         (row.numberValue === null ? (row.boolValue ?? row.optionId) : Number(row.numberValue));
     }
   }
@@ -265,18 +266,18 @@ describe('the values of a new variant', () => {
               isMain: false,
             },
             value: 'Matte',
-            raw: 'Matte',
+            raw: { en: 'Matte' },
           },
         ],
       },
     ]);
     // the first variant of the product has none of them, so all five tell the two apart: the main
     // one first, then by the groups and the places
-    expect(made.name).toBe(`Value lamp — black, 256 GB, ${waterproof.name}: yes, NFC, GPS, Matte`);
+    expect(made.name).toBe(`Value lamp — black, 256 GB, ${waterproof.name}, NFC, GPS, Matte`);
     expect(made.values).toEqual([
       { attributeId: colour.id, name: colour.name, value: 'black' },
       { attributeId: memory.id, name: memory.name, value: '256 GB' },
-      { attributeId: waterproof.id, name: waterproof.name, value: 'yes' },
+      { attributeId: waterproof.id, name: waterproof.name, value: true },
       { attributeId: features.id, name: features.name, value: 'NFC, GPS' },
       { attributeId: finish.id, name: finish.name, value: 'Matte' },
     ]);
@@ -291,7 +292,7 @@ describe('the values of a new variant', () => {
     const [line] = await auditLinesOf('variant', made.id, ['variant.create']);
     expect(line!.meta).toEqual(
       expect.arrayContaining([
-        { field: `attribute.${finish.id}`, old: null, new: 'Matte' },
+        { field: `attribute.${finish.id}`, old: null, new: { en: 'Matte' } },
         { field: `attribute.${memory.id}`, old: null, new: 256 },
         {
           field: `attribute.${features.id}`,
@@ -868,7 +869,7 @@ describe('PATCH .../variants/:variantId and the values', () => {
       expect.arrayContaining([
         { field: `attribute.${memory.id}`, old: 128, new: 256 },
         { field: `attribute.${set.id}`, old: [a.id], new: [b.id] },
-        { field: `attribute.${colour.id}`, old: 'black', new: null },
+        { field: `attribute.${colour.id}`, old: { en: 'black' }, new: null },
       ]),
     );
     expect(
@@ -1050,7 +1051,7 @@ describe('PATCH /api/products/variants/batch and the values', () => {
     expect(await valuesOf(oneSecond.id)).toEqual({ [colour.id]: 'b' });
     expect(await valuesOf(two.variantId)).toEqual({ [colour.id]: 'a' });
     const [line] = await auditLinesOf('variant', one.variantId, ['variant.update_batch']);
-    expect(line!.meta).toEqual([{ field: `attribute.${colour.id}`, old: null, new: 'a' }]);
+    expect(line!.meta).toEqual([{ field: `attribute.${colour.id}`, old: null, new: { en: 'a' } }]);
   });
 
   it('is refused for a variant that would repeat another of its product, and nothing is written', async () => {
@@ -1159,7 +1160,7 @@ describe('POST /api/products and the values of its variants', () => {
     expect(await valuesOf(body.variant.id)).toEqual({ [colour.id]: black.id, [note.id]: 'same' });
     const [line] = await auditLinesOf('variant', body.variant.id, ['variant.create']);
     expect(line!.meta).toEqual(
-      expect.arrayContaining([{ field: `attribute.${note.id}`, old: null, new: 'same' }]),
+      expect.arrayContaining([{ field: `attribute.${note.id}`, old: null, new: { en: 'same' } }]),
     );
   });
 

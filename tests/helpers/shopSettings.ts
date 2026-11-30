@@ -4,6 +4,7 @@ import {
   type ShopSettingsValues,
 } from '@config/shopSettings.js';
 import type { DeliveryZone } from '@config/deliveryZones.js';
+import { AVAILABLE_LOCALES } from '@config/locales.js';
 
 // changes fields of the data of the shop in the memory of this test file only, no database write
 // (@config/shopSettings.js keeps the same object reference every call, the way tests/helpers/
@@ -50,6 +51,9 @@ export const TEST_ZONE: DeliveryZone = {
 // and short limits of avatar and review removals, so a test passes each in three removals. The
 // values live here, not in env: the server reads none of them from env (docs/shop-settings.md)
 export const INTEGRATION_SHOP_BASELINE: Partial<ShopSettingsValues> = {
+  // a shop root has set up: the languages have no default (docs/languages.md)
+  shopLocale: 'en',
+  enabledLocales: [...AVAILABLE_LOCALES],
   deliveryMethods: ['manual', 'pickup'],
   deliveryZones: [TEST_ZONE],
   pickupAddress: 'Test shop, Main street 1, Kyiv',
@@ -64,6 +68,8 @@ export const INTEGRATION_SHOP_BASELINE: Partial<ShopSettingsValues> = {
 // a unit test reads no database: the server defaults, and a zone of one country for the manual
 // delivery
 export const UNIT_SHOP_BASELINE: Partial<ShopSettingsValues> = {
+  shopLocale: 'en',
+  enabledLocales: [...AVAILABLE_LOCALES],
   deliveryZones: [{ ...TEST_ZONE, countries: ['UA'] }],
 };
 

@@ -71,6 +71,7 @@ import { discardUploads } from '@providers/files/index.js';
 import { MAX_PRODUCT_IMAGES } from '@config/limits.js';
 import { BadRequestError } from '@utils/errors.js';
 import { partyFromFormFields } from '@helpers/party.js';
+import { formTextField, formTextsOf, type TextsPatch } from '@helpers/texts.js';
 import {
   reserveNextProductId,
   beginProductImageUpload,
@@ -250,6 +251,7 @@ const postProduct: ControllerRouter<
   // collect scalar fields from multipart
   let name: string | undefined;
   let description: string | undefined;
+  const descriptionLanguages: Record<string, string> = {};
   let categoryIdRaw: string | undefined;
   // the variants: the text of a JSON list, the service reads and checks it
   let variantsRaw: string | undefined;
@@ -319,8 +321,10 @@ const postProduct: ControllerRouter<
       if (v.includes('\u0000')) throw new BadRequestError('TEXT_NUL_FORBIDDEN');
 
       // map allowed fields only
+      const text = formTextField(part.fieldname);
       if (part.fieldname === 'name') name = v;
       else if (part.fieldname === 'description') description = v;
+      else if (text.field === 'description' && text.locale) descriptionLanguages[text.locale] = v;
       else if (part.fieldname === 'categoryId') categoryIdRaw = v;
       else if (part.fieldname === 'variants') variantsRaw = v;
       else if (part.fieldname === 'stock') stockRaw = v;
@@ -350,7 +354,7 @@ const postProduct: ControllerRouter<
     const productIdReq = productId;
     const nameReq = name?.trim();
     const categoryIdReq = categoryIdRaw?.trim();
-    const descriptionReq = description?.trim();
+    const descriptionReq = formTextsOf(description?.trim(), descriptionLanguages);
     if (!productIdReq || !nameReq || !categoryIdReq || !uploads.length) {
       throw new BadRequestError('BODY_NOT_FULL');
     }
@@ -428,7 +432,8 @@ const updateProductById: ControllerRouter<
 
   // collect optional fields from multipart or json
   let name: string | undefined;
-  let description: string | undefined;
+  let description: TextsPatch | null | undefined;
+  const descriptionLanguages: Record<string, string> = {};
   // the manufacturer and the person responsible in the EU by their ids in the directory (an empty
   // person takes it away), the warnings (empty takes them away)
   let manufacturerId: unknown;
@@ -466,8 +471,10 @@ const updateProductById: ControllerRouter<
       const t = v.trim();
 
       // map allowed fields only
+      const text = formTextField(part.fieldname);
       if (part.fieldname === 'name') name = v;
       else if (part.fieldname === 'description') description = v;
+      else if (text.field === 'description' && text.locale) descriptionLanguages[text.locale] = v;
       else if (part.fieldname === 'manufacturerId') manufacturerId = t;
       else if (part.fieldname === 'euResponsibleId') euResponsibleId = t || null;
       else if (part.fieldname === 'warnings') warnings = v;
@@ -487,6 +494,7 @@ const updateProductById: ControllerRouter<
         else popularityOverrideUntil = t;
       }
     }
+    description = formTextsOf(description as string | undefined, descriptionLanguages);
   } else {
     // a json body changes the fields; the pictures are the business of the gallery routes
     const b = req.body ?? {};

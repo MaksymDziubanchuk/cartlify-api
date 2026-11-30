@@ -8,6 +8,110 @@ SET LOCAL lock_timeout = '5s';
 SET LOCAL ROLE cartlify_owner;
 
 ------------------------------------------------------------
+-- MONEY
+------------------------------------------------------------
+-- The current value of a setting of the data of the shop (its latest row), for the steps of the
+-- database that need one: null when root never set it. First in the file: the functions of sql that
+-- read a setting (cartlify.variant_names) are checked against it when they are made.
+CREATE OR REPLACE FUNCTION cartlify.shop_setting_now (p_key text) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+  SELECT s.value FROM cartlify.shop_settings AS s WHERE s.key = p_key ORDER BY s.id DESC LIMIT 1;
+$$;
+
+-- The digits after the point of the money of the shop: 0 for a currency with no cents (the yen, the
+-- won; src/config/currency.ts, CURRENCIES_WITHOUT_CENTS), 2 for any other. The server writes the
+-- currency as the setting shopCurrency at each start (src/config/shopSettings.ts); before that, 2.
+-- Every sum a function makes or checks is rounded to these digits; the columns hold two. plpgsql,
+-- so it may be created before shop_setting_now, which it reads.
+CREATE OR REPLACE FUNCTION cartlify.money_digits () RETURNS integer LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  RETURN CASE
+    WHEN lower(COALESCE(cartlify.shop_setting_now('shopCurrency') #>> '{}', '')) IN (
+      'bif', 'clp', 'djf', 'gnf', 'isk', 'jpy', 'kmf', 'krw', 'mga',
+      'pyg', 'rwf', 'ugx', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'
+    ) THEN 0
+    ELSE 2
+  END;
+END;
+$$;
+
+------------------------------------------------------------
+-- LANGUAGES AND TEXTS
+------------------------------------------------------------
+-- First in the file: the functions of sql that read a text of several languages are checked
+-- against these when they are made.
+-- The form of a code of a language (src/config/locales.ts, LOCALE_CODE): the language in two or
+-- three small letters, then if needed the script (four letters, the first capital) and the region
+-- (two capitals or three digits): en, uk, pt-BR, zh-Hant, sr-Latn, es-419. One pattern for every
+-- column, setting and function that holds a language.
+CREATE OR REPLACE FUNCTION cartlify.locale_code_pattern () RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT '^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$'::text;
+$$;
+
+CREATE OR REPLACE FUNCTION cartlify.locale_code_valid (p_code text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT p_code ~ cartlify.locale_code_pattern();
+$$;
+
+-- A text of several languages, the value of a column of jsonb (docs/languages.md): an object of at
+-- least one language, each key a code of a language, each value a text that is not empty, with no
+-- blank at its start or end, of at most p_max characters (null: no limit). Whether the language of
+-- the shop is among them is the guard below: a CHECK cannot read the settings.
+CREATE OR REPLACE FUNCTION cartlify.texts_valid (p_texts jsonb, p_max integer DEFAULT NULL) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT jsonb_typeof(p_texts) = 'object'
+    AND p_texts <> '{}'::jsonb
+    AND NOT EXISTS (
+      SELECT 1
+      FROM jsonb_each(p_texts) AS e
+      WHERE NOT COALESCE(cartlify.locale_code_valid(e.key), false)
+        OR jsonb_typeof(e.value) <> 'string'
+        OR (e.value #>> '{}') = ''
+        OR (e.value #>> '{}') ~ '^\s|\s$'
+        OR (p_max IS NOT NULL AND char_length(e.value #>> '{}') > p_max)
+    );
+$$;
+
+-- The same, for a text kept as it was sent (the text of a legal version, whose sha256 is of the
+-- very words shown): blanks at its edges are part of it, a text of blanks only is none.
+CREATE OR REPLACE FUNCTION cartlify.texts_as_sent_valid (p_texts jsonb, p_max integer) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT jsonb_typeof(p_texts) = 'object'
+    AND p_texts <> '{}'::jsonb
+    AND NOT EXISTS (
+      SELECT 1
+      FROM jsonb_each(p_texts) AS e
+      WHERE NOT COALESCE(cartlify.locale_code_valid(e.key), false)
+        OR jsonb_typeof(e.value) <> 'string'
+        OR (e.value #>> '{}') !~ '[^[:space:]]'
+        OR char_length(e.value #>> '{}') > p_max
+    );
+$$;
+
+-- The text of the first of these languages it has, in their order (the one asked, its shorter forms,
+-- the one of the shop: textInSql, src/helpers/texts.ts), else of the first by its code (a text has
+-- the language of the shop, so this is only a floor).
+CREATE OR REPLACE FUNCTION cartlify.text_in (p_texts jsonb, VARIADIC p_locales text[]) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT COALESCE(
+    (
+      SELECT p_texts ->> l.locale
+      FROM unnest(p_locales) WITH ORDINALITY AS l(locale, n)
+      WHERE p_texts ? l.locale
+      ORDER BY l.n
+      LIMIT 1
+    ),
+    (SELECT e.value FROM jsonb_each_text(p_texts) AS e ORDER BY e.key LIMIT 1)
+  );
+$$;
+
+-- Every language of a text in one line, for a search that finds a word in any of them.
+CREATE OR REPLACE FUNCTION cartlify.texts_search (p_texts jsonb) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT string_agg(e.value, ' ' ORDER BY e.key) FROM jsonb_each_text(p_texts) AS e;
+$$;
+
+------------------------------------------------------------
 -- CONTEXT HELPERS
 ------------------------------------------------------------
 
@@ -590,16 +694,41 @@ $$;
 -- the same value of it (a variant that holds none counts as another value). The labels come main
 -- characteristics first, then by the place of the group and of the characteristic in the directory:
 -- a text as it is, a number without trailing zeros and with its unit ("256 GB"), a choice by the
--- name of its value (several: the names joined with a comma in the order of the values), yes/no as
--- "<characteristic>: yes|no" in the name and as yes|no in the values. "values" is the same list as
--- json, [{attributeId, name, value}]. Order items keep a name (order_items_before_ins_upd and
--- confirm_order), the card shows the same one: the application reads names only here. Runs with the
--- rights of the caller: all the tables it reads are read by everybody.
-CREATE OR REPLACE FUNCTION cartlify.variant_names (p_variant_ids integer[]) RETURNS TABLE (variant_id integer, name text, "values" jsonb) LANGUAGE sql STABLE
+-- name of its value (several: the names joined with a comma in the order of the values), a yes by the
+-- name of the characteristic and a no not at all (a variant that does not have it is told apart by
+-- the others having it). The name is of several languages, { "<language>": name }: each language of
+-- the texts of the characteristics shown and the language of the shop, a part with no text in a
+-- language taken in the language of the shop (cartlify.text_in); a variant with nothing to tell it
+-- apart is the name of the product in the language of the shop ("und" before root sets one).
+-- "values" is the same list as json, [{attributeId, name, value}]: the name the texts of the
+-- characteristic, the value the texts of a text or of the values of a list, the number with its unit,
+-- or true/false. Order items keep the name (order_items_before_ins_upd and confirm_order), the card
+-- shows the same one: the application reads names only here. Runs with the rights of the caller:
+-- all the tables it reads are read by everybody.
+-- TEMPORARY: the name of text the name of languages replaced; remove once dev and prod match the
+-- reference
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_proc
+    WHERE oid = to_regprocedure('cartlify.variant_display_name(integer)') AND prorettype = 'text'::regtype
+  ) THEN
+    DROP FUNCTION cartlify.variant_display_name (integer);
+  END IF;
+  IF to_regprocedure('cartlify.variant_names(integer[])') IS NOT NULL
+     AND pg_get_function_result(to_regprocedure('cartlify.variant_names(integer[])')) LIKE '%name text%' THEN
+    DROP FUNCTION cartlify.variant_names (integer[]);
+  END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION cartlify.variant_names (p_variant_ids integer[]) RETURNS TABLE (variant_id integer, name jsonb, "values" jsonb) LANGUAGE sql STABLE
 SET
   search_path = cartlify,
   pg_temp AS $$
-  WITH asked AS (
+  WITH shop AS (
+    SELECT cartlify.shop_setting_now('shopLocale') #>> '{}' AS locale
+  ),
+  asked AS (
     SELECT v.id, v."productId" AS product_id, p.name AS product_name,
            (v."deletedAt" IS NULL AND EXISTS (
              SELECT 1 FROM cartlify.variant_images AS i WHERE i."variantId" = v.id
@@ -629,7 +758,8 @@ SET
     SELECT x."variantId" AS variant_id, x."attributeId" AS attribute_id,
            string_agg(
              CASE
-               WHEN x."textValue" IS NOT NULL THEN 't' || x."textValue"
+               WHEN x."textValue" IS NOT NULL
+                 THEN 't' || COALESCE(cartlify.text_in(x."textValue", sh.locale, sh.locale), '')
                WHEN x."numberValue" IS NOT NULL THEN 'n' || trim_scale(x."numberValue")::text
                WHEN x."boolValue" IS NOT NULL THEN 'b' || x."boolValue"::text
                ELSE 'o' || x."optionId"::text
@@ -637,6 +767,7 @@ SET
              ',' ORDER BY x."optionId"
            ) AS signature
     FROM cartlify.variant_attribute_values AS x
+    CROSS JOIN shop AS sh
     WHERE x."variantId" IN (SELECT id FROM siblings)
     GROUP BY x."variantId", x."attributeId"
   ),
@@ -651,46 +782,98 @@ SET
   shown AS (
     SELECT d.variant_id, a.id AS attribute_id, a.name AS attribute_name, a.type,
            a."isMain" AS is_main, g.position AS group_position, a.position AS attribute_position,
-           own.label
+           own.text_value, own.number_label, own.bool_value, own.option_names
     FROM differing AS d
     JOIN cartlify.attributes AS a ON a.id = d.attribute_id
     JOIN cartlify.attribute_groups AS g ON g.id = a."groupId"
     CROSS JOIN LATERAL (
-      SELECT CASE
-               WHEN count(*) = 0 THEN NULL
-               WHEN a.type = 'text' THEN max(x."textValue")
-               WHEN a.type = 'number' THEN trim_scale(max(x."numberValue"))::text || COALESCE(' ' || a.unit, '')
-               WHEN a.type = 'boolean' THEN CASE WHEN bool_or(x."boolValue") THEN 'yes' ELSE 'no' END
-               ELSE string_agg(o.name, ', ' ORDER BY o.position, o.id)
-             END AS label
+      SELECT count(*) AS n,
+             (array_agg(x."textValue") FILTER (WHERE x."textValue" IS NOT NULL))[1] AS text_value,
+             trim_scale(max(x."numberValue"))::text || COALESCE(' ' || a.unit, '') AS number_label,
+             bool_or(x."boolValue") AS bool_value,
+             jsonb_agg(o.name ORDER BY o.position, o.id) FILTER (WHERE o.id IS NOT NULL) AS option_names
       FROM cartlify.variant_attribute_values AS x
       LEFT JOIN cartlify.attribute_options AS o ON o.id = x."optionId"
       WHERE x."variantId" = d.variant_id AND x."attributeId" = d.attribute_id
     ) AS own
-    WHERE own.label IS NOT NULL
+    WHERE own.n > 0
+  ),
+  langs AS (
+    SELECT s.variant_id, k.key AS locale
+    FROM shown AS s
+    CROSS JOIN LATERAL (
+      SELECT jsonb_object_keys(s.attribute_name) AS key
+      UNION
+      SELECT jsonb_object_keys(s.text_value) WHERE s.text_value IS NOT NULL
+      UNION
+      SELECT jsonb_object_keys(e.value) FROM jsonb_array_elements(COALESCE(s.option_names, '[]'::jsonb)) AS e
+    ) AS k
+    UNION
+    SELECT a.id, sh.locale FROM asked AS a CROSS JOIN shop AS sh WHERE sh.locale IS NOT NULL
+  ),
+  part AS (
+    SELECT s.variant_id, l.locale, s.attribute_id, s.is_main, s.group_position, s.attribute_position,
+           CASE s.type
+             WHEN 'text' THEN cartlify.text_in(s.text_value, l.locale, sh.locale)
+             WHEN 'number' THEN s.number_label
+             WHEN 'boolean' THEN
+               CASE WHEN s.bool_value THEN cartlify.text_in(s.attribute_name, l.locale, sh.locale) END
+             ELSE (
+               SELECT string_agg(cartlify.text_in(e.value, l.locale, sh.locale), ', ' ORDER BY e.ord)
+               FROM jsonb_array_elements(s.option_names) WITH ORDINALITY AS e(value, ord)
+             )
+           END AS label
+    FROM shown AS s
+    JOIN langs AS l ON l.variant_id = s.variant_id
+    CROSS JOIN shop AS sh
+  ),
+  named AS (
+    SELECT p.variant_id, p.locale,
+           string_agg(
+             p.label, ', ' ORDER BY p.is_main DESC, p.group_position, p.attribute_position, p.attribute_id
+           ) FILTER (WHERE p.label IS NOT NULL) AS labels
+    FROM part AS p
+    GROUP BY p.variant_id, p.locale
+  ),
+  names AS (
+    SELECT a.id, jsonb_object_agg(n.locale, a.product_name || COALESCE(' ' || chr(8212) || ' ' || n.labels, '')) AS name
+    FROM asked AS a
+    JOIN named AS n ON n.variant_id = a.id
+    GROUP BY a.id
   ),
   folded AS (
     SELECT s.variant_id,
            jsonb_agg(
-             jsonb_build_object('attributeId', s.attribute_id, 'name', s.attribute_name, 'value', s.label)
+             jsonb_build_object(
+               'attributeId', s.attribute_id,
+               'name', s.attribute_name,
+               'value', CASE s.type
+                 WHEN 'text' THEN s.text_value
+                 WHEN 'number' THEN to_jsonb(s.number_label)
+                 WHEN 'boolean' THEN to_jsonb(s.bool_value)
+                 ELSE (
+                   SELECT jsonb_object_agg(p.locale, p.label)
+                   FROM part AS p
+                   WHERE p.variant_id = s.variant_id AND p.attribute_id = s.attribute_id
+                 )
+               END
+             )
              ORDER BY s.is_main DESC, s.group_position, s.attribute_position, s.attribute_id
-           ) AS values_json,
-           string_agg(
-             CASE WHEN s.type = 'boolean' THEN s.attribute_name || ': ' || s.label ELSE s.label END,
-             ', ' ORDER BY s.is_main DESC, s.group_position, s.attribute_position, s.attribute_id
-           ) AS labels
+           ) AS values_json
     FROM shown AS s
     GROUP BY s.variant_id
   )
   SELECT a.id,
-         a.product_name || COALESCE(' ' || chr(8212) || ' ' || f.labels, ''),
+         COALESCE(nm.name, jsonb_build_object(COALESCE(sh.locale, 'und'), a.product_name)),
          COALESCE(f.values_json, '[]'::jsonb)
   FROM asked AS a
+  CROSS JOIN shop AS sh
+  LEFT JOIN names AS nm ON nm.id = a.id
   LEFT JOIN folded AS f ON f.variant_id = a.id;
 $$;
 
 -- The name of one variant: the same rule as variant_names (its single implementation).
-CREATE OR REPLACE FUNCTION cartlify.variant_display_name (p_variant_id integer) RETURNS text LANGUAGE sql STABLE
+CREATE OR REPLACE FUNCTION cartlify.variant_display_name (p_variant_id integer) RETURNS jsonb LANGUAGE sql STABLE
 SET
   search_path = cartlify,
   pg_temp AS $$
@@ -915,7 +1098,7 @@ BEGIN
   END IF;
 
   -- a cost in cents, of the currency of the shop; a gift or a sample costs 0
-  IF p_unit_cost IS NULL OR p_unit_cost < 0 OR p_unit_cost <> round(p_unit_cost, 2) THEN
+  IF p_unit_cost IS NULL OR p_unit_cost < 0 OR p_unit_cost <> round(p_unit_cost, cartlify.money_digits()) THEN
     RAISE EXCEPTION 'BATCH_UNIT_COST_INVALID';
   END IF;
 
@@ -2170,7 +2353,7 @@ BEGIN
              WHERE (e ->> 'rate')::numeric NOT BETWEEN 0 AND 100
                OR (e ->> 'tax')::numeric IS DISTINCT FROM round(
                  (e ->> 'gross')::numeric * (e ->> 'rate')::numeric / (100 + (e ->> 'rate')::numeric),
-                 2
+                 cartlify.money_digits()
                )
            )
          )
@@ -2843,7 +3026,7 @@ CREATE OR REPLACE FUNCTION cartlify.order_items_before_ins_upd () RETURNS trigge
 DECLARE
   v_confirmed boolean;
   v_price cartlify.product_variants.price%TYPE;
-  v_name text;
+  v_name jsonb;
   v_deleted_at cartlify.product_variants."deletedAt"%TYPE;
 BEGIN
 
@@ -2905,7 +3088,7 @@ BEGIN
        OR NEW."taxAmount" IS DISTINCT FROM (
          CASE
            WHEN NEW."taxRate" IS NULL THEN 0
-           ELSE round(NEW."unitPrice" * NEW.quantity * NEW."taxRate" / (100 + NEW."taxRate"), 2)
+           ELSE round(NEW."unitPrice" * NEW.quantity * NEW."taxRate" / (100 + NEW."taxRate"), cartlify.money_digits())
          END
        ) THEN
       RAISE EXCEPTION 'ORDER_TAX_INVALID' USING ERRCODE = 'check_violation';
@@ -4866,6 +5049,24 @@ $$;
 -- LEGAL DOCUMENTS AND CONSENTS
 ------------------------------------------------------------
 
+-- The sha256 of the text of each language of a legal text (docs/languages.md): what a consent in
+-- that language was given to.
+CREATE OR REPLACE FUNCTION cartlify.legal_hashes_of (p_content jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
+  SELECT COALESCE(
+    jsonb_object_agg(e.key, encode(sha256(convert_to(e.value, 'UTF8')), 'hex')),
+    '{}'::jsonb
+  )
+  FROM jsonb_each_text(p_content) AS e;
+$$;
+
+-- True for the sha256 of a legal text: one of 64 hex signs for each language of the text, no other
+-- (db/06, legal_documents_version_chk).
+CREATE OR REPLACE FUNCTION cartlify.legal_hashes_valid (p_content jsonb, p_sha256 jsonb) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT jsonb_typeof(p_sha256) = 'object'
+    AND p_sha256 = cartlify.legal_hashes_of(p_content)
+    AND NOT EXISTS (SELECT 1 FROM jsonb_each_text(p_sha256) AS e WHERE e.value !~ '^[0-9a-f]{64}$');
+$$;
+
 -- Sets what the database owns in a new version of a legal text (the terms, the contract or the
 -- privacy policy): the next number of its kind, the sha256 of its text and the time, whatever
 -- the row says. Two versions published at once wait for each other (an advisory lock of the
@@ -4880,7 +5081,7 @@ BEGIN
     (SELECT max(d.version) FROM cartlify.legal_documents AS d WHERE d.kind = NEW.kind),
     0
   ) + 1;
-  NEW.sha256 := encode(sha256(convert_to(NEW.content, 'UTF8')), 'hex');
+  NEW.sha256 := cartlify.legal_hashes_of(NEW.content);
   NEW."createdAt" := clock_timestamp() AT TIME ZONE 'UTC';
 
   RETURN NEW;
@@ -6274,6 +6475,44 @@ CREATE TRIGGER trg_documents_update_columns
 BEFORE UPDATE ON cartlify.documents FOR EACH ROW
 EXECUTE FUNCTION cartlify.documents_update_columns ();
 
+-- Guard of legal documents: the policy says who (root), this says what. A published version takes a
+-- language more and keeps every one it had: the title and the text of a language once published do
+-- not change (LEGAL_DOCUMENT_TEXT_FIXED, a correction is a new version), both have the same
+-- languages, the sha256 follows the texts, and nothing else of the row changes. A consent names the
+-- language it was given in (legal_acceptances.locale).
+CREATE OR REPLACE FUNCTION cartlify.legal_documents_update_columns () RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  v_changed text[] := ARRAY(
+    SELECT n.key FROM jsonb_each(to_jsonb(NEW)) AS n
+    WHERE n.value IS DISTINCT FROM to_jsonb(OLD) -> n.key
+  );
+BEGIN
+  IF (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
+    RETURN NEW;
+  END IF;
+
+  IF NOT v_changed <@ ARRAY['title', 'content', 'sha256'] THEN
+    RAISE EXCEPTION 'LEGAL_DOCUMENT_UPDATE_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  IF NOT (NEW.title @> OLD.title AND NEW.content @> OLD.content)
+     OR (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(NEW.title) AS k)
+        IS DISTINCT FROM (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(NEW.content) AS k) THEN
+    RAISE EXCEPTION 'LEGAL_DOCUMENT_TEXT_FIXED' USING ERRCODE = '42501';
+  END IF;
+
+  NEW.sha256 := cartlify.legal_hashes_of(NEW.content);
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_legal_documents_update_columns ON cartlify.legal_documents;
+
+CREATE TRIGGER trg_legal_documents_update_columns
+BEFORE UPDATE ON cartlify.legal_documents FOR EACH ROW
+EXECUTE FUNCTION cartlify.legal_documents_update_columns ();
+
 -- Guard of attribute groups: the policy says who, this says what. A group changes its name and place, never its id or its day.
 CREATE OR REPLACE FUNCTION cartlify.attribute_groups_update_columns () RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
@@ -6701,6 +6940,222 @@ EXECUTE FUNCTION cartlify.payment_disputes_update_columns ();
 ------------------------------------------------------------
 -- SHOP SETTINGS
 ------------------------------------------------------------
+-- The guard of the language of the shop on the texts of a table: a text a row is given has the
+-- language of the shop (TEXT_SHOP_LOCALE_MISSING), and no text is given before root sets one
+-- (SHOP_LOCALE_NOT_SET). The columns are the arguments of the trigger; a column left as it was is
+-- not asked. The guard takes the lock of the language of the shop shared: a change of the language
+-- takes it alone (cartlify.texts_missing_locale, src/config/shopSettings.ts), so no text without the
+-- new language is written while the change looks for them.
+CREATE OR REPLACE FUNCTION cartlify.texts_shop_locale_guard () RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_new jsonb := to_jsonb(NEW);
+  v_old jsonb := CASE WHEN TG_OP = 'UPDATE' THEN to_jsonb(OLD) END;
+  v_shop text;
+  v_column text;
+  v_value jsonb;
+BEGIN
+  FOREACH v_column IN ARRAY TG_ARGV LOOP
+    v_value := v_new -> v_column;
+    CONTINUE WHEN v_value IS NULL OR v_value = 'null'::jsonb;
+    CONTINUE WHEN TG_OP = 'UPDATE' AND v_value IS NOT DISTINCT FROM v_old -> v_column;
+
+    IF v_shop IS NULL THEN
+      PERFORM pg_advisory_xact_lock_shared(hashtext('cartlify.shop_locale'));
+      v_shop := cartlify.shop_setting_now('shopLocale') #>> '{}';
+      IF v_shop IS NULL THEN
+        RAISE EXCEPTION 'SHOP_LOCALE_NOT_SET';
+      END IF;
+    END IF;
+
+    IF NOT (v_value ? v_shop) THEN
+      RAISE EXCEPTION 'TEXT_SHOP_LOCALE_MISSING';
+    END IF;
+  END LOOP;
+
+  RETURN NEW;
+END;
+$$;
+
+-- The texts with no text in this language, for a change of the language of the shop to it: the
+-- change waits for every write of a text and for a campaign being scheduled (the lock of the guard
+-- above, taken alone; holdShopLocale, src/config/shopSettings.ts) and is refused while any is found.
+-- Root alone changes the language. Each table of texts is a branch of the union.
+CREATE OR REPLACE FUNCTION cartlify.texts_missing_locale (p_locale text) RETURNS TABLE (entity text, id text) LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  IF NOT cartlify.is_root() THEN
+    RAISE EXCEPTION 'TEXTS_FORBIDDEN';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('cartlify.shop_locale'));
+
+  RETURN QUERY
+  SELECT 'category', c.id::text FROM cartlify.categories AS c
+  WHERE NOT (c.name ? p_locale) OR (c.description IS NOT NULL AND NOT (c.description ? p_locale))
+  UNION ALL
+  SELECT 'product', p.id::text FROM cartlify.products AS p
+  WHERE p.description IS NOT NULL AND NOT (p.description ? p_locale)
+  UNION ALL
+  SELECT 'attribute_group', g.id::text FROM cartlify.attribute_groups AS g WHERE NOT (g.name ? p_locale)
+  UNION ALL
+  SELECT 'attribute', a.id::text FROM cartlify.attributes AS a WHERE NOT (a.name ? p_locale)
+  UNION ALL
+  SELECT 'attribute_option', o.id::text FROM cartlify.attribute_options AS o WHERE NOT (o.name ? p_locale)
+  UNION ALL
+  SELECT 'variant_value', x.id::text FROM cartlify.variant_attribute_values AS x
+  WHERE x."textValue" IS NOT NULL AND NOT (x."textValue" ? p_locale)
+  UNION ALL
+  -- the versions in force: nobody agrees to an older one
+  SELECT 'legal_document', d.id::text FROM cartlify.legal_documents AS d
+  WHERE NOT (d.title ? p_locale AND d.content ? p_locale)
+    AND NOT EXISTS (
+      SELECT 1 FROM cartlify.legal_documents AS n WHERE n.kind = d.kind AND n.version > d.version
+    )
+  UNION ALL
+  -- a scheduled campaign has each of its texts in the language of the shop (missingInContent,
+  -- newsletterContent.helper.ts): the subject, the texts and the titles of the blocks that have one
+  SELECT 'newsletter_campaign', m.id::text FROM cartlify.newsletter_campaigns AS m
+  WHERE m.status = 'scheduled'
+    AND (
+      COALESCE(m.content -> 'subject' ->> p_locale, '') !~ '[^[:space:]]'
+      OR EXISTS (
+        SELECT 1 FROM jsonb_array_elements(m.content -> 'blocks') AS b
+        WHERE (
+            b ->> 'type' = 'text'
+            AND COALESCE(b -> 'text' ->> p_locale, '') !~ '[^[:space:]]'
+          ) OR (
+            b ->> 'type' IN ('products', 'category')
+            AND jsonb_typeof(b -> 'title') = 'object' AND b -> 'title' <> '{}'::jsonb
+            AND COALESCE(b -> 'title' ->> p_locale, '') !~ '[^[:space:]]'
+          )
+      )
+    )
+  UNION ALL
+  SELECT 'shop_country', c.country FROM cartlify.shop_countries AS c
+  WHERE (c."exemptionText" IS NOT NULL AND NOT (c."exemptionText" ? p_locale))
+     OR (c."taxNumberLabel" IS NOT NULL AND NOT (c."taxNumberLabel" ? p_locale))
+  UNION ALL
+  SELECT 'shop_setting', k.key FROM unnest(ARRAY['documentFooter', 'sellerTaxIdLabel']) AS k(key)
+  WHERE jsonb_typeof(cartlify.shop_setting_now(k.key)) = 'object'
+    AND NOT (cartlify.shop_setting_now(k.key) ? p_locale)
+  ORDER BY 1, 2;
+END;
+$$;
+
+-- One name once in its scope in each language, letter case ignored (a group of characteristics, a
+-- characteristic: in the whole directory; a value: in its characteristic). The arguments of the
+-- trigger: the code of the refusal and the column of the scope ('' for none). The writes of the names
+-- of a table wait for each other (a lock of the table for the transaction), so two at once cannot
+-- both take one name: an index cannot see inside the languages of a jsonb.
+CREATE OR REPLACE FUNCTION cartlify.texts_unique_guard () RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_scope text := NULLIF(TG_ARGV[1], '');
+  v_taken boolean;
+BEGIN
+  IF TG_OP = 'UPDATE' AND NEW.name IS NOT DISTINCT FROM OLD.name THEN
+    RETURN NEW;
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('cartlify.' || TG_TABLE_NAME || '.name'));
+
+  EXECUTE format(
+    'SELECT EXISTS (
+       SELECT 1
+       FROM cartlify.%I AS r
+       CROSS JOIN LATERAL jsonb_each_text(r.name) AS e
+       JOIN jsonb_each_text($1) AS n ON n.key = e.key AND lower(n.value) = lower(e.value)
+       WHERE r.id <> $2 %s
+     )',
+    TG_TABLE_NAME,
+    CASE WHEN v_scope IS NULL THEN '' ELSE format('AND r.%I = ($3 ->> %L)::integer', v_scope, v_scope) END
+  )
+  INTO v_taken
+  USING NEW.name, NEW.id, to_jsonb(NEW);
+
+  IF v_taken THEN
+    RAISE EXCEPTION '%', TG_ARGV[0];
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+-- the guards of the texts of the catalog, of the legal versions and of the countries: the language of
+-- the shop in every text; and of the directory: one name once in each language
+DROP TRIGGER IF EXISTS trg_categories_texts ON cartlify.categories;
+
+CREATE TRIGGER trg_categories_texts
+BEFORE INSERT OR UPDATE OF name, description ON cartlify.categories FOR EACH ROW
+EXECUTE FUNCTION cartlify.texts_shop_locale_guard ('name', 'description');
+
+DROP TRIGGER IF EXISTS trg_products_texts ON cartlify.products;
+
+CREATE TRIGGER trg_products_texts
+BEFORE INSERT OR UPDATE OF description ON cartlify.products FOR EACH ROW
+EXECUTE FUNCTION cartlify.texts_shop_locale_guard ('description');
+
+DROP TRIGGER IF EXISTS trg_attribute_groups_texts ON cartlify.attribute_groups;
+
+CREATE TRIGGER trg_attribute_groups_texts
+BEFORE INSERT OR UPDATE OF name ON cartlify.attribute_groups FOR EACH ROW
+EXECUTE FUNCTION cartlify.texts_shop_locale_guard ('name');
+
+DROP TRIGGER IF EXISTS trg_attributes_texts ON cartlify.attributes;
+
+CREATE TRIGGER trg_attributes_texts
+BEFORE INSERT OR UPDATE OF name ON cartlify.attributes FOR EACH ROW
+EXECUTE FUNCTION cartlify.texts_shop_locale_guard ('name');
+
+DROP TRIGGER IF EXISTS trg_attribute_options_texts ON cartlify.attribute_options;
+
+CREATE TRIGGER trg_attribute_options_texts
+BEFORE INSERT OR UPDATE OF name ON cartlify.attribute_options FOR EACH ROW
+EXECUTE FUNCTION cartlify.texts_shop_locale_guard ('name');
+
+DROP TRIGGER IF EXISTS trg_variant_attribute_values_texts ON cartlify.variant_attribute_values;
+
+CREATE TRIGGER trg_variant_attribute_values_texts
+BEFORE INSERT OR UPDATE OF "textValue" ON cartlify.variant_attribute_values FOR EACH ROW
+EXECUTE FUNCTION cartlify.texts_shop_locale_guard ('textValue');
+
+DROP TRIGGER IF EXISTS trg_legal_documents_texts ON cartlify.legal_documents;
+
+CREATE TRIGGER trg_legal_documents_texts
+BEFORE INSERT OR UPDATE OF title, content ON cartlify.legal_documents FOR EACH ROW
+EXECUTE FUNCTION cartlify.texts_shop_locale_guard ('title', 'content');
+
+DROP TRIGGER IF EXISTS trg_shop_countries_texts ON cartlify.shop_countries;
+
+CREATE TRIGGER trg_shop_countries_texts
+BEFORE INSERT OR UPDATE OF "exemptionText", "taxNumberLabel" ON cartlify.shop_countries FOR EACH ROW
+EXECUTE FUNCTION cartlify.texts_shop_locale_guard ('exemptionText', 'taxNumberLabel');
+
+DROP TRIGGER IF EXISTS trg_attribute_groups_name_unique ON cartlify.attribute_groups;
+
+CREATE TRIGGER trg_attribute_groups_name_unique
+BEFORE INSERT OR UPDATE OF name ON cartlify.attribute_groups FOR EACH ROW
+EXECUTE FUNCTION cartlify.texts_unique_guard ('ATTRIBUTE_GROUP_NAME_TAKEN', '');
+
+DROP TRIGGER IF EXISTS trg_attributes_name_unique ON cartlify.attributes;
+
+CREATE TRIGGER trg_attributes_name_unique
+BEFORE INSERT OR UPDATE OF name ON cartlify.attributes FOR EACH ROW
+EXECUTE FUNCTION cartlify.texts_unique_guard ('ATTRIBUTE_NAME_TAKEN', '');
+
+DROP TRIGGER IF EXISTS trg_attribute_options_name_unique ON cartlify.attribute_options;
+
+CREATE TRIGGER trg_attribute_options_name_unique
+BEFORE INSERT OR UPDATE OF name, "attributeId" ON cartlify.attribute_options FOR EACH ROW
+EXECUTE FUNCTION cartlify.texts_unique_guard ('ATTRIBUTE_OPTION_NAME_TAKEN', 'attributeId');
+
 -- The shape of the value of each setting (db/06, shop_settings_value_chk): a CHECK constraint
 -- cannot hold a subquery, so the shape is checked here, in plain functions. The rules between
 -- settings (a pickup needs its address and hours, a free delivery a price, the language of the
@@ -6717,8 +7172,10 @@ CREATE OR REPLACE FUNCTION cartlify.shop_setting_list_valid (p_value jsonb, p_pa
     AND jsonb_array_length(p_value) = (SELECT count(DISTINCT e) FROM jsonb_array_elements(p_value) AS e);
 $$;
 
--- True for a sum of money of a setting: a number of 0 or more (above 0 unless zero is taken), to
--- the cent, at most what an amount of the shop holds.
+-- True for a sum of money of a setting: a number of 0 or more (above 0 unless zero is taken), of at
+-- most two digits after the point, at most what an amount of the shop holds. That a currency with no
+-- cents has whole amounts only is the server's rule (MONEY_STEP): the currency is the row of another
+-- key, which a CHECK cannot read.
 CREATE OR REPLACE FUNCTION cartlify.shop_setting_money_valid (p_value jsonb, p_zero boolean) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
   SELECT coalesce(
     jsonb_typeof(p_value) = 'number'
@@ -6866,7 +7323,7 @@ BEGIN
     WHEN 'deliverySender' THEN
       v_valid := v_type = 'null' OR cartlify.shop_setting_sender_valid(p_value);
     WHEN 'enabledLocales' THEN
-      v_valid := cartlify.shop_setting_list_valid(p_value, '^[a-z]{2}$');
+      v_valid := cartlify.shop_setting_list_valid(p_value, cartlify.locale_code_pattern());
     WHEN 'pickupAddress', 'pickupHours' THEN
       v_valid := char_length(v_text) <= 300;
     WHEN 'shopName', 'emailFromName' THEN
@@ -6892,6 +7349,8 @@ BEGIN
       v_valid := char_length(v_text) <= 254;
     WHEN 'logoUrl', 'logoPublicId' THEN
       v_valid := v_type = 'null' OR v_text <> '';
+    WHEN 'shopCurrency' THEN
+      v_valid := v_text ~ '^[a-z]{3}$';
     WHEN 'reservationMinutes' THEN
       v_valid := v_whole AND v_number > 0;
     WHEN 'paymentPageMinutes' THEN
@@ -6910,7 +7369,7 @@ BEGIN
     WHEN 'newsletterLimitDays' THEN
       v_valid := v_whole AND v_number BETWEEN 1 AND 365;
     WHEN 'shopLocale' THEN
-      v_valid := v_text ~ '^[a-z]{2}$';
+      v_valid := cartlify.locale_code_valid(v_text);
     WHEN 'sellerLegalName' THEN
       v_valid := v_type = 'null' OR char_length(v_text) <= 200;
     WHEN 'sellerAddress' THEN
@@ -6926,7 +7385,7 @@ BEGIN
     WHEN 'vatPayer', 'invoiceYearly' THEN
       v_valid := v_type IN ('null', 'boolean');
     WHEN 'sellerTaxIdLabel' THEN
-      v_valid := v_type = 'null' OR char_length(v_text) BETWEEN 1 AND 30;
+      v_valid := v_type = 'null' OR cartlify.texts_valid(p_value, 30);
     WHEN 'maxOrderTotal' THEN
       v_valid := v_type = 'null' OR cartlify.shop_setting_money_valid(p_value, false);
     WHEN 'invoiceMode' THEN
@@ -6937,7 +7396,9 @@ BEGIN
     WHEN 'receiptMoment' THEN
       v_valid := v_type = 'null' OR v_text IN ('payment', 'shipment');
     WHEN 'documentFooter' THEN
-      v_valid := v_type = 'null' OR char_length(v_text) <= 1000;
+      v_valid := v_type = 'null' OR cartlify.texts_valid(p_value, 1000);
+    WHEN 'documentLocale' THEN
+      v_valid := v_type = 'null' OR v_text IN ('shop', 'buyer');
     ELSE
       v_valid := false;
   END CASE;
@@ -7577,15 +8038,6 @@ BEGIN
 END;
 $$;
 
--- The current value of a setting of the data of the shop (its latest row), for the steps of the
--- database that need one: null when root never set it.
-CREATE OR REPLACE FUNCTION cartlify.shop_setting_now (p_key text) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER
-SET
-  search_path = cartlify,
-  pg_temp AS $$
-  SELECT s.value FROM cartlify.shop_settings AS s WHERE s.key = p_key ORDER BY s.id DESC LIMIT 1;
-$$;
-
 -- The last value of a setting of the data of the shop root set to something (its latest row that is
 -- not null): null when root never did.
 CREATE OR REPLACE FUNCTION cartlify.shop_setting_last (p_key text) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER
@@ -7647,7 +8099,7 @@ DECLARE
   v_country text;
   v_rule cartlify."TaxRule";
   v_number text;
-  v_label text;
+  v_label jsonb;
 BEGIN
   SELECT i."taxCountry", i."taxRule"
   INTO v_country, v_rule
@@ -7668,7 +8120,7 @@ BEGIN
     'address', cartlify.shop_setting_now('sellerAddress') #>> '{}',
     'country', cartlify.shop_setting_now('sellerCountry') #>> '{}',
     'taxNumber', COALESCE(v_number, cartlify.shop_setting_now('sellerTaxId') #>> '{}'),
-    'taxNumberLabel', COALESCE(v_label, cartlify.shop_setting_now('sellerTaxIdLabel') #>> '{}')
+    'taxNumberLabel', COALESCE(v_label, NULLIF(cartlify.shop_setting_now('sellerTaxIdLabel'), 'null'::jsonb))
   );
 END;
 $$;
@@ -7688,9 +8140,12 @@ SET
       jsonb_build_object(
         'kind', 'item',
         'orderItemId', i.id,
-        'name', COALESCE(i."productName", p.name),
+        'name', COALESCE(
+          i."productName",
+          jsonb_build_object(COALESCE(cartlify.shop_setting_now('shopLocale') #>> '{}', 'und'), p.name)
+        ),
         'quantity', i.quantity,
-        'unitNet', round((i."totalPrice" - COALESCE(i."taxAmount", 0)) / i.quantity, 2),
+        'unitNet', round((i."totalPrice" - COALESCE(i."taxAmount", 0)) / i.quantity, cartlify.money_digits()),
         'rate', i."taxRate",
         'rule', i."taxRule",
         'country', i."taxCountry",
@@ -7750,6 +8205,40 @@ CREATE OR REPLACE FUNCTION cartlify.tax_document_totals (p_lines jsonb) RETURNS 
   ) AS t;
 $$;
 
+-- The language a document of an order is made in (documentLocale, docs/languages.md): the language
+-- of the shop, or of the buyer when root chose it and the shop answers in it (the code itself, else
+-- its shorter forms one at a time, as lookupLocale of src/helpers/locale.ts: zh-Hant-TW as zh-Hant,
+-- then zh), else the language of the shop. Null while root has not chosen: no document is made then, as without invoiceMode. A credit note and a receipt take the
+-- language of the document they belong to.
+CREATE OR REPLACE FUNCTION cartlify.document_locale (p_order_id integer) RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_choice text := cartlify.shop_setting_now('documentLocale') #>> '{}';
+  v_shop text := cartlify.shop_setting_now('shopLocale') #>> '{}';
+  v_enabled jsonb := COALESCE(cartlify.shop_setting_now('enabledLocales'), '[]'::jsonb);
+  v_buyer text;
+BEGIN
+  IF v_choice IS NULL OR v_shop IS NULL THEN
+    RETURN NULL;
+  END IF;
+  IF v_choice = 'buyer' THEN
+    SELECT u.locale INTO v_buyer
+    FROM cartlify.orders AS o
+    JOIN cartlify.users AS u ON u.id = o."userId"
+    WHERE o.id = p_order_id;
+    WHILE v_buyer IS NOT NULL LOOP
+      IF v_enabled ? v_buyer THEN
+        RETURN v_buyer;
+      END IF;
+      v_buyer := substring(v_buyer FROM '^(.+)-[^-]+$');
+    END LOOP;
+  END IF;
+  RETURN v_shop;
+END;
+$$;
+
 -- Makes the invoice of a paid order in the transaction of its payment (pay_order), when the shop
 -- makes one: of every order (invoiceMode every_order), or of an order the buyer asked one for
 -- (on_request). The invoice keeps the copies of the moment: the seller, the buyer (the recipient
@@ -7771,7 +8260,7 @@ DECLARE
   v_currency text;
   v_id integer;
 BEGIN
-  IF v_series IS NULL OR v_mode IS NULL THEN
+  IF v_series IS NULL OR v_mode IS NULL OR cartlify.document_locale(p_order_id) IS NULL THEN
     RETURN NULL;
   END IF;
 
@@ -7793,8 +8282,8 @@ BEGIN
   )
   SELECT
     'invoice', v_series, p_order_id, p_money_log_id,
-    COALESCE(cartlify.shop_setting_now('shopLocale') #>> '{}', 'en'),
-    COALESCE(v_currency, 'XXX'),
+    cartlify.document_locale(p_order_id),
+    COALESCE(v_currency, upper(cartlify.shop_setting_now('shopCurrency') #>> '{}')),
     cartlify.tax_document_seller(p_order_id),
     jsonb_build_object(
       'name', btrim(v_delivery."recipientFirstName" || ' ' || v_delivery."recipientLastName"),
@@ -7814,7 +8303,7 @@ BEGIN
       'exemptionText', CASE WHEN v_rule IN ('none', 'buyer_at_receipt') THEN (
         SELECT c."exemptionText" FROM cartlify.shop_countries AS c WHERE c.country = v_country
       ) END,
-      'footer', cartlify.shop_setting_now('documentFooter') #>> '{}'
+      'footer', NULLIF(cartlify.shop_setting_now('documentFooter'), 'null'::jsonb)
     ),
     (SELECT COALESCE(SUM((e ->> 'net')::numeric), 0) FROM jsonb_array_elements(v_lines) AS e),
     (SELECT COALESCE(SUM((e ->> 'tax')::numeric), 0) FROM jsonb_array_elements(v_lines) AS e),
@@ -7936,7 +8425,7 @@ BEGIN
     v_n := v_n + 1;
     v_share := CASE
       WHEN v_n = v_count THEN v_left
-      ELSE round(v_amount * r.weight / v_weights, 2)
+      ELSE round(v_amount * r.weight / v_weights, cartlify.money_digits())
     END;
     v_share := LEAST(v_share, r.gross_left, v_left);
     CONTINUE WHEN v_share <= 0;
@@ -7959,7 +8448,7 @@ BEGIN
     v_tax := CASE
       WHEN r.taken >= r.gross_left THEN r.tax_left
       WHEN (r.rate #>> '{}') IS NULL OR (r.rate #>> '{}')::numeric = 0 THEN 0
-      ELSE LEAST(r.tax_left, round(r.taken * (r.rate #>> '{}')::numeric / (100 + (r.rate #>> '{}')::numeric), 2))
+      ELSE LEAST(r.tax_left, round(r.taken * (r.rate #>> '{}')::numeric / (100 + (r.rate #>> '{}')::numeric), cartlify.money_digits()))
     END;
 
     v_out := v_out || jsonb_build_array(jsonb_build_object(
@@ -7999,8 +8488,8 @@ BEGIN
   END IF;
 
   v_ratio := LEAST(1, abs(p_line.amount) / abs(v_source.amount));
-  v_gross_left := round(-(SELECT SUM((x ->> 'gross')::numeric) FROM jsonb_array_elements(v_source."taxShares") AS x) * v_ratio, 2);
-  v_tax_left := round(-(SELECT SUM((x ->> 'tax')::numeric) FROM jsonb_array_elements(v_source."taxShares") AS x) * v_ratio, 2);
+  v_gross_left := round(-(SELECT SUM((x ->> 'gross')::numeric) FROM jsonb_array_elements(v_source."taxShares") AS x) * v_ratio, cartlify.money_digits());
+  v_tax_left := round(-(SELECT SUM((x ->> 'tax')::numeric) FROM jsonb_array_elements(v_source."taxShares") AS x) * v_ratio, cartlify.money_digits());
   v_count := jsonb_array_length(v_source."taxShares");
 
   FOR e IN SELECT x FROM jsonb_array_elements(v_source."taxShares") AS x LOOP
@@ -8009,8 +8498,8 @@ BEGIN
       v_gross := v_gross_left;
       v_tax := v_tax_left;
     ELSE
-      v_gross := round(-(e ->> 'gross')::numeric * v_ratio, 2);
-      v_tax := round(-(e ->> 'tax')::numeric * v_ratio, 2);
+      v_gross := round(-(e ->> 'gross')::numeric * v_ratio, cartlify.money_digits());
+      v_tax := round(-(e ->> 'tax')::numeric * v_ratio, cartlify.money_digits());
     END IF;
     v_out := v_out || jsonb_build_array(e || jsonb_build_object(
       'net', v_gross - v_tax, 'tax', v_tax, 'gross', v_gross
@@ -8176,8 +8665,8 @@ BEGIN
         COALESCE(i."goodsSetAt", i."createdAt") AS set_at,
         (SELECT o."createdAt" FROM cartlify.money_log AS o WHERE o.id = cartlify.return_row_line (i.id)) AS own_at,
         LEAST(v_item.price, CASE
-          WHEN g.n < i.quantity THEN round(i.amount / i.quantity, 2)
-          ELSE i.amount - round(i.amount / i.quantity, 2) * (i.quantity - 1)
+          WHEN g.n < i.quantity THEN round(i.amount / i.quantity, cartlify.money_digits())
+          ELSE i.amount - round(i.amount / i.quantity, cartlify.money_digits()) * (i.quantity - 1)
         END) AS room,
         g.n
       FROM cartlify.return_items AS i
@@ -8436,8 +8925,8 @@ BEGIN
       LIMIT 1;
       CONTINUE WHEN v_share IS NULL OR (v_share ->> 'gross')::numeric = 0 OR e.amount IS NULL OR e.amount <= 0;
       v_ratio := LEAST(1, e.amount / abs((v_share ->> 'gross')::numeric));
-      v_gross := round(-(v_share ->> 'gross')::numeric * v_ratio, 2);
-      v_tax := round(-(v_share ->> 'tax')::numeric * v_ratio, 2);
+      v_gross := round(-(v_share ->> 'gross')::numeric * v_ratio, cartlify.money_digits());
+      v_tax := round(-(v_share ->> 'tax')::numeric * v_ratio, cartlify.money_digits());
       v_out := v_out || jsonb_build_array(v_share || jsonb_build_object(
         'net', v_gross - v_tax, 'tax', v_tax, 'gross', v_gross
       ));
@@ -10208,7 +10697,7 @@ BEGIN
       -- the units with the result are a row of their own, which names the row it came of (the lines
       -- of the money journal name that one), the rest of the row waits on; the money of the row goes
       -- by the units. Units refused with their goods carry none of the money
-      v_part := round(v_row.amount * v_quantity / v_row.quantity, 2);
+      v_part := round(v_row.amount * v_quantity / v_row.quantity, cartlify.money_digits());
       UPDATE cartlify.return_items AS i
       SET quantity = i.quantity - v_quantity,
           amount = i.amount - v_part,
@@ -10488,8 +10977,8 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'RETURN_NOTHING_WAITING';
   END IF;
-  IF NOT (p_buyer_paid IS NULL OR (p_buyer_paid >= 0 AND p_buyer_paid <= 99999999.99 AND p_buyer_paid = round(p_buyer_paid, 2)))
-     OR NOT (p_cost IS NULL OR (p_cost >= 0 AND p_cost <= 99999999.99 AND p_cost = round(p_cost, 2)))
+  IF NOT (p_buyer_paid IS NULL OR (p_buyer_paid >= 0 AND p_buyer_paid <= 99999999.99 AND p_buyer_paid = round(p_buyer_paid, cartlify.money_digits())))
+     OR NOT (p_cost IS NULL OR (p_cost >= 0 AND p_cost <= 99999999.99 AND p_cost = round(p_cost, cartlify.money_digits())))
      OR (p_buyer_paid IS NOT NULL AND p_cost IS NOT NULL) THEN
     RAISE EXCEPTION 'RETURN_PARCEL_SUM_INVALID';
   END IF;
@@ -10670,7 +11159,7 @@ BEGIN
     RAISE EXCEPTION 'RETURN_PROOF_INVALID';
   END IF;
 
-  IF NOT (p_buyer_paid IS NULL OR (p_buyer_paid >= 0 AND p_buyer_paid <= 99999999.99 AND p_buyer_paid = round(p_buyer_paid, 2))) THEN
+  IF NOT (p_buyer_paid IS NULL OR (p_buyer_paid >= 0 AND p_buyer_paid <= 99999999.99 AND p_buyer_paid = round(p_buyer_paid, cartlify.money_digits()))) THEN
     RAISE EXCEPTION 'RETURN_PARCEL_SUM_INVALID';
   END IF;
 
@@ -10857,7 +11346,7 @@ BEGIN
     END IF;
 
     IF v_quantity < v_row.quantity THEN
-      v_part := round(v_row.amount * v_quantity / v_row.quantity, 2);
+      v_part := round(v_row.amount * v_quantity / v_row.quantity, cartlify.money_digits());
 
       UPDATE cartlify.return_items AS i
       SET quantity = i.quantity - v_quantity,
@@ -11997,7 +12486,7 @@ BEGIN
       WHEN jsonb_typeof(e.value -> 'id') IS DISTINCT FROM 'string' OR btrim(e.value ->> 'id') = '' THEN true
       WHEN jsonb_typeof(e.value -> 'amount') IS DISTINCT FROM 'number' THEN true
       WHEN abs((e.value ->> 'amount')::numeric) > 99999999.99
-        OR (e.value ->> 'amount')::numeric <> round((e.value ->> 'amount')::numeric, 2) THEN true
+        OR (e.value ->> 'amount')::numeric <> round((e.value ->> 'amount')::numeric, cartlify.money_digits()) THEN true
       WHEN jsonb_typeof(e.value -> 'currency') IS NULL OR jsonb_typeof(e.value -> 'currency') = 'null' THEN false
       ELSE jsonb_typeof(e.value -> 'currency') <> 'string' OR (e.value ->> 'currency') !~ '^[A-Za-z]{3}$'
     END
@@ -12636,7 +13125,7 @@ BEGIN
   END IF;
 
   IF p_items IS NULL OR jsonb_typeof(p_items) <> 'array'
-     OR v_delivery < 0 OR v_delivery <> round(v_delivery, 2) THEN
+     OR v_delivery < 0 OR v_delivery <> round(v_delivery, cartlify.money_digits()) THEN
     RAISE EXCEPTION 'MONEY_DECISION_INVALID';
   END IF;
 
@@ -12648,7 +13137,7 @@ BEGIN
        OR (v_item ->> 'quantity') !~ '^[1-9][0-9]{0,8}$'
        OR jsonb_typeof(v_item -> 'amount') IS DISTINCT FROM 'number'
        OR (v_item ->> 'amount')::numeric <= 0
-       OR (v_item ->> 'amount')::numeric <> round((v_item ->> 'amount')::numeric, 2) THEN
+       OR (v_item ->> 'amount')::numeric <> round((v_item ->> 'amount')::numeric, cartlify.money_digits()) THEN
       RAISE EXCEPTION 'MONEY_DECISION_INVALID';
     END IF;
 
@@ -12921,7 +13410,7 @@ BEGIN
       WHERE r.value ->> 'item' IS NOT NULL AND (r.value ->> 'room')::numeric > 0
       ORDER BY 1
     LOOP
-      v_room := round(v_base * v_row.room / v_total, 2);
+      v_room := round(v_base * v_row.room / v_total, cartlify.money_digits());
       v_items := v_items || jsonb_build_array(jsonb_build_object('orderItemId', v_row.item, 'quantity', v_row.quantity, 'amount', v_room));
       v_sum := v_sum + v_room;
     END LOOP;
@@ -13081,7 +13570,7 @@ BEGIN
     RAISE EXCEPTION 'ORDER_SHIPMENT_NOT_FOUND';
   END IF;
 
-  IF p_cost IS NULL OR p_cost < 0 OR p_cost > 99999999.99 OR p_cost <> round(p_cost, 2) THEN
+  IF p_cost IS NULL OR p_cost < 0 OR p_cost > 99999999.99 OR p_cost <> round(p_cost, cartlify.money_digits()) THEN
     RAISE EXCEPTION 'ORDER_SHIPMENT_COST_INVALID';
   END IF;
 
@@ -13210,7 +13699,7 @@ BEGIN
     RAISE EXCEPTION 'MONEY_LINE_INVALID';
   END IF;
 
-  IF p_amount IS NULL OR p_amount <= 0 OR p_amount <> round(p_amount, 2) OR p_amount > 99999999.99 THEN
+  IF p_amount IS NULL OR p_amount <= 0 OR p_amount <> round(p_amount, cartlify.money_digits()) OR p_amount > 99999999.99 THEN
     RAISE EXCEPTION 'COMPENSATION_AMOUNT_INVALID';
   END IF;
 
@@ -13521,7 +14010,7 @@ BEGIN
        OR (v_item ->> 'itemId') !~ '^[1-9][0-9]{0,9}$'
        OR jsonb_typeof(v_item -> 'amount') IS DISTINCT FROM 'number'
        OR (v_item ->> 'amount')::numeric <= 0
-       OR (v_item ->> 'amount')::numeric <> round((v_item ->> 'amount')::numeric, 2)
+       OR (v_item ->> 'amount')::numeric <> round((v_item ->> 'amount')::numeric, cartlify.money_digits())
        OR (v_item ->> 'itemId')::bigint = ANY (v_seen) THEN
       RAISE EXCEPTION 'MONEY_RECEIVED_INVALID';
     END IF;
@@ -13638,7 +14127,7 @@ BEGIN
 
   PERFORM 1 FROM cartlify.orders AS o WHERE o.id = v_send."orderId" FOR UPDATE;
 
-  IF p_amount IS NULL OR p_amount <= 0 OR p_amount <> round(p_amount, 2) OR p_amount > 99999999.99 THEN
+  IF p_amount IS NULL OR p_amount <= 0 OR p_amount <> round(p_amount, cartlify.money_digits()) OR p_amount > 99999999.99 THEN
     RAISE EXCEPTION 'MONEY_RECEIVED_INVALID';
   END IF;
 
@@ -14687,7 +15176,7 @@ BEGIN
   -- to the shop cost the shop less what other transfers took for it; the transfer stays above 0
   IF p_shipping_deduction IS NOT NULL THEN
     IF p_shipping_deduction <= 0 OR p_shipping_deduction > 99999999.99
-       OR p_shipping_deduction <> round(p_shipping_deduction, 2) THEN
+       OR p_shipping_deduction <> round(p_shipping_deduction, cartlify.money_digits()) THEN
       RAISE EXCEPTION 'RETURN_DEDUCTION_INVALID';
     END IF;
 
@@ -15163,7 +15652,7 @@ BEGIN
   -- the way back the buyer owes, taken off as with a transfer
   IF p_shipping_deduction IS NOT NULL THEN
     IF p_shipping_deduction <= 0 OR p_shipping_deduction > 99999999.99
-       OR p_shipping_deduction <> round(p_shipping_deduction, 2) THEN
+       OR p_shipping_deduction <> round(p_shipping_deduction, cartlify.money_digits()) THEN
       RAISE EXCEPTION 'RETURN_DEDUCTION_INVALID';
     END IF;
 
@@ -15489,7 +15978,7 @@ BEGIN
     RAISE EXCEPTION 'RETURN_SHIPMENT_TIME_INVALID';
   END IF;
 
-  IF p_cost IS NOT NULL AND (p_cost < 0 OR p_cost > 99999999.99 OR p_cost <> round(p_cost, 2)) THEN
+  IF p_cost IS NOT NULL AND (p_cost < 0 OR p_cost > 99999999.99 OR p_cost <> round(p_cost, cartlify.money_digits())) THEN
     RAISE EXCEPTION 'RETURN_SHIPMENT_COST_INVALID';
   END IF;
 
@@ -15602,7 +16091,7 @@ BEGIN
     RAISE EXCEPTION 'RETURN_SHIPMENT_TIME_INVALID';
   END IF;
 
-  IF p_cost IS NOT NULL AND (p_cost < 0 OR p_cost > 99999999.99 OR p_cost <> round(p_cost, 2)) THEN
+  IF p_cost IS NOT NULL AND (p_cost < 0 OR p_cost > 99999999.99 OR p_cost <> round(p_cost, cartlify.money_digits())) THEN
     RAISE EXCEPTION 'RETURN_SHIPMENT_COST_INVALID';
   END IF;
 
@@ -15677,7 +16166,7 @@ BEGIN
 
     IF v_quantity < v_row.quantity THEN
       -- the units sent are a row of their own, the rest of the row waits to be sent
-      v_part := round(v_row.amount * v_quantity / v_row.quantity, 2);
+      v_part := round(v_row.amount * v_quantity / v_row.quantity, cartlify.money_digits());
 
       UPDATE cartlify.return_items AS i
       SET quantity = i.quantity - v_quantity,
@@ -15766,7 +16255,7 @@ BEGIN
   END IF;
 
   IF p_buyer_paid IS NULL OR p_buyer_paid < 0 OR p_buyer_paid > 99999999.99
-     OR p_buyer_paid <> round(p_buyer_paid, 2) THEN
+     OR p_buyer_paid <> round(p_buyer_paid, cartlify.money_digits()) THEN
     RAISE EXCEPTION 'RETURN_PARCEL_SUM_INVALID';
   END IF;
 
@@ -15857,7 +16346,7 @@ BEGIN
     RAISE EXCEPTION 'RETURN_SHIPMENT_NOT_FOUND';
   END IF;
 
-  IF p_cost IS NULL OR p_cost < 0 OR p_cost > 99999999.99 OR p_cost <> round(p_cost, 2) THEN
+  IF p_cost IS NULL OR p_cost < 0 OR p_cost > 99999999.99 OR p_cost <> round(p_cost, cartlify.money_digits()) THEN
     RAISE EXCEPTION 'RETURN_SHIPMENT_COST_INVALID';
   END IF;
 
@@ -16815,7 +17304,7 @@ $$;
 -- A step that mails nothing changes nothing and writes nothing. The request that mails is a line of
 -- the journal (requested, with the version of the policy). The outcome does not depend on the actor:
 -- the server turns every one into the same public answer. The address is trimmed and lower-cased
--- here. NEWSLETTER_LOCALE_INVALID: the language is not two lower-case letters (the server checks
+-- here. NEWSLETTER_LOCALE_INVALID: the language is not a code of one (the server checks
 -- the languages the shop has before it asks). The step takes the lock of the HMAC, then the lock of
 -- the address, before it looks at the blocklist and the rows: a block of the address made at the
 -- same time (newsletter_block_add, newsletter_not_me) is seen by the request, or sees its request.
@@ -16843,7 +17332,7 @@ DECLARE
   v_id    integer;
   v_last  timestamp;
 BEGIN
-  IF p_locale IS NOT NULL AND p_locale !~ '^[a-z]{2}$' THEN
+  IF p_locale IS NOT NULL AND NOT cartlify.locale_code_valid(p_locale) THEN
     RAISE EXCEPTION 'NEWSLETTER_LOCALE_INVALID';
   END IF;
 
@@ -17153,7 +17642,7 @@ $$;
 
 -- Changes the language of a subscription of the form from the page of management. Returns true
 -- when it changed, false when the subscription has that language already (nothing is written).
--- NEWSLETTER_LOCALE_INVALID: not two lower-case letters (the page cannot choose "no language");
+-- NEWSLETTER_LOCALE_INVALID: not a code of a language (the page cannot choose "no language");
 -- NEWSLETTER_LOCALE_NOT_ALLOWED: the subscription is the one of an account (its language is
 -- changed in the profile); NEWSLETTER_LINK_INVALID: no subscription in force behind the link. The
 -- line of the journal is locale_changed, in the new language.
@@ -17170,7 +17659,7 @@ DECLARE
   v_now timestamp := now() AT TIME ZONE 'UTC';
   v_sub cartlify.newsletter_subscriptions%ROWTYPE;
 BEGIN
-  IF p_locale IS NULL OR p_locale !~ '^[a-z]{2}$' THEN
+  IF p_locale IS NULL OR NOT cartlify.locale_code_valid(p_locale) THEN
     RAISE EXCEPTION 'NEWSLETTER_LOCALE_INVALID';
   END IF;
 
@@ -17376,7 +17865,7 @@ $$;
 -- management and the sha256 of the token of the unsubscribe the server derived for a new subscription
 -- (or for the one a request is turned into); p_place is profile or registration
 -- (NEWSLETTER_PLACE_INVALID);
--- p_locale is two lower-case letters or empty for no language (NEWSLETTER_LOCALE_INVALID). The
+-- p_locale is a code of a language or empty for no language (NEWSLETTER_LOCALE_INVALID). The
 -- line of the journal is subscribed, with the version of the privacy policy.
 CREATE OR REPLACE FUNCTION cartlify.newsletter_subscribe_account (
   p_user_id integer,
@@ -17401,7 +17890,7 @@ BEGIN
     RAISE EXCEPTION 'NEWSLETTER_PLACE_INVALID';
   END IF;
 
-  IF p_locale IS NOT NULL AND p_locale !~ '^[a-z]{2}$' THEN
+  IF p_locale IS NOT NULL AND NOT cartlify.locale_code_valid(p_locale) THEN
     RAISE EXCEPTION 'NEWSLETTER_LOCALE_INVALID';
   END IF;
 
@@ -17544,7 +18033,7 @@ $$;
 -- Changes the language of the subscription of the account from the profile. Returns true when it
 -- changed, false when there is no subscription in force or it has that language already (nothing is
 -- written). The language of a subscription made by the form is changed on its page of management
--- only (NEWSLETTER_LOCALE_NOT_ALLOWED). NEWSLETTER_LOCALE_INVALID: not two lower-case letters. The
+-- only (NEWSLETTER_LOCALE_NOT_ALLOWED). NEWSLETTER_LOCALE_INVALID: not a code of a language. The
 -- owner of the account or the system (NEWSLETTER_FORBIDDEN), an address the account proved
 -- (NEWSLETTER_EMAIL_NOT_VERIFIED). The line of the journal is locale_changed, in the new language.
 CREATE OR REPLACE FUNCTION cartlify.newsletter_profile_set_locale (
@@ -17561,7 +18050,7 @@ DECLARE
   v_email text := cartlify.newsletter_account_email (p_user_id);
   v_sub   cartlify.newsletter_subscriptions%ROWTYPE;
 BEGIN
-  IF p_locale IS NULL OR p_locale !~ '^[a-z]{2}$' THEN
+  IF p_locale IS NULL OR NOT cartlify.locale_code_valid(p_locale) THEN
     RAISE EXCEPTION 'NEWSLETTER_LOCALE_INVALID';
   END IF;
 
@@ -18178,7 +18667,7 @@ $$;
 -- ended, with that language is left with none (the language of the shop is used for its mails). One
 -- line of the journal of each subscription says so (locale_reset, from the admin place, with the id
 -- of root). An ended subscription is frozen and keeps its language. Only root (NEWSLETTER_FORBIDDEN);
--- NEWSLETTER_LOCALE_INVALID for a code that is not two lower-case letters;
+-- NEWSLETTER_LOCALE_INVALID for what is not a code of a language;
 -- NEWSLETTER_LOCALE_STILL_ENABLED for a language that is still turned on or is the language of the
 -- shop: the current value of the settings enabledLocales and shopLocale (the latest row of the key
 -- in shop_settings) is read here, so the step is taken after the setting without the language is
@@ -18203,7 +18692,7 @@ BEGIN
     RAISE EXCEPTION 'NEWSLETTER_FORBIDDEN';
   END IF;
 
-  IF p_locale IS NULL OR p_locale !~ '^[a-z]{2}$' THEN
+  IF p_locale IS NULL OR NOT cartlify.locale_code_valid(p_locale) THEN
     RAISE EXCEPTION 'NEWSLETTER_LOCALE_INVALID';
   END IF;
 
@@ -18293,7 +18782,7 @@ $$;
 -- wait. The locks go after the lock of planning and before the lock of the campaign, the order of
 -- the steps of a person (the subscription, then the campaign), so a person who unsubscribes naming
 -- the campaign cannot wait for it while the start waits for them.
--- NEWSLETTER_LOCALE_INVALID: the language of the shop is not two lower-case letters;
+-- NEWSLETTER_LOCALE_INVALID: the language of the shop is not a code of one;
 -- NEWSLETTER_SNAPSHOT_INVALID: the data of the products is not an object;
 -- NEWSLETTER_CAMPAIGN_NOT_FOUND: no such campaign;
 -- NEWSLETTER_CAMPAIGN_NOT_SCHEDULED: it is not scheduled any more (cancelled, started, still a draft).
@@ -18315,7 +18804,7 @@ BEGIN
     RAISE EXCEPTION 'NEWSLETTER_FORBIDDEN';
   END IF;
 
-  IF p_shop_locale IS NULL OR p_shop_locale !~ '^[a-z]{2}$' THEN
+  IF p_shop_locale IS NULL OR NOT cartlify.locale_code_valid(p_shop_locale) THEN
     RAISE EXCEPTION 'NEWSLETTER_LOCALE_INVALID';
   END IF;
 

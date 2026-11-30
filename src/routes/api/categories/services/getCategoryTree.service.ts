@@ -1,5 +1,8 @@
 import { prisma } from '@db/client.js';
 import { visibleVariantWhere } from '@routes/api/products/services/helpers/variant.helper.js';
+import { shopSettings } from '@config/shopSettings.js';
+import { requestLocale } from '@helpers/locale.js';
+import { requestText } from '@helpers/texts.js';
 import { categoryImageUrlsOf } from './helpers/categories.helper.js';
 import { InternalError } from '@utils/errors.js';
 
@@ -16,7 +19,7 @@ export async function getCategoryTree(): Promise<CategoryTreeResponseDto> {
     const [categories, counts] = await prisma.$transaction([
       prisma.category.findMany({
         select: { id: true, name: true, slug: true, parentId: true, imageUrl: true },
-        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        orderBy: [{ id: 'asc' }],
       }),
       prisma.product.groupBy({
         by: ['categoryId'],
@@ -26,8 +29,14 @@ export async function getCategoryTree(): Promise<CategoryTreeResponseDto> {
     ]);
 
     const own = new Map(counts.map((row) => [row.categoryId, row._count._all]));
+
+    // the names in the language of the request; the rows by them (then by id), so the children of
+    // each category come by name too
+    const locale = requestLocale() ?? shopSettings().shopLocale ?? undefined;
+    const named = categories.map((row) => ({ ...row, name: requestText(row.name) ?? '' }));
+    named.sort((x, y) => x.name.localeCompare(y.name, locale) || x.id - y.id);
     const nodes = new Map<number, CategoryTreeNodeDto>(
-      categories.map((row) => [
+      named.map((row) => [
         row.id,
         {
           id: row.id as CategoryId,
@@ -42,7 +51,7 @@ export async function getCategoryTree(): Promise<CategoryTreeResponseDto> {
 
     // the rows come by name, so the children of each category come by name too
     const top: CategoryTreeNodeDto[] = [];
-    for (const row of categories) {
+    for (const row of named) {
       const parent = row.parentId === null ? undefined : nodes.get(row.parentId);
       (parent ? parent.children : top).push(nodes.get(row.id)!);
     }

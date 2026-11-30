@@ -478,8 +478,8 @@ describe('what a start refuses', () => {
     ['no language of the shop', null],
     ['an empty one', ''],
     ['a capital', 'EN'],
-    ['three letters', 'eng'],
-    ['a region', 'en-GB'],
+    ['no code of a language', 'english'],
+    ['a region in small letters', 'en-gb'],
     ['a number', '12'],
   ] as [string, string | null][])('refuses %s as the language of the shop', async (_what, shop) => {
     const { outcome, campaign } = await inOwnerTx(async (db) => {

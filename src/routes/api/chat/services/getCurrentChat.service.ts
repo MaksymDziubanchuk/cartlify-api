@@ -7,7 +7,7 @@ import { Prisma } from '@prisma/client';
 
 import { getPgCode, prisma } from '@db/client.js';
 import { setActorContext } from '@db/dbContext.service.js';
-import { mailLocaleOf } from '@helpers/locale.js';
+import { answerLocaleOf } from '@helpers/locale.js';
 import { BadRequestError, ForbiddenError, InternalError, isAppError } from '@utils/errors.js';
 
 import { isAdminCallOffered } from './helpers/adminCall.helper.js';
@@ -72,6 +72,7 @@ export async function getCurrentChatService(
 function readCurrentChat({
   actorId,
   actorRole,
+  requestLocale,
 }: GetCurrentChatDto): Promise<CurrentChatResponseDto> {
   return prisma.$transaction(async (tx) => {
     // set rls session context
@@ -105,17 +106,16 @@ function readCurrentChat({
     if (!thread) {
       const threadId = randomUUID();
       const welcomeCreatedAt = new Date();
-      const locale =
+      const own =
         actorRole === 'USER'
-          ? mailLocaleOf(
-              (
-                await tx.user.findUnique({
-                  where: { id: toUserId(actorId) },
-                  select: { locale: true },
-                })
-              )?.locale ?? null,
-            )
-          : mailLocaleOf(null);
+          ? (
+              await tx.user.findUnique({
+                where: { id: toUserId(actorId) },
+                select: { locale: true },
+              })
+            )?.locale
+          : null;
+      const locale = answerLocaleOf(own, requestLocale);
       const welcomeMessage = chatWelcomeMessage(locale);
 
       thread = await tx.chatThread.create({
@@ -165,7 +165,10 @@ function readCurrentChat({
       messages,
       nextCursor,
       ws: {
-        url: '/api/chat/ws',
+        // the language of this request goes on to the socket, which cannot be sent a header
+        url: requestLocale
+          ? `/api/chat/ws?locale=${encodeURIComponent(requestLocale)}`
+          : '/api/chat/ws',
         threadId: thread.id,
       },
     };

@@ -11,6 +11,7 @@ import type { AuditEvent, WrittenEvent } from '@config/journalEvents.js';
 import { decimalToNumber } from '@helpers/safeNormalizer.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import { AppError, InternalError, ResourceBusyError, isAppError } from '@utils/errors.js';
+import { asTexts, type Texts } from '@helpers/texts.js';
 
 import type {
   AttributeActorDto,
@@ -103,6 +104,32 @@ const adapterCauseOf = (err: unknown): AdapterCause | null =>
   err instanceof Error && err.name === 'DriverAdapterError'
     ? ((err as { cause?: AdapterCause }).cause ?? null)
     : null;
+
+// the row of a table of the directory that holds one of these names in its language (letter case
+// ignored), another than skipId, in the scope given (the values of one characteristic); the trigger
+// of the table refused the write for it (cartlify.texts_unique_guard, db/05)
+export async function rowNamed(
+  table: 'attribute_groups' | 'attributes' | 'attribute_options',
+  names: Texts,
+  skipId?: number,
+  attributeId?: number,
+): Promise<number | null> {
+  const rows = await prisma.$queryRaw<{ id: number }[]>(Prisma.sql`
+    SELECT r.id
+    FROM ${Prisma.raw(`cartlify.${table}`)} AS r
+    WHERE EXISTS (
+      SELECT 1
+      FROM jsonb_each_text(r.name) AS e
+      JOIN jsonb_each_text(${JSON.stringify(names)}::jsonb) AS n
+        ON n.key = e.key AND lower(n.value) = lower(e.value)
+    )
+      ${skipId === undefined ? Prisma.empty : Prisma.sql`AND r.id <> ${skipId}`}
+      ${attributeId === undefined ? Prisma.empty : Prisma.sql`AND r."attributeId" = ${attributeId}`}
+    LIMIT 1
+  `);
+
+  return rows[0]?.id ?? null;
+}
 
 // a failed write that is a unique key or index whose name ends with the text given
 export function isUniqueViolationOn(err: unknown, nameEnd: string): boolean {
@@ -213,11 +240,11 @@ export async function writeListOrder(
 
 type AttributeRow = {
   id: number;
-  name: string;
+  name: unknown;
   type: AttributeDto['type'];
   unit: string | null;
   groupId: number;
-  group: { id: number; name: string };
+  group: { id: number; name: unknown };
   position: number;
   isMain: boolean;
   inFilters: boolean;
@@ -247,11 +274,11 @@ export const attributeSelect = {
 
 export const mapAttributeRow = (row: AttributeRow): AttributeDto => ({
   id: row.id,
-  name: row.name,
+  name: asTexts(row.name) ?? {},
   type: row.type,
   unit: row.unit,
   groupId: row.groupId,
-  group: row.group,
+  group: { id: row.group.id, name: asTexts(row.group.name) ?? {} },
   position: row.position,
   isMain: row.isMain,
   inFilters: row.inFilters,
@@ -275,7 +302,7 @@ export const optionSelect = {
 export const mapOptionRow = (row: {
   id: number;
   attributeId: number;
-  name: string;
+  name: unknown;
   position: number;
   colorCode: string | null;
   createdAt: Date;
@@ -283,7 +310,7 @@ export const mapOptionRow = (row: {
 }): AttributeOptionDto => ({
   id: row.id,
   attributeId: row.attributeId,
-  name: row.name,
+  name: asTexts(row.name) ?? {},
   position: row.position,
   colorCode: row.colorCode,
   createdAt: row.createdAt.toISOString(),

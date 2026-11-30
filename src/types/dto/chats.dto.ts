@@ -57,6 +57,9 @@ export interface ChatMessageItemDto {
 export interface GetCurrentChatDto {
     actorId: UserId;
     actorRole: Role;
+    // the language of the request (Accept-Language): the welcome of a guest or of an account with no
+    // language of its own, and the socket of the chat
+    requestLocale?: string;
 }
 
 export interface CurrentChatWsDto {

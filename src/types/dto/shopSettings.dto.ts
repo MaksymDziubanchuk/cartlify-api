@@ -18,6 +18,7 @@ export interface ShopSettingsValuesDto {
   emailFromName: string;
   emailReplyTo: string;
   logoUrl: string | null;
+  shopCurrency: string | null;
 
   reservationMinutes: number;
   paymentPageMinutes: number;
@@ -34,7 +35,7 @@ export interface ShopSettingsValuesDto {
   newsletterFromName: string;
   newsletterTrustedDomains: string[];
 
-  shopLocale: string;
+  shopLocale: string | null;
   enabledLocales: string[];
 
   sellerLegalName: string | null;
@@ -45,14 +46,15 @@ export interface ShopSettingsValuesDto {
 
   sellerCountry: string | null;
   vatPayer: boolean | null;
-  sellerTaxIdLabel: string | null;
+  sellerTaxIdLabel: string | Record<string, string> | null;
   maxOrderTotal: number | null;
   invoiceMode: InvoiceModeName | null;
   invoicePrefix: string | null;
   creditNotePrefix: string | null;
   invoiceYearly: boolean | null;
   receiptMoment: ReceiptMomentName | null;
-  documentFooter: string | null;
+  documentLocale: 'shop' | 'buyer' | null;
+  documentFooter: string | Record<string, string> | null;
   pickupCountry: string | null;
 }
 
@@ -60,7 +62,8 @@ export interface ShopSettingsValuesDto {
 export interface PublicShopSettingsDto {
   shopName: string;
   logoUrl: string | null;
-  shopLocale: string;
+  shopCurrency: string | null;
+  shopLocale: string | null;
   enabledLocales: string[];
   sellerLegalName: string | null;
   sellerAddress: string | null;
@@ -68,7 +71,7 @@ export interface PublicShopSettingsDto {
   sellerEmail: string | null;
   sellerPhone: string | null;
   sellerCountry: string | null;
-  sellerTaxIdLabel: string | null;
+  sellerTaxIdLabel: string | Record<string, string> | null;
   maxOrderTotal: number | null;
   invoiceMode: InvoiceModeName | null;
 }
@@ -100,7 +103,7 @@ export interface PutShopSettingsBodyDto {
   newsletterLimitDays: number;
   newsletterFromName: string;
   newsletterTrustedDomains: string[];
-  shopLocale: string;
+  shopLocale: string | null;
   enabledLocales: string[];
   sellerLegalName: string | null;
   sellerAddress: string | null;
@@ -109,14 +112,15 @@ export interface PutShopSettingsBodyDto {
   sellerPhone: string | null;
   sellerCountry: string | null;
   vatPayer: boolean | null;
-  sellerTaxIdLabel: string | null;
+  sellerTaxIdLabel: string | Record<string, string> | null;
   maxOrderTotal: number | null;
   invoiceMode: InvoiceModeName | null;
   invoicePrefix: string | null;
   creditNotePrefix: string | null;
   invoiceYearly: boolean | null;
   receiptMoment: ReceiptMomentName | null;
-  documentFooter: string | null;
+  documentLocale: 'shop' | 'buyer' | null;
+  documentFooter: string | Record<string, string> | null;
   pickupCountry: string | null;
 }
 

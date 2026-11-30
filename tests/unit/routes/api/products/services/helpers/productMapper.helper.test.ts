@@ -14,8 +14,8 @@ const imageUrl = 'https://res.cloudinary.com/demo/image/upload/v1/products/1/0.j
 const product: ProductResponseRow = {
   id: 1,
   name: 'Desk lamp',
-  description: 'Warm light',
-  category: { id: 2, name: 'Lamps', slug: 'lamps' },
+  description: { en: 'Warm light' } as unknown,
+  category: { id: 2, name: { en: 'Lamps' } as unknown, slug: 'lamps' },
   views: 40,
   popularity: 7,
   popularityOverride: null,
@@ -283,8 +283,11 @@ describe('mapProductPart', () => {
       reviewsCount: 4,
       createdAt: '2026-01-01T10:00:00.000Z',
     });
+    // admin and root write the texts: every language of them
     expect(mapProductPart(product, 'admin')).toEqual({
       ...buyer,
+      description: { en: 'Warm light' },
+      category: { ...buyer.category, name: { en: 'Lamps' } },
       popularity: 7,
       views: 40,
       updatedAt: '2026-01-05T10:00:00.000Z',

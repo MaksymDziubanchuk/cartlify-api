@@ -87,7 +87,7 @@ describe('POST /api/admin/attributes/:attributeId/options', () => {
     expect(res.statusCode).toBe(201);
     expect(res.json()).toMatchObject({
       attributeId: attribute.id,
-      name,
+      name: { en: name },
       colorCode: '#3a3a3a',
       position: first.position + 1,
     });
@@ -99,7 +99,7 @@ describe('POST /api/admin/attributes/:attributeId/options', () => {
     const res = await asAdminUser('POST', optionsUrl(attribute.id), { name: 'Wi-Fi' });
 
     expect(res.statusCode).toBe(201);
-    expect(res.json()).toMatchObject({ name: 'Wi-Fi', colorCode: null, position: 1 });
+    expect(res.json()).toMatchObject({ name: { en: 'Wi-Fi' }, colorCode: null, position: 1 });
   });
 
   it('writes a line of the admin log', async () => {
@@ -215,8 +215,8 @@ describe('GET /api/admin/attributes/:attributeId/options', () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.json().items).toMatchObject([
-      { id: black.id, name: 'black', position: 1, colorCode: '#000000' },
-      { id: white.id, name: 'white', position: 2, colorCode: null },
+      { id: black.id, name: { en: 'black' }, position: 1, colorCode: '#000000' },
+      { id: white.id, name: { en: 'white' }, position: 2, colorCode: null },
     ]);
   });
 
@@ -253,7 +253,7 @@ describe('PATCH /api/admin/attributes/:attributeId/options/:optionId', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({
       id: option.id,
-      name: 'Renamed',
+      name: { en: 'Renamed' },
       colorCode: '#ff0000',
       position: option.position,
     });
@@ -262,7 +262,7 @@ describe('PATCH /api/admin/attributes/:attributeId/options/:optionId', () => {
         actorId: admin.id,
         action: 'OTHER',
         meta: [
-          { field: 'name', old: option.name, new: 'Renamed' },
+          { field: 'name', old: { en: option.name }, new: { en: 'Renamed' } },
           { field: 'colorCode', old: '#111111', new: '#ff0000' },
         ],
       },
@@ -406,7 +406,7 @@ describe('DELETE /api/admin/attributes/:attributeId/options/:optionId', () => {
         actorId: admin.id,
         action: 'OTHER',
         meta: [
-          { field: 'name', old: option.name, new: null },
+          { field: 'name', old: { en: option.name }, new: null },
           { field: 'colorCode', old: '#222222', new: null },
         ],
       },

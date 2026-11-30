@@ -131,8 +131,8 @@ async function publishPolicy(db: DbSession, terms: Partial<Terms> = {}) {
         "retentionReturnPersonalDays", "retentionRecipientDays",
         "retentionNewsletterConsentDays", "retentionNewsletterRecipientsDays",
         "retentionTaxDocumentsDays")
-     values ('privacy'::cartlify."LegalDocumentKind", 'The privacy policy',
-             'The text of the privacy policy.', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     values ('privacy'::cartlify."LegalDocumentKind", jsonb_build_object('en', 'The privacy policy'::text),
+             jsonb_build_object('en', 'The text of the privacy policy.'::text), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      returning id, version, "createdAt"::text as "createdAt"`,
     root.id,
     t.loginAddresses,

@@ -119,8 +119,11 @@ describe('the payment page of an order', () => {
 
 describe('the delivery on the payment page of an order', () => {
   // a confirmed order of two mugs at 10, 20 in all, with the delivery as sent
-  async function confirmedOrder(delivery: Record<string, unknown> = deliveryBody) {
-    const buyer = await createUser();
+  async function confirmedOrder(
+    delivery: Record<string, unknown> = deliveryBody,
+    buyerData: { locale?: string } = {},
+  ) {
+    const buyer = await createUser(buyerData);
     userIds.push(buyer.id);
     const mug = await createProduct({ price: 10, stock: 5, name: 'Mug' });
     const cart = (await addToCart(buyer, mug.variantId, 2)).json();
@@ -154,6 +157,17 @@ describe('the delivery on the payment page of an order', () => {
       { description: 'Delivery', quantity: 1, unitAmount: 499, amountTotal: 499 },
     ]);
     expect((await readSession(sessionId)).amount_total).toBe(2499);
+  });
+
+  // the words of the page are in the language of the buyer (src/locales, paymentPage); what the
+  // payment is for is the same words of the app (tests/unit/providers/payments/stripe)
+  it('names the delivery in the language of the buyer', async () => {
+    setShopSettings(testZonePrice(4.99));
+    const { buyer, orderId } = await confirmedOrder(deliveryBody, { locale: 'es' });
+
+    const sessionId = await openPaymentPage(app, csrf, buyer, orderId);
+
+    expect((await lineItemsOf(sessionId)).at(-1)).toMatchObject({ description: 'Envío' });
   });
 
   it('has no line for a delivery that is free', async () => {

@@ -18,6 +18,7 @@ import {
   REFUND_FAILURES,
 } from '@helpers/returns.js';
 import { MAX_ID, idPathParam } from '@schemas/idPathParam.js';
+import { MONEY_STEP } from '@helpers/money.js';
 
 // RETURNS: the statements of withdrawal and of return an admin makes and settles
 
@@ -346,8 +347,8 @@ const costField = {
   type: 'number',
   minimum: 0,
   maximum: 99_999_999.99,
-  multipleOf: 0.01,
-  description: 'What the shop paid for the parcel, to the cent.',
+  multipleOf: MONEY_STEP,
+  description: 'What the shop paid for the parcel, to the smallest unit of the currency.',
 } as const;
 
 const returnsShipmentBodySchema = {
@@ -427,7 +428,7 @@ const returnsShipmentCostBodySchema = {
       type: 'number',
       minimum: 0,
       maximum: 99_999_999.99,
-      multipleOf: 0.01,
+      multipleOf: MONEY_STEP,
       description:
         'What the buyer paid the carrier for the parcel back to the shop, as the receipt says: ' +
         'corrects the sum set when the parcel was confirmed, while no money of the way back went. ' +
@@ -766,8 +767,8 @@ const returnsMoneyReceivedBodySchema = {
             type: 'number',
             exclusiveMinimum: 0,
             maximum: 99_999_999.99,
-            multipleOf: 0.01,
-            description: 'The money that came back for it, to the cent.',
+            multipleOf: MONEY_STEP,
+            description: 'The money that came back for it, to the smallest unit of the currency.',
           },
         },
       },

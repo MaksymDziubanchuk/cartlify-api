@@ -295,23 +295,20 @@ describe('turning a language off', () => {
   });
 
   it('is refused whole when the language of the shop would go, and nobody changes', async () => {
-    const ukAccount = await newUser('uk');
-    const formUk = await formSubscription('uk');
+    // the language of the shop of the tests (a change of it waits for every text of the shared
+    // catalog to have the new one, SHOP_LOCALE_TEXTS_MISSING): it cannot be turned off
+    const shop = foundShopLocale;
+    const account = await newUser(shop);
+    const form = await formSubscription(shop);
     const total = await rowCount();
 
-    // the shop answers in Ukrainian: it cannot be turned off
-    const shopInUk = await put(ALL, { shopLocale: 'uk' });
-    expect(shopInUk.statusCode).toBe(200);
-    const refused = await put(['en', 'es']);
+    const refused = await put(ALL.filter((code) => code !== shop));
 
     expect(refused.statusCode).toBe(400);
     expect(refused.json()).toMatchObject({ errorCode: 'SHOP_LOCALE_NOT_ENABLED' });
-    expect(await accountLocale(ukAccount)).toBe('uk');
-    expect(await subscriptionLocale(formUk.email)).toBe('uk');
-    expect(await rowCount()).toBe(total + 1);
-
-    const back = await put(ALL, { shopLocale: foundShopLocale });
-    expect(back.statusCode).toBe(200);
+    expect(await accountLocale(account)).toBe(shop);
+    expect(await subscriptionLocale(form.email)).toBe(shop);
+    expect(await rowCount()).toBe(total);
   });
 });
 

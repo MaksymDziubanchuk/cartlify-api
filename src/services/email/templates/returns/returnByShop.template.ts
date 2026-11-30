@@ -1,5 +1,6 @@
 import { t } from '@config/i18n.js';
 import { shopSettings } from '@config/shopSettings.js';
+import { moneyFormat } from '@helpers/money.js';
 import { greetingOf } from '@services/email/greeting.js';
 import { renderTemplate } from '@services/email/renderTemplate.js';
 import { sellerLineOf } from '@services/email/seller.js';
@@ -43,7 +44,8 @@ export type ReturnByShopTemplateArgs = {
   userName?: string;
   appName?: string;
   logoUrl?: string | null;
-  locale?: string;
+  // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
+  locale: string;
 };
 
 // the mail itself is returnByShop.html and returnByShop.txt next to this file
@@ -54,7 +56,7 @@ export function buildReturnByShopTemplate(args: ReturnByShopTemplateArgs): {
 } {
   const appName = args.appName?.trim() || shopSettings().shopName;
   const orderUrl = args.orderUrl?.trim() || '';
-  const locale = args.locale || 'en';
+  const locale = args.locale;
 
   if (!orderUrl) throw new Error('ORDER_URL_REQUIRED');
   if (!args.items?.length) throw new Error('ORDER_ITEMS_REQUIRED');
@@ -76,14 +78,12 @@ export function buildReturnByShopTemplate(args: ReturnByShopTemplateArgs): {
   const code = args.code?.trim() || '';
 
   // what comes next: the money for goods the buyer does not have, or the goods first
-  const amount = new Intl.NumberFormat(locale, {
-    style: 'currency',
-    currency: args.currency.trim().toUpperCase(),
-  }).format(Number(args.amount));
+  const amount = moneyFormat(locale, args.currency).format(Number(args.amount));
   const moneyFollows = MONEY_FOLLOWS.includes(args.reason ?? '');
   const address = args.returnAddress?.trim() || '';
 
   const values = {
+    lang: locale,
     appName,
     orderId,
     code,

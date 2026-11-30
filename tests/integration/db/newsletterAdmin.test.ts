@@ -634,7 +634,7 @@ describe('cartlify.newsletter_reset_locale', () => {
     return out;
   };
 
-  it.each([['ZZ'], ['zzz'], ['z'], [' zz'], ['z1'], [''], [null]])(
+  it.each([['ZZ'], ['zzzzz'], ['z'], [' zz'], ['z1'], [''], [null]])(
     'refuses %j: not a language',
     async (locale) => {
       const outcome = await inRolledBackTx((db) => reset(db, ROOT(), locale));

@@ -4,6 +4,7 @@ import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { variantNamesOf } from '@db/variantNames.helper.js';
 import { returnCodeOf } from '@helpers/returns.js';
+import { asTexts, textIn } from '@helpers/texts.js';
 import {
   newsletterSubscriptionsOf,
   type ExportedNewsletterSubscription,
@@ -414,6 +415,7 @@ export async function exportPerson({
           ip: true,
           userAgent: true,
           event: true,
+          locale: true,
           createdAt: true,
           document: { select: { kind: true, version: true, title: true } },
         },
@@ -532,7 +534,9 @@ export async function exportPerson({
           documentId: consent.documentId,
           kind: document.kind,
           version: document.version,
-          title: document.title,
+          // the title in the language the person was shown the version in
+          title: textIn(asTexts(document.title), consent.locale ?? '') ?? '',
+          locale: consent.locale,
           orderId: consent.orderId,
           ip: consent.ip,
           userAgent: consent.userAgent,

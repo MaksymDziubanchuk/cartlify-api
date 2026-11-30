@@ -290,8 +290,10 @@ JOURNAL_SYSTEM_KEEP_DAYS=
 JOURNAL_ACCESS_KEEP_DAYS=
 JOURNAL_PRICE_KEEP_DAYS=
 
-# the currency of the shop, of the prices of the catalog and the one every payment provider charges in:
-# a three letter code of a currency with cents (eur unless given); jpy, kwd and the like stop the start
+# the currency of the shop, of the prices of the catalog and the one every payment provider charges in,
+# required: a code of ISO 4217 in lower case, of a currency with two digits after the point (eur) or
+# none (jpy, krw); one of three digits (kwd, bhd) stops the start, and so does another currency once
+# money moved in the shop (docs/languages.md, "The currency")
 SHOP_CURRENCY=eur
 
 # tests only, the app never reads it: the secret key of a Stripe test sandbox (sk_test_)

@@ -11,8 +11,15 @@ import {
 } from '@config/shopSettings.js';
 
 import { startApp, stopApp } from '../../helpers/app.js';
+import { getCsrf } from '../../helpers/csrf.js';
 import { asAdmin } from '../../helpers/db.js';
-import { closeSessions, createUser, type TestUser } from '../../helpers/factories.js';
+import {
+  closeSessions,
+  createProduct,
+  createUser,
+  type TestUser,
+} from '../../helpers/factories.js';
+import { placeOrder } from '../../helpers/orders.js';
 
 // the module behind the routes of the data of the shop: the current value of each setting in
 // memory (the latest row of its key), the defaults the server writes for a setting with no row, a
@@ -22,6 +29,7 @@ import { closeSessions, createUser, type TestUser } from '../../helpers/factorie
 // and writes back at the end what it found
 
 let root: TestUser;
+let buyer: TestUser;
 // the data of the shop as the rows hold it (loadShopSettings reads them itself, without the
 // baseline of the tests startApp lays over it)
 let found: WritableShopSettings;
@@ -34,8 +42,11 @@ const writable = (): WritableShopSettings => {
 };
 
 beforeAll(async () => {
-  await startApp();
+  const app = await startApp();
   root = await createUser({ role: 'ROOT' });
+  buyer = await createUser();
+  // money moved in the shop: paid before the rows are read, while the zones of the tests are there
+  await placeOrder(app, await getCsrf(app), buyer, await createProduct({ stock: 5 }), 'paid');
   await loadShopSettings();
   found = writable();
 });
@@ -43,7 +54,7 @@ beforeAll(async () => {
 afterAll(async () => {
   try {
     await writeShopSettings({ actorId: root.id, values: found });
-    await closeSessions([root.id]);
+    await closeSessions([root.id, buyer.id]);
   } finally {
     await stopApp();
   }
@@ -101,6 +112,7 @@ describe('loadShopSettings()', () => {
       [
         'shopName',
         'logoUrl',
+        'shopCurrency',
         'shopLocale',
         'enabledLocales',
         'sellerLegalName',
@@ -112,6 +124,7 @@ describe('loadShopSettings()', () => {
         'sellerTaxIdLabel',
         'maxOrderTotal',
         'invoiceMode',
+        'documentLocale',
       ].sort(),
     );
     expect(pub).not.toHaveProperty('deliverySender');
@@ -119,7 +132,46 @@ describe('loadShopSettings()', () => {
   });
 });
 
+// the payments taken stay in the currency they were taken in: a start with another one would count
+// their refunds in its units (a refund of 10.00 euro in a shop of yen is 10 cents)
+describe('a start with another currency', () => {
+  const record = (currency: string) =>
+    asAdmin((db) =>
+      db.shopSetting.create({ data: { key: 'shopCurrency', value: currency, setById: null } }),
+    );
+
+  it('is refused once money moved, and writes nothing', async () => {
+    await record('jpy');
+
+    try {
+      const total = await rowCount();
+
+      await expect(loadShopSettings()).rejects.toThrow(
+        'Invalid env variable: SHOP_CURRENCY is not the currency money of the shop has moved in',
+      );
+
+      expect(await rowCount()).toBe(total);
+    } finally {
+      await record('eur');
+    }
+
+    await expect(loadShopSettings()).resolves.toBeUndefined();
+  });
+});
+
 describe('writeShopSettings()', () => {
+  // the texts are written in it, so it is only changed to another language
+  it('does not take the language of the shop away once it is set', async () => {
+    const total = await rowCount();
+
+    await expect(
+      writeShopSettings({ actorId: root.id, values: { shopLocale: null, enabledLocales: [] } }),
+    ).rejects.toMatchObject({ errorCode: 'SHOP_LOCALE_REQUIRED' });
+
+    expect(await rowCount()).toBe(total);
+    expect(shopSettings().shopLocale).toBe('en');
+  });
+
   it('adds one row for the one setting that changes, in the name of root', async () => {
     const before = await rowsOf('emailFromName');
     const total = await rowCount();
@@ -226,6 +278,7 @@ describe('writeShopSettings()', () => {
         sellerCountry: 'UA',
         vatPayer: false,
         invoiceMode: 'on_request',
+        documentLocale: 'shop',
         invoicePrefix: 'F',
         creditNotePrefix: 'CN',
         invoiceYearly: true,

@@ -1,5 +1,6 @@
 import type { ProductWithdrawalRow } from '@db/productWithdrawal.helper.js';
 import { decimalToNumber } from '@helpers/safeNormalizer.js';
+import { shownText } from '@helpers/texts.js';
 import { withdrawalOf, type WithdrawalRuleName } from '@helpers/withdrawal.js';
 import { fileStorage } from '@providers/files/index.js';
 
@@ -55,8 +56,8 @@ export const productResponseSelect = {
 export type ProductResponseRow = {
   id: number;
   name: string;
-  description: string | null;
-  category: { id: number; name: string; slug: string };
+  description: unknown;
+  category: { id: number; name: unknown; slug: string };
   manufacturerId: number;
   euResponsibleId: number | null;
   warnings: string | null;
@@ -76,17 +77,20 @@ export type ProductResponseRow = {
   updatedAt: Date;
 };
 
-const descriptionTextOf = (text: string | null) => (text ? { description: text } : {});
-
-// what every role sees of a product
-export function buyerFieldsOf(product: ProductResponseRow): ProductResponseDto {
+// what every role sees of a product; the texts of the catalog in the language of the request, or
+// every language for admin and root (shownText)
+export function buyerFieldsOf(
+  product: ProductResponseRow,
+  view: ProductView = 'buyer',
+): ProductResponseDto {
+  const description = shownText(product.description, view);
   return {
     id: product.id as any,
     name: product.name,
-    ...descriptionTextOf(product.description),
+    ...(description ? { description } : {}),
     category: {
       id: product.category.id as any,
-      name: product.category.name,
+      name: shownText(product.category.name, view) ?? '',
       slug: product.category.slug,
     },
     avgRating: decimalToNumber(product.avgRating),
@@ -124,7 +128,7 @@ export function adminFieldsOf(
 // the product part of a row of an answer (a list, a change of a variant): what everybody sees, and
 // the counters of an admin on top; a buyer gets no popularity in a card, the list adds it
 export function mapProductPart(product: ProductResponseRow, view: ProductView): ProductResponseDto {
-  return { ...buyerFieldsOf(product), ...(view === 'admin' ? adminFieldsOf(product) : {}) };
+  return { ...buyerFieldsOf(product, view), ...(view === 'admin' ? adminFieldsOf(product) : {}) };
 }
 
 // the product part of a list row (and of a row of the favorites): what every role sees, and the
@@ -134,7 +138,7 @@ export function mapProductListPart(
   view: ProductView,
 ): ProductResponseDto {
   return {
-    ...buyerFieldsOf(product),
+    ...buyerFieldsOf(product, view),
     ...(view === 'admin' ? adminFieldsOf(product) : { popularity: product.popularity }),
   };
 }
@@ -167,7 +171,7 @@ export function mapProductCard(args: {
   view: ProductView;
 }): ProductCardDto {
   const { product, categoryPath, extras, withdrawal, gallery, view } = args;
-  const fields = buyerFieldsOf(product);
+  const fields = buyerFieldsOf(product, view);
 
   return {
     ...fields,

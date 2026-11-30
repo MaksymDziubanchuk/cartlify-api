@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 
 import { STOCK_LOG_EVENTS } from '@config/journalEvents.js';
 import { HIDDEN_ID, hiddenAccount, hiddenText } from '@helpers/rootHidden.js';
+import { textInSql } from '@helpers/texts.js';
 
 import {
   type ColumnFilter,
@@ -115,14 +116,17 @@ const STOCK_DEF: JournalDef<StockRow, StockItem> = {
     LEFT JOIN cartlify.users AS a ON a.id = l."actorId"
     JOIN cartlify.products AS p ON p.id = l."productId"
     JOIN cartlify.product_variants AS v ON v.id = l."variantId"`,
-  select: Prisma.sql`
+  // read at each query: the names are in the language of the request
+  get select() {
+    return Prisma.sql`
     l.id, l."createdAt", l."actorId", l."actorRole", a.name AS "actorName",
     a.email AS "actorEmail", a.role AS "actorRoleNow", (a."deletedAt" IS NOT NULL) AS "actorDeleted",
     l."productId", p.name AS "productName", l."variantId", v.position AS "variantPosition",
-    v.sku AS "variantSku", cartlify.variant_display_name(l."variantId") AS "variantName",
+    v.sku AS "variantSku", ${textInSql(Prisma.sql`cartlify.variant_display_name(l."variantId")`)} AS "variantName",
     l.event, l."quantityChange", l."stockAfter", l."deliveryId"::text AS "deliveryId",
     l."writeOffId"::text AS "writeOffId", l."orderId", l."returnItemId", l.ip, l."userAgent",
-    l.meta`,
+    l.meta`;
+  },
   createdAt: l('createdAt'),
   event: l('event'),
   columns: [

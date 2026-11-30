@@ -16,10 +16,11 @@ import {
   type TestProduct,
   type TestUser,
 } from '../../helpers/factories.js';
-import { breakFiskaly, realFiskaly } from '../../helpers/fiskaly.js';
+import { breakFiskaly } from '../../helpers/fiskaly.js';
 import { watchMail } from '../../helpers/mail.js';
 import { placeOrder } from '../../helpers/orders.js';
 import { receiptHarness, type ReceiptHarness } from '../../helpers/providers.js';
+import { untilReceiptsDone } from '../../helpers/receipts.js';
 import { cancelAndRefund } from '../../helpers/returns.js';
 import { resetShopSettings, setShopSettings } from '../../helpers/shopSettings.js';
 import { setUserContext } from '@db/dbContext.service.js';
@@ -53,6 +54,7 @@ const SETTINGS: [string, unknown][] = [
   ['creditNotePrefix', series.credit],
   ['invoiceYearly', false],
   ['invoiceMode', 'every_order'],
+  ['documentLocale', 'shop'],
   ['receiptMoment', 'payment'],
 ];
 
@@ -94,8 +96,6 @@ afterAll(async () => {
     await stopApp();
   }
 });
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 type ReceiptRow = {
   id: number;
@@ -142,18 +142,7 @@ const sweep = (orderIds: number[], later = false) =>
     ...(later ? { dueBy: new Date(Date.now() + 10 * 60_000) } : {}),
   });
 
-// sweeps until no receipt of the orders waits (the tax authority of the test takes seconds to
-// minutes; the mock registers by the next look)
-async function untilDone(orderIds: number[]) {
-  for (let round = 0; round < 60; round += 1) {
-    const waiting = (await Promise.all(orderIds.map(receiptsOf)))
-      .flat()
-      .filter((r) => r.receiptState === 'pending');
-    if (!waiting.length) return;
-    await sweep(orderIds, true);
-    if (realFiskaly) await sleep(3000);
-  }
-}
+const untilDone = (orderIds: number[]) => untilReceiptsDone(orderIds, () => sweep(orderIds, true));
 
 const get = (actor: TestUser, url: string) =>
   app.inject({ method: 'GET', url, headers: { cookie: accessCookie(actor) } });

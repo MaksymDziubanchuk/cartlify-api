@@ -475,7 +475,7 @@ describe('a block of a category', () => {
       kind: 'category',
       category: {
         id: made1.id,
-        name: 'Shoes & <b>boots</b>',
+        name: { en: 'Shoes & <b>boots</b>' },
         imageUrl: expect.stringContaining('w_400'),
       },
     });

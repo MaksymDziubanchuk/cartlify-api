@@ -1,6 +1,7 @@
 import { idPathParam, MAX_ID } from '@schemas/idPathParam.js';
 import { OUTSIDE_METHODS, REFUND_FAILURES, RETURN_NOTE_MAX } from '@helpers/returns.js';
 import { PAYMENT_PROVIDER_NAMES } from '@providers/payments/names.js';
+import { MONEY_STEP } from '@helpers/money.js';
 import {
   MONEY_REFUND_NEEDS,
   MONEY_REFUND_PURPOSES,
@@ -383,8 +384,9 @@ const paymentsCompensationBodySchema = {
       type: 'number',
       exclusiveMinimum: 0,
       maximum: 99_999_999.99,
-      multipleOf: 0.01,
-      description: 'The money, to the cent: at most what is left of the payment.',
+      multipleOf: MONEY_STEP,
+      description:
+        'The money, to the smallest unit of the currency: at most what is left of the payment.',
     },
     note: {
       type: 'string',
@@ -419,7 +421,7 @@ const paymentsMoneyLineParamsSchema = {
 const moneySum = {
   type: 'number',
   maximum: 99_999_999.99,
-  multipleOf: 0.01,
+  multipleOf: MONEY_STEP,
 } as const;
 
 const paymentsMoneyDecisionBodySchema = {
@@ -454,7 +456,7 @@ const paymentsMoneyDecisionBodySchema = {
           amount: {
             ...moneySum,
             exclusiveMinimum: 0,
-            description: 'The money that went for them, to the cent.',
+            description: 'The money that went for them, to the smallest unit of the currency.',
           },
         },
       },

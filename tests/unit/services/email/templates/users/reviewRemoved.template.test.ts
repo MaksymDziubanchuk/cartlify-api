@@ -10,6 +10,7 @@ import {
 
 const mail = (overrides: Partial<ReviewRemovedTemplateArgs> = {}) =>
   buildReviewRemovedTemplate({
+    locale: 'en',
     productName: 'Brass desk lamp',
     removals: 1,
     limit: 5,

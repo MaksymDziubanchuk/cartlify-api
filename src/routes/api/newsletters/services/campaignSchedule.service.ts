@@ -79,7 +79,7 @@ export async function scheduleCampaign(dto: ScheduleCampaignDto): Promise<Newsle
         });
       }
 
-      assertCampaignComplete(current.content as unknown as NewsletterContentDto);
+      await assertCampaignComplete(db, current.content as unknown as NewsletterContentDto);
 
       const limit = newsletterLimit();
       const verdict = checkSendingLimit(

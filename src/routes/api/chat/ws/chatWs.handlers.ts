@@ -103,6 +103,7 @@ async function handleMessageSend(
         content,
         log,
         ip: context.ip,
+        requestLocale: context.locale,
         onSaved: (saved) => {
             // the chat sees first that an agent joined
             if (saved.joinedMessage) {

@@ -166,6 +166,8 @@ export const AUDIT_EVENTS = [
   'shop_settings.update',
   'shop_settings.logo',
   'legal.document_publish',
+  // root gave a version of a legal document a language more
+  'legal.document_add_locale',
   'tax.country_set',
   'tax.country_delete',
   'tax.exceptions_copy',

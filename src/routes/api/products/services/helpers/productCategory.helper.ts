@@ -2,6 +2,8 @@ import type { Prisma } from '@prisma/client';
 
 import { prisma } from '@db/client.js';
 import { NotFoundError } from '@utils/errors.js';
+import { requestLocale } from '@helpers/locale.js';
+import { textOf, type Texts } from '@helpers/texts.js';
 
 import type { ProductCategoryDto } from 'types/dto/products.dto.js';
 
@@ -23,8 +25,10 @@ export async function assertCategoryExists(
 export async function readCategoryPath(
   categoryId: number,
   db: Prisma.TransactionClient = prisma,
+  // the language of the names: the one of the request unless told
+  locale: string | null = requestLocale(),
 ): Promise<ProductCategoryDto[]> {
-  const rows = await db.$queryRaw<Array<{ id: number; name: string; slug: string }>>`
+  const rows = await db.$queryRaw<Array<{ id: number; name: Texts; slug: string }>>`
     WITH RECURSIVE up AS (
       SELECT c."parentId" AS id, 1 AS depth FROM "categories" c WHERE c."id" = ${categoryId}::int
       UNION ALL
@@ -34,5 +38,9 @@ export async function readCategoryPath(
     ORDER BY up.depth DESC
   `;
 
-  return rows.map((row) => ({ id: row.id as never, name: row.name, slug: row.slug }));
+  return rows.map((row) => ({
+    id: row.id as never,
+    name: textOf(row.name, locale) ?? '',
+    slug: row.slug,
+  }));
 }

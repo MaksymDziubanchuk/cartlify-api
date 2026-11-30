@@ -183,11 +183,55 @@ const postRootLegalDocumentSchema = {
         '(VALIDATION_ERROR); a title, a text or an address of spaces only (LEGAL_DOCUMENT_EMPTY); ' +
         'a contract without `contract` or a privacy policy without `retention` ' +
         '(LEGAL_DOCUMENT_FIELDS_REQUIRED, `details.fields`); the fields of another kind ' +
-        '(LEGAL_DOCUMENT_FIELDS_UNEXPECTED, `details.fields`).',
+        '(LEGAL_DOCUMENT_FIELDS_UNEXPECTED, `details.fields`); a title and a text of other ' +
+        'languages (LEGAL_DOCUMENT_LOCALES_MISMATCH, `details`: `title`, `content`); one without ' +
+        'the language of the shop (TEXT_SHOP_LOCALE_REQUIRED), any before root sets one ' +
+        '(SHOP_LOCALE_NOT_SET).',
       $ref: 'errorResponseSchema#',
     },
     500: {
       description: 'Unexpected server error while publishing the version.',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
+const postRootLegalDocumentLocaleSchema = {
+  operationId: 'addLegalDocumentLocale',
+  summary: 'Give a version a language more',
+  description:
+    'Adds the title and the text of a language to a version root published (docs/languages.md): ' +
+    'a person reads a version in the language of the request when it has it, else in the language ' +
+    'of the shop. A language the version has keeps its texts as published: a correction is a new ' +
+    'version, a consent names the language it was given in. Writes a line to the admin log ' +
+    '(legal.document_add_locale).',
+  params: { $ref: 'legalDocumentParamsSchema#' },
+  body: {
+    $ref: 'legalDocumentLocaleBodySchema#',
+    examples: [
+      { locale: 'es', title: 'Condiciones', content: 'Lo que la tienda promete y lo que pide.' },
+    ],
+  },
+  response: {
+    200: { description: 'The version with every language.', $ref: 'legalDocumentSchema#' },
+    400: {
+      description:
+        'A code that is no language, a title or a text too long (VALIDATION_ERROR); a title or a ' +
+        'text of spaces only (LEGAL_DOCUMENT_EMPTY); an old version without the language of the ' +
+        'shop, which takes that one first (TEXT_SHOP_LOCALE_REQUIRED).',
+      $ref: 'errorResponseSchema#',
+    },
+    404: {
+      description: 'LEGAL_DOCUMENT_NOT_FOUND: no version of this id.',
+      $ref: 'errorResponseSchema#',
+    },
+    409: {
+      description:
+        'LEGAL_DOCUMENT_LOCALE_TAKEN: the version has the language already (`details.locale`).',
+      $ref: 'errorResponseSchema#',
+    },
+    500: {
+      description: 'Unexpected server error while adding the language.',
       $ref: 'errorResponseSchema#',
     },
   },
@@ -217,6 +261,9 @@ const getRootLegalDocumentsSchema = {
 } satisfies FastifySchema;
 
 export const rootLegalSchemas = withOpenApiSecurity(
-  withOpenApiTag({ postRootLegalDocumentSchema, getRootLegalDocumentsSchema }, 'root'),
+  withOpenApiTag(
+    { postRootLegalDocumentSchema, postRootLegalDocumentLocaleSchema, getRootLegalDocumentsSchema },
+    'root',
+  ),
   openApiSecurity.accessTokenCookie,
 );

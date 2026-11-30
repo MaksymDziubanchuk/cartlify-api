@@ -3,6 +3,7 @@ import { MoneyPart, MoneyPurpose, MoneyState } from '@prisma/client';
 
 import { DELIVERY_METHOD_NAMES } from '@config/deliveryMethods.js';
 import { MONEY_LOG_EVENTS } from '@config/journalEvents.js';
+import { MONEY_STEP } from '@helpers/money.js';
 import { ORDER_HOLD_REASONS } from '@helpers/orderHolds.js';
 import { PARCEL_CASES } from '@routes/api/orders/services/helpers/parcelCases.helper.js';
 import { PHONE_PATTERN, PROFILE_TEXT_MAX_LENGTH } from '@helpers/profileText.js';
@@ -1049,7 +1050,7 @@ const ordersCurrentConfirmBodySchema = {
       type: 'number',
       minimum: 0,
       maximum: 99999999.99,
-      multipleOf: 0.01,
+      multipleOf: MONEY_STEP,
       description:
         'Required: the price of the delivery the page showed the buyer (the quote of the method ' +
         'chosen, `deliveryQuotes` of the order). Another price now refuses the confirmation ' +
@@ -1556,7 +1557,7 @@ const shipmentInputSchema = {
       type: ['number', 'null'],
       minimum: 0,
       maximum: 99999999.99,
-      multipleOf: 0.01,
+      multipleOf: MONEY_STEP,
       description:
         'What the shop pays the carrier, a line of the money journal of the send; 0 or none ' +
         'writes no line (a cost of nothing and a cost not known yet are the same), left out until ' +
@@ -1885,8 +1886,8 @@ const ordersCarrierMoneyBodySchema = {
       type: 'number',
       exclusiveMinimum: 0,
       maximum: 99_999_999.99,
-      multipleOf: 0.01,
-      description: 'What the carrier paid, to the cent.',
+      multipleOf: MONEY_STEP,
+      description: 'What the carrier paid, to the smallest unit of the currency.',
     },
     method: {
       type: 'string',
@@ -1928,7 +1929,7 @@ const ordersShipmentUpdateBodySchema = {
       type: ['number', 'null'],
       minimum: 0,
       maximum: 99999999.99,
-      multipleOf: 0.01,
+      multipleOf: MONEY_STEP,
       description:
         'What the shop pays the carrier, a line of the money journal of the send: the first cost ' +
         'above 0, then each other cost a new line of the difference (a past period of the reports ' +

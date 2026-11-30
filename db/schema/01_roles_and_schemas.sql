@@ -387,6 +387,8 @@ BEGIN
     'cartlify.product_current_price(numeric, numeric, timestamp without time zone)',
     'cartlify.variant_display_name(integer)',
     'cartlify.variant_names(integer[])',
+    -- the language of the shop the names of a variant fall back to (variant_names runs as the caller)
+    'cartlify.shop_setting_now(text)',
     'cartlify.shop_today()',
     'cartlify.withdrawal_ends_at(timestamp without time zone, integer, integer, text)',
     'cartlify.product_withdrawals(integer[])',
@@ -413,6 +415,20 @@ BEGIN
     -- row (shop_settings_insert, db/03)
     'cartlify.shop_setting_value_valid(text, jsonb)',
     'cartlify.shop_setting_list_valid(jsonb, text)',
+    -- the form of a code of a language, asked by the CHECK constraints of the columns of languages
+    'cartlify.locale_code_pattern()',
+    -- the digits of the money of the shop, asked by the triggers of the items
+    'cartlify.money_digits()',
+    'cartlify.locale_code_valid(text)',
+    -- the texts of several languages: their form (CHECK), the text of a language, the line a search
+    -- reads, and the texts a change of the language of the shop would leave without it
+    'cartlify.texts_valid(jsonb, integer)',
+    'cartlify.texts_as_sent_valid(jsonb, integer)',
+    'cartlify.text_in(jsonb, text[])',
+    'cartlify.texts_search(jsonb)',
+    'cartlify.legal_hashes_of(jsonb)',
+    'cartlify.legal_hashes_valid(jsonb, jsonb)',
+    'cartlify.texts_missing_locale(text)',
     'cartlify.shop_setting_money_valid(jsonb, boolean)',
     'cartlify.shop_setting_zones_valid(jsonb)',
     'cartlify.shop_setting_sender_valid(jsonb)',

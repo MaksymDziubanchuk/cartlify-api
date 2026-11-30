@@ -1,3 +1,4 @@
+import type { Texts, TextsInput, TextsPatch } from '@helpers/texts.js';
 import type { WithdrawalRight, WithdrawalRuleName, WithdrawalSource } from '@helpers/withdrawal.js';
 import type { CategoryId, IdParam, ProductId, ReviewId, UserId } from '../ids.js';
 import type { Role } from 'types/user.js';
@@ -169,7 +170,8 @@ export interface ReadProductsDto extends FindAllProductsDto {
 
 export interface ProductCategoryDto {
   id: CategoryId;
-  name: string;
+  // the language of the request for a buyer, every language for admin and root
+  name: string | Texts;
   slug: string;
 }
 
@@ -198,7 +200,8 @@ export interface ProductDocumentDto {
 export interface ProductResponseDto {
   id: ProductId;
   name: string;
-  description?: string;
+  // the language of the request for a buyer, every language for admin and root (src/helpers/texts.ts)
+  description?: string | Texts;
   category: ProductCategoryDto;
   avgRating: number;
   reviewsCount: number;
@@ -364,7 +367,7 @@ export interface ReviewsResponseDto {
 // CREATE PRODUCT
 export interface CreateProductBodyDto {
   name: string;
-  description?: string;
+  description?: TextsInput;
   categoryId: CategoryId;
   // the variants: a JSON list of { price, sku?, barcode?, weightGrams?, lengthMm?, widthMm?,
   // heightMm?, withoutShippingData?, images: [{ file, position }] }; a file is the number of an
@@ -379,7 +382,7 @@ export interface CreateProductDto {
   actorRole: Role;
   productId: ProductId;
   name: string;
-  description?: string;
+  description?: TextsInput;
   // the manufacturer: a party of the directory by its id, or a new one by its four values, one of
   // the two (required); the person responsible in the EU the same, required for a manufacturer
   // outside the EU. Checked by the service
@@ -420,7 +423,7 @@ export interface UpdateProductParamsDto {
 
 export interface UpdateProductBodyDto {
   name?: string;
-  description?: string;
+  description?: TextsPatch | null;
   // the manufacturer and the person responsible in the EU by their ids in the directory; null takes
   // the person away; the warnings, null or empty takes them away
   manufacturerId?: number;

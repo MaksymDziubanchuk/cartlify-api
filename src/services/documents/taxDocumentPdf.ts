@@ -2,20 +2,26 @@ import path from 'node:path';
 
 import PDFDocument from 'pdfkit';
 
+import env from '@config/env.js';
 import { t } from '@config/i18n.js';
+import { moneyFormat } from '@helpers/money.js';
 import { taxDocumentNumberOf } from '@helpers/taxDocumentNumber.js';
+import { documentText } from '@helpers/texts.js';
 
 // The PDF of an invoice or a credit note, drawn on request from the row the database keeps
 // (docs/taxes.md): the document is its data, the PDF only its look, nothing is stored. In the
-// language of the shop (an official document), the font of the repository (Noto Sans, OFL-1.1:
-// Latin, Greek and Cyrillic), no logo, no stamp and no signature. A fiscal receipt the provider
+// language the document keeps (documentLocale: of the shop or of the buyer, docs/languages.md),
+// named in the file for the readers of the screen: its words, sums and dates, and the font its
+// dictionary names (Noto Sans in the dictionaries of the repository, OFL-1.1: Latin, Greek and
+// Cyrillic). No logo, no stamp and no signature. A fiscal receipt the provider
 // registered for the document puts its code at the top and its text under it.
 
 const FONTS = path.join(process.cwd(), 'src', 'assets', 'fonts');
 
 export type TaxDocumentLine = {
   kind: 'item' | 'delivery';
-  name: string | null;
+  // the name of every language of the item (the copy the order item keeps), none for the delivery
+  name: string | Record<string, string> | null;
   quantity: number | null;
   unitNet: number | null;
   rate: number | null;
@@ -44,7 +50,32 @@ export type TaxDocumentForPdf = {
   receipt: { code: string | null; text: string | null; url: string | null } | null;
 };
 
-const money = (amount: number, currency: string) => `${amount.toFixed(2)} ${currency}`;
+// a sum with the code of the currency, written the way the language of the document writes numbers
+export const documentMoney = (amount: number, currency: string, locale: string): string =>
+  moneyFormat(locale, currency, 'code').format(amount);
+
+// the day of a moment in the time zone of the shop, written the way the language of the document
+// writes dates; English keeps the day first (en-GB), the same as the mails
+export const documentDate = (
+  moment: Date,
+  locale: string,
+  timeZone: string = env.SHOP_TIME_ZONE,
+): string =>
+  new Intl.DateTimeFormat(locale === 'en' ? 'en-GB' : locale, {
+    dateStyle: 'long',
+    timeZone,
+  }).format(moment);
+
+// the font of the language of the document: the dictionary names it (taxDocument.font), its regular
+// and bold files lie in src/assets/fonts as <name>-Regular.ttf and <name>-Bold.ttf. A language whose
+// script the font of the repository has no letters of brings a font of its own (OFL-1.1)
+export const documentFonts = (locale: string): { regular: string; bold: string } => {
+  const name = t('taxDocument.font', locale);
+  return {
+    regular: path.join(FONTS, `${name}-Regular.ttf`),
+    bold: path.join(FONTS, `${name}-Bold.ttf`),
+  };
+};
 const rateOf = (rate: number | null, locale: string) =>
   rate === null ? t('taxDocument.noTax', locale) : `${rate}%`;
 
@@ -63,9 +94,11 @@ const addressOf = (party: Record<string, string | null>) =>
 export function renderTaxDocumentPdf(doc: TaxDocumentForPdf): Promise<Buffer> {
   const locale = doc.locale;
   const w = (key: string) => t(`taxDocument.${key}`, locale);
-  const pdf = new PDFDocument({ size: 'A4', margin: 48 });
-  pdf.registerFont('regular', path.join(FONTS, 'NotoSans-Regular.ttf'));
-  pdf.registerFont('bold', path.join(FONTS, 'NotoSans-Bold.ttf'));
+  const money = (amount: number, currency: string) => documentMoney(amount, currency, locale);
+  const pdf = new PDFDocument({ size: 'A4', margin: 48, lang: locale });
+  const fonts = documentFonts(locale);
+  pdf.registerFont('regular', fonts.regular);
+  pdf.registerFont('bold', fonts.bold);
 
   const chunks: Buffer[] = [];
   pdf.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -98,9 +131,9 @@ export function renderTaxDocumentPdf(doc: TaxDocumentForPdf): Promise<Buffer> {
   pdf.font('bold').fontSize(18).text(w(doc.kind), 48, 48);
   pdf.font('regular').fontSize(10);
   pdf.text(`${w('number')}: ${taxDocumentNumberOf(doc.series, doc.number)}`);
-  pdf.text(`${w('issuedAt')}: ${doc.createdAt.toISOString().slice(0, 10)}`);
+  pdf.text(`${w('issuedAt')}: ${documentDate(doc.createdAt, locale)}`);
   if (typeof doc.details.soldAt === 'string') {
-    pdf.text(`${w('soldAt')}: ${doc.details.soldAt.slice(0, 10)}`);
+    pdf.text(`${w('soldAt')}: ${documentDate(new Date(doc.details.soldAt), locale)}`);
   }
   pdf.text(`${w('order')}: ${String(doc.details.orderId ?? '')}`);
   // the document it corrects: the invoice of a credit note, the credit note a reversing invoice
@@ -121,7 +154,10 @@ export function renderTaxDocumentPdf(doc: TaxDocumentForPdf): Promise<Buffer> {
   pdf.font('regular').text(doc.seller.name ?? '', { width: 240 });
   pdf.text(addressOf(doc.seller), { width: 240 });
   if (doc.seller.taxNumber) {
-    pdf.text(`${doc.seller.taxNumberLabel ?? ''} ${doc.seller.taxNumber}`.trim(), { width: 240 });
+    pdf.text(
+      `${documentText(doc.seller.taxNumberLabel, doc.locale) ?? ''} ${doc.seller.taxNumber}`.trim(),
+      { width: 240 },
+    );
   }
   const sellerEnd = pdf.y;
   pdf.font('bold').text(w('buyer'), 310, top);
@@ -168,7 +204,7 @@ export function renderTaxDocumentPdf(doc: TaxDocumentForPdf): Promise<Buffer> {
   head();
   for (const line of doc.lines) {
     row([
-      line.kind === 'delivery' ? w('delivery') : (line.name ?? ''),
+      line.kind === 'delivery' ? w('delivery') : (documentText(line.name, doc.locale) ?? ''),
       line.quantity === null ? '' : String(line.quantity),
       line.unitNet === null ? '' : money(line.unitNet, doc.currency),
       rateOf(line.rate, locale),
@@ -198,11 +234,13 @@ export function renderTaxDocumentPdf(doc: TaxDocumentForPdf): Promise<Buffer> {
   pdf.font('bold').text(`${w('totalGross')}: ${money(doc.gross, doc.currency)}`);
 
   // the reason of a sale without tax, and the text of the shop at the foot
-  if (typeof doc.details.exemptionText === 'string') {
-    pdf.moveDown().font('regular').fontSize(9).text(doc.details.exemptionText);
+  const exemption = documentText(doc.details.exemptionText, doc.locale);
+  if (exemption) {
+    pdf.moveDown().font('regular').fontSize(9).text(exemption);
   }
-  if (typeof doc.details.footer === 'string') {
-    pdf.moveDown().font('regular').fontSize(8).text(doc.details.footer);
+  const footer = documentText(doc.details.footer, doc.locale);
+  if (footer) {
+    pdf.moveDown().font('regular').fontSize(8).text(footer);
   }
 
   pdf.end();

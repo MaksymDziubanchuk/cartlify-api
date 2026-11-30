@@ -125,13 +125,16 @@ async function launchDueCampaigns(
 ): Promise<{ launched: number; cancelled: number }> {
   let launched = 0;
   let cancelled = 0;
+  // no campaign can be scheduled before root sets the language of the shop (requireShopLocale)
+  const shopLocale = shopSettings().shopLocale;
+  if (shopLocale === null) return { launched, cancelled };
 
   for (const campaign of await dueCampaigns(now, opts.campaignIds)) {
     try {
       // the data of the products is taken outside any transaction (it is many queries) and fixed for
       // the campaign
       const snapshot = await resolveCampaignProducts(campaign.content, { now });
-      const started = await startCampaign(campaign.id, snapshot, shopSettings().shopLocale, now);
+      const started = await startCampaign(campaign.id, snapshot, shopLocale, now);
 
       // not scheduled any more: cancelled, or started by another pass, meanwhile
       if (started.status === 'not_scheduled') continue;

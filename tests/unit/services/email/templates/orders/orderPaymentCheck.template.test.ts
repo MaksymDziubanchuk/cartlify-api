@@ -14,7 +14,7 @@ const orderUrl = 'https://shop.example.com/orders/42';
 
 const check = (
   overrides: Partial<OrderPaymentCheckTemplateArgs> = {},
-): OrderPaymentCheckTemplateArgs => ({ orderId: 42, orderUrl, ...overrides });
+): OrderPaymentCheckTemplateArgs => ({ locale: 'en', orderId: 42, orderUrl, ...overrides });
 
 describe('buildOrderPaymentCheckTemplate', () => {
   it('names the shop and the order in the subject', () => {

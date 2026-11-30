@@ -1750,9 +1750,9 @@ describe('the version of the privacy policy in force', () => {
       (kind, title, content, "publishedById", "retentionLoginAddressesDays", "retentionGuestDataDays",
        "retentionDeletedChatsDays", "retentionReturnAddressesDays", "retentionReturnPersonalDays",
        "retentionRecipientDays", "retentionNewsletterConsentDays", "retentionNewsletterRecipientsDays", "retentionTaxDocumentsDays")
-    values ('privacy', 'The policy', 'The text.', $1, 1, 1, 1, 1, 1, 1, 1, 1, 1) returning version`;
+    values ('privacy', jsonb_build_object('en', 'The policy'::text), jsonb_build_object('en', 'The text.'::text), $1, 1, 1, 1, 1, 1, 1, 1, 1, 1) returning version`;
   const TERMS = `insert into cartlify.legal_documents (kind, title, content, "publishedById")
-    values ('terms', 'The terms', 'The text.', $1) returning version`;
+    values ('terms', jsonb_build_object('en', 'The terms'::text), jsonb_build_object('en', 'The text.'::text), $1) returning version`;
   const CURRENT = 'select cartlify.current_privacy_version() as version';
 
   it('is the newest version of the policy, whatever was published after it of the other kinds', async () => {

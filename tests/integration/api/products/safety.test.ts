@@ -123,13 +123,13 @@ describe('POST /api/products and the parties', () => {
 
     expect(res.statusCode).toBe(201);
     expect(res.json().product).toMatchObject({
-      description: 'Warm light',
+      description: { en: 'Warm light' },
       manufacturer: { id: maker.id, name: maker.name, country: 'DE' },
       euResponsible: null,
       warnings: 'Hot surface.',
     });
     expect(await rowOf(res.json().product.id)).toEqual({
-      description: 'Warm light',
+      description: { en: 'Warm light' },
       manufacturerId: maker.id,
       euResponsibleId: null,
       warnings: 'Hot surface.',
@@ -462,13 +462,13 @@ describe('PATCH /api/products/:productId and the parties', () => {
     const res = await patch(product.id, { description: 'A plain text.' });
 
     expect(res.statusCode).toBe(200);
-    expect(await rowOf(product.id)).toEqual({ ...before, description: 'A plain text.' });
+    expect(await rowOf(product.id)).toEqual({ ...before, description: { en: 'A plain text.' } });
     const line = await asAdmin((tx) =>
       tx.adminAuditLog.findFirstOrThrow({
         where: { entityType: 'product', entityId: product.id, event: 'product.update' },
         select: { meta: true },
       }),
     );
-    expect(line.meta).toEqual([{ field: 'description', old: null, new: 'A plain text.' }]);
+    expect(line.meta).toEqual([{ field: 'description', old: null, new: { en: 'A plain text.' } }]);
   });
 });

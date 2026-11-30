@@ -13,6 +13,7 @@ import { sendEmail } from '@routes/api/auth/services/helpers/sendEmail.helper.js
 import { shopCurrency } from '@providers/payments/index.js';
 import { itemNameOf } from '@routes/api/orders/services/helpers/itemName.helper.js';
 import { withdrawalPeriodDaysOf } from '@routes/api/orders/services/helpers/withdrawal.helper.js';
+import { asTexts, textIn } from '@helpers/texts.js';
 
 export type OrderMailLogger = {
   warn: (obj: unknown, msg?: string) => void;
@@ -84,7 +85,7 @@ function loadOrder(orderId: number) {
     const acceptances = await tx.legalAcceptance.findMany({
       where: { orderId },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select: { document: { select: { kind: true, content: true } } },
+      select: { locale: true, document: { select: { kind: true, content: true } } },
     });
 
     return { ...order, user, acceptances };
@@ -112,14 +113,17 @@ export async function sendOrderPaidEmail(orderId: number, log: OrderMailLogger):
     }
     const { paidAt } = order;
 
-    // the latest version of each kind the order holds; none for an order confirmed while no
-    // version was in force
+    const locale = mailLocaleOf(order.user.locale);
+
+    // the latest version of each kind the order holds, none for an order confirmed while no
+    // version was in force; the words the buyer agreed to, in the language of the consent, whatever
+    // the language of the mail
     const documents = DOCUMENT_KINDS.flatMap((kind) => {
       const row = order.acceptances.find((one) => one.document.kind === kind);
-      return row ? [{ kind, content: row.document.content }] : [];
+      return row
+        ? [{ kind, content: textIn(asTexts(row.document.content), row.locale ?? locale) ?? '' }]
+        : [];
     });
-
-    const locale = mailLocaleOf(order.user.locale);
 
     const { subject, text, html } = buildOrderPaidTemplate({
       // the name of the shop the mail is from
@@ -129,7 +133,7 @@ export async function sendOrderPaidEmail(orderId: number, log: OrderMailLogger):
       locale,
       items: order.items.map((item) => ({
         // the name the variant had when the order was confirmed
-        name: itemNameOf(item),
+        name: itemNameOf(item, locale),
         quantity: item.quantity,
         unitPrice: item.unitPrice.toString(),
         totalPrice: item.totalPrice.toString(),

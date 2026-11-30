@@ -80,7 +80,13 @@ async function refusedStatement() {
   );
   // a moment after the payment, never of the future: the clock of the database, not of the test
   const shippedAt = new Date(paidAt!.getTime() + 1).toISOString();
-  return { orderId, returnId, rowId, productName: item!.productName, shippedAt };
+  return {
+    orderId,
+    returnId,
+    rowId,
+    productName: (item!.productName as Record<string, string>).en!,
+    shippedAt,
+  };
 }
 
 const sendBack = (

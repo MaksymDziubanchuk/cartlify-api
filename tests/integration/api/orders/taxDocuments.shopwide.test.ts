@@ -33,6 +33,7 @@ const SETTINGS: [string, unknown][] = [
   ['creditNotePrefix', 'APIDOCR'],
   ['invoiceYearly', false],
   ['invoiceMode', 'every_order'],
+  ['documentLocale', 'shop'],
 ];
 
 const putSetting = (key: string, value: unknown) =>

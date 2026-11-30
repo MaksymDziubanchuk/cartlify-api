@@ -119,7 +119,7 @@ describe('the directories of the admin', () => {
     ).toBe(200);
     expect(await filter()).toEqual({ name: `Main colour ${tag}`, values: ['blue', 'red'] });
     const card = await j.get(admin, `/api/admin/attributes/${colourId}`);
-    expect((card.json().options as { name: string }[]).map(({ name }) => name)).toEqual([
+    expect((card.json().options as { name: { en: string } }[]).map(({ name }) => name.en)).toEqual([
       'blue',
       'red',
     ]);
@@ -130,7 +130,7 @@ describe('the directories of the admin', () => {
         await j.patch(admin, `/api/admin/attribute-groups/${groupId}`, { name: `Looks ${tag}` })
       ).json(),
     ).toMatchObject({
-      name: `Looks ${tag}`,
+      name: { en: `Looks ${tag}` },
     });
     const finish = await j.post(admin, '/api/admin/attributes', {
       name: `Finish ${tag}`,
@@ -153,9 +153,9 @@ describe('the directories of the admin', () => {
       200,
     );
     const groups = (await j.get(admin, '/api/admin/attribute-groups')).json().items as {
-      name: string;
+      name: { en: string };
     }[];
-    expect(groups.map(({ name }) => name).filter((name) => name.includes(tag))).toEqual([
+    expect(groups.map(({ name }) => name.en).filter((name) => name.includes(tag))).toEqual([
       `Looks ${tag}`,
     ]);
   });

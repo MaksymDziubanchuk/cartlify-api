@@ -125,7 +125,7 @@ describe('shop_countries: who reads and who writes', () => {
       const updated = await updateCountry(db, COUNTRY, {
         rule: 'none',
         exportPrice: 'same',
-        exemptionText: 'Art. 1',
+        exemptionText: { en: 'Art. 1' },
       });
 
       const seen: Record<string, number> = {};
@@ -233,7 +233,7 @@ describe('shop_countries: what each rule needs', () => {
         customsFree: true,
         rule: 'buyer_at_receipt',
         exportPrice: 'same',
-        exemptionText: 'Export',
+        exemptionText: { en: 'Export' },
       },
       'SHOP_COUNTRY_RULE_INVALID',
     ],
@@ -243,7 +243,7 @@ describe('shop_countries: what each rule needs', () => {
         ...SELLER,
         registered: true,
         taxNumber: 'GB1',
-        taxNumberLabel: 'VAT',
+        taxNumberLabel: { en: 'VAT' },
         taxNumberKind: 'other',
       },
       'SHOP_COUNTRY_RECIPIENT_ONLY',
@@ -260,12 +260,12 @@ describe('shop_countries: what each rule needs', () => {
     ],
     [
       'a number without the registration',
-      { ...RECIPIENT, taxNumber: 'GB1', taxNumberLabel: 'VAT', taxNumberKind: 'other' },
+      { ...RECIPIENT, taxNumber: 'GB1', taxNumberLabel: { en: 'VAT' }, taxNumberKind: 'other' },
       'SHOP_COUNTRY_TAX_NUMBER_INVALID',
     ],
     [
       'a registration without the kind of its number',
-      { ...RECIPIENT, registered: true, taxNumber: 'GB1', taxNumberLabel: 'VAT' },
+      { ...RECIPIENT, registered: true, taxNumber: 'GB1', taxNumberLabel: { en: 'VAT' } },
       'SHOP_COUNTRY_TAX_NUMBER_INVALID',
     ],
     [
@@ -317,7 +317,7 @@ describe('shop_countries: what each rule needs', () => {
     ],
     [
       'the tax of the recipient across customs without the price for no tax',
-      { ...RECIPIENT, customsFree: false, exemptionText: 'Export' },
+      { ...RECIPIENT, customsFree: false, exemptionText: { en: 'Export' } },
       'SHOP_COUNTRY_EXPORT_PRICE_REQUIRED',
     ],
     [
@@ -337,7 +337,7 @@ describe('shop_countries: what each rule needs', () => {
         customsFree: false,
         rule: 'buyer_at_receipt',
         exportPrice: 'without_seller_vat',
-        exemptionText: 'Export',
+        exemptionText: { en: 'Export' },
       },
       'SHOP_COUNTRY_DELIVERY_VAT_REQUIRED',
     ],
@@ -364,7 +364,7 @@ describe('shop_countries: what each rule needs', () => {
         ...RECIPIENT,
         registered: true,
         taxNumber: 'IM2760000001',
-        taxNumberLabel: 'IOSS',
+        taxNumberLabel: { en: 'IOSS' },
         taxNumberKind: 'ioss',
         parcelLimit: 150,
         parcelLimitWithDelivery: false,
@@ -382,7 +382,7 @@ describe('shop_countries: what each rule needs', () => {
         customsFree: false,
         rule: 'buyer_at_receipt',
         exportPrice: 'same',
-        exemptionText: 'Export, art. 146',
+        exemptionText: { en: 'Export, art. 146' },
       },
     ],
     [
@@ -391,7 +391,7 @@ describe('shop_countries: what each rule needs', () => {
         ...RECIPIENT,
         customsFree: false,
         exportPrice: 'without_seller_vat',
-        exemptionText: 'Export, art. 146',
+        exemptionText: { en: 'Export, art. 146' },
         parcelLimit: 135,
         parcelLimitWithDelivery: false,
         parcelLimitWithVat: false,

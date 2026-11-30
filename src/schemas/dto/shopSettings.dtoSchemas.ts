@@ -4,6 +4,9 @@
 import { DELIVERY_METHOD_NAMES } from '@config/deliveryMethods.js';
 import { INVOICE_MODES, RECEIPT_MOMENTS } from '@config/shopSettings.js';
 import { paymentPageBounds } from '@providers/payments/index.js';
+import { LOCALE_CODE_PATTERN } from '@config/locales.js';
+import { MONEY_STEP } from '@helpers/money.js';
+import { textsInputSchema } from '@schemas/textsFields.js';
 
 const dateTimeSchema = { type: 'string', format: 'date-time' } as const;
 
@@ -13,7 +16,7 @@ const moneySchema = {
   type: ['number', 'null'],
   exclusiveMinimum: 0,
   maximum: 99999999.99,
-  multipleOf: 0.01,
+  multipleOf: MONEY_STEP,
 } as const;
 const textSchema = { type: ['string', 'null'] } as const;
 const countrySchema = {
@@ -45,7 +48,7 @@ const deliveryZoneSchema = {
       type: ['number', 'null'],
       minimum: 0,
       maximum: 99999999.99,
-      multipleOf: 0.01,
+      multipleOf: MONEY_STEP,
       description:
         'What the manual delivery to the zone costs, 0 or more; null: the manual delivery does ' +
         'not go there (the carriers of the delivery provider still may).',
@@ -90,8 +93,10 @@ const deliverySenderSchema = {
 } as const;
 const localeSchema = {
   type: 'string',
-  pattern: '^[a-z]{2}$',
-  description: 'A language of a dictionary the server has (src/locales): two lower-case letters.',
+  pattern: LOCALE_CODE_PATTERN,
+  description:
+    'A language of a dictionary the server has (src/locales), by its code: the language in small ' +
+    'letters, then if needed the script and the region (`uk`, `pt-BR`, `zh-Hant`).',
 } as const;
 
 // the fields every version carries, written and read the same way
@@ -230,13 +235,20 @@ const valueProperties = {
   },
   shopLocale: {
     ...localeSchema,
-    description: 'The mail of a buyer with no dictionary of their own gets this.',
+    type: ['string', 'null'],
+    description:
+      'The language of the shop: the texts of the catalog are written in it first, and a buyer ' +
+      'with no language of their own is answered in it. No default: null until root sets it, and ' +
+      'a write cannot take it back to null while the shop answers in any language ' +
+      '(`SHOP_LOCALE_REQUIRED`). Until then the mails go in English.',
   },
   enabledLocales: {
     type: 'array',
     items: localeSchema,
     uniqueItems: true,
-    description: 'The languages the shop answers in; shopLocale is one of them.',
+    description:
+      'The languages the shop answers in; shopLocale is one of them. No default: empty until root ' +
+      'sets them.',
   },
   sellerLegalName: {
     ...textSchema,
@@ -262,10 +274,12 @@ const valueProperties = {
       'record of every country without customs. Null: not set, no tax is taken.',
   },
   sellerTaxIdLabel: {
-    ...textSchema,
-    minLength: 1,
-    maxLength: 30,
-    description: 'The words the documents print before sellerTaxId (NIF-IVA, USt-IdNr., VAT).',
+    anyOf: [textsInputSchema({ maxLength: 30, description: 'The label.' }), { type: 'null' }],
+    description:
+      'The words the documents print before sellerTaxId (NIF-IVA, USt-IdNr., VAT), of several ' +
+      'languages (a text of the language of the shop, or an object of languages; every language ' +
+      'when read back, the one of the request on GET /api/shop-settings): a document prints it in ' +
+      'its own language.',
   },
   maxOrderTotal: {
     ...moneySchema,
@@ -304,12 +318,22 @@ const valueProperties = {
       'When the fiscal receipt of a sale is made: at the payment, or when the order is sent (an ' +
       'order cancelled before needs none); needed once a receipts provider is on.',
   },
+  documentLocale: {
+    type: ['string', 'null'],
+    enum: ['shop', 'buyer', null],
+    description:
+      'The language of the invoices, the credit notes and the receipts: shop (the language of the ' +
+      'shop) or buyer (the language of the buyer when the shop answers in it, else the one of the ' +
+      'shop); the law of the country of the seller may ask for one. No default: until root ' +
+      'chooses, no document is made; needed once invoiceMode is set. A document keeps the language ' +
+      'it was made in, its credit note and its receipt take it.',
+  },
   documentFooter: {
-    ...textSchema,
-    maxLength: 1000,
+    anyOf: [textsInputSchema({ maxLength: 1000, description: 'The footer.' }), { type: 'null' }],
     description:
       'The text at the foot of every invoice and credit note (the registration of the firm, the ' +
-      'bank, a note), in the language of the shop.',
+      'bank, a note), of several languages (a text of the language of the shop, or an object of ' +
+      'languages; every language when read back): a document prints it in its own language.',
   },
   pickupCountry: {
     ...countrySchema,
@@ -322,12 +346,23 @@ const valueProperties = {
 
 const valueRequired = Object.keys(valueProperties);
 
+// the currency of the shop, read only: the server writes it from SHOP_CURRENCY at each start
+const shopCurrencySchema = {
+  type: ['string', 'null'],
+  pattern: '^[a-z]{3}$',
+  description:
+    'The currency of the shop (SHOP_CURRENCY), three small letters (`eur`, `jpy`): every price, ' +
+    'payment and document is in it, and a currency with no cents (`jpy`, `krw`) has whole ' +
+    'amounts only. Written by the server at its start, not by root; null only before the first ' +
+    "start. A currency of display is the front's own (docs/languages.md).",
+} as const;
+
 const shopSettingsValuesResponseSchema = {
   $id: 'shopSettingsValuesResponseSchema',
   type: 'object',
   additionalProperties: false,
-  properties: { ...valueProperties, logoUrl: textSchema },
-  required: [...valueRequired, 'logoUrl'],
+  properties: { ...valueProperties, logoUrl: textSchema, shopCurrency: shopCurrencySchema },
+  required: [...valueRequired, 'logoUrl', 'shopCurrency'],
 } as const;
 
 const publicShopSettingsResponseSchema = {
@@ -337,6 +372,7 @@ const publicShopSettingsResponseSchema = {
   properties: {
     shopName: valueProperties.shopName,
     logoUrl: textSchema,
+    shopCurrency: shopCurrencySchema,
     shopLocale: valueProperties.shopLocale,
     enabledLocales: valueProperties.enabledLocales,
     sellerLegalName: valueProperties.sellerLegalName,
@@ -348,10 +384,12 @@ const publicShopSettingsResponseSchema = {
     sellerTaxIdLabel: valueProperties.sellerTaxIdLabel,
     maxOrderTotal: valueProperties.maxOrderTotal,
     invoiceMode: valueProperties.invoiceMode,
+    documentLocale: valueProperties.documentLocale,
   },
   required: [
     'shopName',
     'logoUrl',
+    'shopCurrency',
     'shopLocale',
     'enabledLocales',
     'sellerLegalName',
@@ -363,6 +401,7 @@ const publicShopSettingsResponseSchema = {
     'sellerTaxIdLabel',
     'maxOrderTotal',
     'invoiceMode',
+    'documentLocale',
   ],
 } as const;
 
@@ -430,7 +469,7 @@ export const putShopSettingBodySchemas = Object.fromEntries(
 ) as Record<(typeof WRITABLE_KEYS)[number], object>;
 
 // the settings of the history: the ones root sets and the logo (its id in the file storage is internal)
-const HISTORY_KEYS = [...valueRequired, 'logoUrl'];
+const HISTORY_KEYS = [...valueRequired, 'logoUrl', 'shopCurrency'];
 
 const shopSettingsHistoryQuerySchema = {
   $id: 'shopSettingsHistoryQuerySchema',

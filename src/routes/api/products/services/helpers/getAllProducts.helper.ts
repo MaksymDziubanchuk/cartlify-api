@@ -439,7 +439,7 @@ const rowIdSql = (q: Pick<ProductListQuery, 'mode'>) =>
 const unaccented = (text: string) => Prisma.sql`cartlify.immutable_unaccent(${text})`;
 const NAME_SQL = Prisma.raw(`cartlify.immutable_unaccent(p."name")`);
 const CATEGORY_NAME_SQL = Prisma.raw(
-  `(SELECT cartlify.immutable_unaccent(c."name") FROM "categories" c WHERE c."id" = p."categoryId")`,
+  `(SELECT cartlify.immutable_unaccent(cartlify.texts_search(c."name")) FROM "categories" c WHERE c."id" = p."categoryId")`,
 );
 
 // the code of a variant the text is: its article number (letter case ignored), for an admin its

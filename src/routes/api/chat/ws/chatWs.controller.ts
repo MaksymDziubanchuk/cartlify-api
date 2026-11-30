@@ -3,6 +3,8 @@ import type WebSocket from 'ws';
 import type { RawData } from 'ws';
 import type { User } from 'types/user.js';
 
+import { enabledLocaleOf } from '@helpers/locale.js';
+
 import { chatWsBroadcaster } from './chatWs.broadcaster.js';
 import { chatWsConnectionManager } from './chatWs.connectionManager.js';
 import { chatWsHandlers } from './chatWs.handlers.js';
@@ -33,6 +35,8 @@ function connectChatWs(socket: WebSocket, req: FastifyRequest): void {
         // the address of the handshake (the one the proxy names): the bot counts the turns of a
         // customer who is no confirmed account by it
         ip: req.ip || null,
+        // the language GET /api/chat/current put in the address, if the shop still answers in it
+        locale: enabledLocaleOf((req.query as { locale?: string } | undefined)?.locale),
     });
 
     // notify client about connection

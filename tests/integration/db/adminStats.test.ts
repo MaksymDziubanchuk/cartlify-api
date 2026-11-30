@@ -272,7 +272,7 @@ describe('cartlify.admin_stats_view', () => {
         await pay(db, admin.id, orderId);
         const after = await statsOf(db, from, FAR_FUTURE);
         const [row] = await db.rows<{ name: string }>(
-          'select cartlify.variant_display_name($1::int) as name',
+          "select cartlify.text_in(cartlify.variant_display_name($1::int), 'en', 'en') as name",
           second.id,
         );
         return { after, name: row!.name };
@@ -282,7 +282,8 @@ describe('cartlify.admin_stats_view', () => {
       expect(linesOf(after, product.id)).toEqual([
         {
           product: { id: product.id, name: expect.any(String), deleted: false },
-          variant: { id: second.id, position: 2, name, sku: null, deleted: false },
+          // the view gives the name of every language
+          variant: { id: second.id, position: 2, name: { en: name }, sku: null, deleted: false },
           revenue: 4000,
           quantitySold: 2,
         },
@@ -291,7 +292,7 @@ describe('cartlify.admin_stats_view', () => {
           variant: {
             id: product.variantId,
             position: 1,
-            name: expect.any(String),
+            name: { en: expect.any(String) },
             sku: null,
             deleted: false,
           },

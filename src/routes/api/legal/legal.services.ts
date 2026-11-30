@@ -1,5 +1,6 @@
 import { acceptLegalDocuments, getAcceptanceStatus } from './services/legalAcceptances.service.js';
 import {
+  addLegalDocumentLocale,
   getCurrentLegalDocuments,
   getLegalDocument,
   listLegalDocuments,
@@ -10,6 +11,7 @@ export const legalServices = {
   getCurrentLegalDocuments,
   getLegalDocument,
   publishLegalDocument,
+  addLegalDocumentLocale,
   listLegalDocuments,
   getAcceptanceStatus,
   acceptLegalDocuments,

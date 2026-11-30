@@ -127,7 +127,7 @@ type Row = Statement['items'][number];
 
 // what root kept of the money of the rows for the value the goods lost (the price of their units
 // less what they give back), and the goods it was kept for; the note of root stays the shop's
-function withheldOf(rows: Row[]) {
+function withheldOf(rows: Row[], locale: string) {
   const names = new Set<string>();
   let kept = 0;
   for (const row of rows) {
@@ -135,17 +135,17 @@ function withheldOf(rows: Row[]) {
     const lowered = price - cents(decimalToNumber(row.amount));
     if (lowered > 0) {
       kept += lowered;
-      names.add(itemNameOf(row.orderItem));
+      names.add(itemNameOf(row.orderItem, locale));
     }
   }
   return { withheldAmount: kept / 100, withheldItems: [...names] };
 }
 
 // the same item named by its parts once, with its units added
-function linesOf(rows: Row[], why?: (row: Row) => string) {
+function linesOf(rows: Row[], locale: string, why?: (row: Row) => string) {
   const lines = new Map<string, { quantity: number; why: string }>();
   for (const row of rows) {
-    const name = itemNameOf(row.orderItem);
+    const name = itemNameOf(row.orderItem, locale);
     const reason = why ? why(row) : '';
     const key = `${name}\n${reason}`;
     const line = lines.get(key);
@@ -361,14 +361,17 @@ export async function sendReturnMoneyEmail(
       statement,
       buildReturnRefundedTemplate({
         ...common(statement),
-        items: linesOf(rows).map(({ name, quantity }) => ({ name, quantity })),
+        items: linesOf(rows, mailLocaleOf(statement.locale)).map(({ name, quantity }) => ({
+          name,
+          quantity,
+        })),
         amount: money.total / 100,
         deliveryAmount: money.delivery / 100,
         deductionAmount: money.deduction / 100,
         wayBackAmount: money.wayBack / 100,
         bankAmount: covered.bank / 100,
         earlierAmount: covered.earlier / 100,
-        ...withheldOf(rows),
+        ...withheldOf(rows, mailLocaleOf(statement.locale)),
         ...(outside
           ? { outsideMethod: outside.method, sentOn: outside.happenedAt ?? outside.createdAt }
           : {}),
@@ -456,14 +459,17 @@ async function sendClosed(statement: Statement, withCode: boolean) {
       // a form without a code can come from anybody who knows the number and the name of the
       // recipient: its mails never say what the order holds (its first mail does not either)
       hideItems: statement.source === 'form_manual',
-      refunded: linesOf(refunded).map(({ name, quantity }) => ({ name, quantity })),
-      declined: linesOf(declined, (row) =>
+      refunded: linesOf(refunded, mailLocaleOf(statement.locale)).map(({ name, quantity }) => ({
+        name,
+        quantity,
+      })),
+      declined: linesOf(declined, mailLocaleOf(statement.locale), (row) =>
         row.goods === 'not_accepted' && row.notAcceptedReason
           ? t(`notAcceptedReasons.${row.notAcceptedReason}`, locale)
           : t('returnClosed.goodsNotArrived', locale),
       ),
       money: moneySourcesOf(statement, refunded),
-      ...withheldOf(refunded),
+      ...withheldOf(refunded, mailLocaleOf(statement.locale)),
       closeCode: withCode ? statement.closeCode : null,
     }),
   );
@@ -569,7 +575,7 @@ export async function sendReturnSentBackEmail(
       statement,
       buildReturnSentBackTemplate({
         ...common(statement),
-        items: linesOf(rows),
+        items: linesOf(rows, mailLocaleOf(statement.locale)),
         carrier: parcel.carrier,
         trackingNumber: parcel.trackingNumber,
         trackingUrl: parcel.trackingUrl,
@@ -600,7 +606,7 @@ export async function sendReturnSplitEmail(returnId: number, log: ReturnMailLogg
       buildReturnSplitTemplate({
         ...common(statement),
         fromCode: returnCodeOf(from.basis, from.orderId, from.number),
-        items: linesOf(statement.items),
+        items: linesOf(statement.items, mailLocaleOf(statement.locale)),
       }),
     );
   } catch (err) {

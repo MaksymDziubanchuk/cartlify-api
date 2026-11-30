@@ -1,5 +1,6 @@
 import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
+import { mailLocaleOf } from '@helpers/locale.js';
 import { webPageUrl } from '@helpers/webOrigin.js';
 import { buildPasswordChangedTemplate } from '@services/email/templates/auth/passwordChanged.template.js';
 
@@ -20,7 +21,7 @@ export async function sendPasswordChangedEmail(args: SendPasswordChangedEmailArg
     userName: args.userName || '',
     appName: shopSettings().shopName,
     logoUrl: shopSettings().logoUrl,
-    ...(args.locale ? { locale: args.locale } : {}),
+    locale: mailLocaleOf(args.locale),
   });
 
   await sendEmail({

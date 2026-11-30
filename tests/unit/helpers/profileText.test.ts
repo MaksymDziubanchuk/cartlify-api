@@ -5,6 +5,7 @@ import {
   PROFILE_TEXT_MAX_LENGTH,
   cutProfileText,
   isPhone,
+  normalizeLocaleCode,
   textLength,
 } from '@helpers/profileText.js';
 
@@ -98,4 +99,21 @@ describe('cutProfileText at the limit', () => {
 
     expect(cutProfileText(text)).toBe(text);
   });
+});
+describe('normalizeLocaleCode', () => {
+  it('sets the case of each part right and keeps the region and the script', () => {
+    expect(normalizeLocaleCode('UK')).toBe('uk');
+    expect(normalizeLocaleCode('uk-ua')).toBe('uk-UA');
+    expect(normalizeLocaleCode(' pt_br ')).toBe('pt-BR');
+    expect(normalizeLocaleCode('ZH-HANT-tw')).toBe('zh-Hant-TW');
+    expect(normalizeLocaleCode('es-419')).toBe('es-419');
+    expect(normalizeLocaleCode('fil')).toBe('fil');
+  });
+
+  it.each(['', 'e', 'english', 'uk-', 'uk-U', 'pt-BRA', 'en-US-x-private', '12'])(
+    'is null for what is no code even then: %p',
+    (raw) => {
+      expect(normalizeLocaleCode(raw)).toBeNull();
+    },
+  );
 });

@@ -24,6 +24,7 @@ describe('GET /api/shop-settings', () => {
       [
         'shopName',
         'logoUrl',
+        'shopCurrency',
         'shopLocale',
         'enabledLocales',
         'sellerLegalName',
@@ -35,6 +36,7 @@ describe('GET /api/shop-settings', () => {
         'sellerTaxIdLabel',
         'maxOrderTotal',
         'invoiceMode',
+        'documentLocale',
       ].sort(),
     );
     expect(typeof body.shopName).toBe('string');

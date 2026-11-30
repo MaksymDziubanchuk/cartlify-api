@@ -2,6 +2,7 @@ import { createPublicKey } from 'node:crypto';
 
 import * as dotenv from 'dotenv';
 
+import { CURRENCIES_WITH_THREE_DIGITS } from './currency.js';
 import { isEmail } from '@helpers/validateEmail.js';
 
 declare global {
@@ -378,33 +379,6 @@ function nodeEnv(): (typeof NODE_ENV_MODES)[number] {
 
 const NODE_ENV = nodeEnv();
 
-// currencies stripe counts without cents or with three digits after the point
-// (stripe.com/docs/currencies); the prices of the catalog and every amount of the app are in cents
-const CURRENCIES_WITHOUT_CENTS = new Set([
-  'bif',
-  'clp',
-  'djf',
-  'gnf',
-  'isk',
-  'jpy',
-  'kmf',
-  'krw',
-  'mga',
-  'pyg',
-  'rwf',
-  'ugx',
-  'vnd',
-  'vuv',
-  'xaf',
-  'xof',
-  'xpf',
-  'bhd',
-  'jod',
-  'kwd',
-  'omr',
-  'tnd',
-]);
-
 // the name of a provider, in lower case; the given one unless set
 function providerName(name: string, fallback: string): string {
   return process.env[name]?.trim().toLowerCase() || fallback;
@@ -430,15 +404,20 @@ function shippyProSettings(nodeEnv: string) {
   return { SHIPPYPRO_API_KEY, SHIPPYPRO_WEBHOOK_SECRET };
 }
 
-// fail fast on a currency of the shop that is not a code with cents: such a currency would be
-// charged a hundred times off; read in lower case, the way the payment providers name it
-function currencyWithCents(name: string, fallback: string): string {
+// the currency of the shop: required, with no default (docs/languages.md), outside the tests, which
+// run in euros; a code of three letters of a currency with cents or with none, read in lower case,
+// the way the payment providers name it. A currency of three digits after the point is refused: the
+// columns of money hold two (src/config/currency.ts)
+function shopCurrency(name: string, nodeEnv: string): string {
   const raw = process.env[name]?.trim().toLowerCase();
-  if (!raw) return fallback;
+  if (!raw) {
+    if (nodeEnv === 'test') return 'eur';
+    throw new Error(`Missing required env variable: ${name}`);
+  }
 
-  if (!/^[a-z]{3}$/.test(raw) || CURRENCIES_WITHOUT_CENTS.has(raw)) {
+  if (!/^[a-z]{3}$/.test(raw) || CURRENCIES_WITH_THREE_DIGITS.has(raw)) {
     throw new Error(
-      `Invalid env variable: ${name} must be a three letter code of a currency with cents`,
+      `Invalid env variable: ${name} must be a three letter code of a currency with two digits after the point or none`,
     );
   }
 
@@ -788,7 +767,7 @@ export default {
       : required('STRIPE_WEBHOOK_SECRET'),
   // the currency of the shop: of the prices of the catalog, and the one every payment provider
   // charges in
-  SHOP_CURRENCY: currencyWithCents('SHOP_CURRENCY', 'eur'),
+  SHOP_CURRENCY: shopCurrency('SHOP_CURRENCY', NODE_ENV),
 
   // signs the number of an order into the code of the links of withdrawal in the mails; the start
   // stops without it in development as in production (withdrawalCodeSecret)

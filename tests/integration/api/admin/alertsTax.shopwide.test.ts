@@ -69,7 +69,7 @@ const belgium = (fields: Record<string, unknown> = {}) => ({
   rule: 'recipient',
   registered: true,
   taxNumber: 'BE0123456789',
-  taxNumberLabel: 'BTW',
+  taxNumberLabel: { en: 'BTW' },
   taxNumberKind: 'other',
   parcelLimit: null,
   threshold: {
@@ -399,6 +399,7 @@ describe('the receipts', () => {
     ['creditNotePrefix', `${series}R`],
     ['invoiceYearly', false],
     ['invoiceMode', 'every_order'],
+    ['documentLocale', 'shop'],
     ['receiptMoment', 'payment'],
   ];
   const writeSettings = (values: [string, unknown][]) =>

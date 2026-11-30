@@ -139,7 +139,7 @@ describe('resolveValue: a text', () => {
   it('is trimmed', () => {
     expect(resolve(1, '  Matte finish ')).toEqual({
       attributeId: 1,
-      value: { type: 'text', text: 'Matte finish' },
+      value: { type: 'text', text: { en: 'Matte finish' } },
     });
   });
 
@@ -369,7 +369,7 @@ describe('resolveValues and resolveNewVariants', () => {
 
 describe('rawOf', () => {
   it('writes a value as the admin log and a form keep it', () => {
-    expect(rawOf({ type: 'text', text: 'a' })).toBe('a');
+    expect(rawOf({ type: 'text', text: { en: 'a' } })).toEqual({ en: 'a' });
     expect(rawOf({ type: 'number', number: new Prisma.Decimal('1.500') })).toBe(1.5);
     expect(rawOf({ type: 'boolean', bool: false })).toBe(false);
     expect(rawOf({ type: 'option', optionIds: [4] })).toBe(4);
@@ -396,6 +396,7 @@ describe('cardAttributesOf', () => {
     groupName: 'General',
     groupPosition: 1,
     textValue: null,
+    textTexts: null,
     numberValue: null,
     boolValue: null,
     optionId: null,
@@ -467,6 +468,7 @@ describe('cardAttributesOf', () => {
         name: 'Finish',
         type: 'text',
         textValue: 'Matte',
+        textTexts: { en: 'Matte' },
       },
     ]);
 
@@ -510,7 +512,7 @@ describe('cardAttributesOf', () => {
           {
             attribute: { id: 5, name: 'Finish', unit: null, type: 'text', isMain: false },
             value: 'Matte',
-            raw: 'Matte',
+            raw: { en: 'Matte' },
           },
         ],
       },

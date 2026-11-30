@@ -12,7 +12,7 @@ export type SubscriptionConfirmTemplateArgs = {
   appName?: string;
   logoUrl?: string | null;
   // the language the subscription asked for
-  locale?: string;
+  locale: string;
 };
 
 // the mail itself is subscriptionConfirm.html and subscriptionConfirm.txt next to this file
@@ -24,7 +24,7 @@ export function buildSubscriptionConfirmTemplate(args: SubscriptionConfirmTempla
   const appName = args.appName?.trim() || shopSettings().shopName;
   const confirmUrl = args.confirmUrl?.trim() || '';
   const declineUrl = args.declineUrl?.trim() || '';
-  const locale = args.locale || 'en';
+  const { locale } = args;
 
   if (!confirmUrl) throw new Error('CONFIRM_URL_REQUIRED');
   if (!declineUrl) throw new Error('DECLINE_URL_REQUIRED');

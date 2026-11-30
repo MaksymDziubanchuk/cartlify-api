@@ -3,7 +3,7 @@
 // docker steps always print their output, the database preparation steps run behind one
 // progress line and print their output only when they fail or with --verbose
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -172,6 +172,23 @@ function up() {
 
   // rerun: grants for the migration table and functions created after the first run
   sqlFile('01_roles_and_schemas.sql');
+
+  // a shop root has set up: the language of the shop and the languages it answers in have no
+  // default (docs/languages.md), and the guard of the texts of the catalog reads them from the
+  // rows; English, every dictionary of src/locales turned on
+  const locales = readdirSync(path.join(rootDir, 'src', 'locales'))
+    .filter((name) => name.endsWith('.json'))
+    .map((name) => name.slice(0, -'.json'.length))
+    .sort();
+  prepare(
+    'set the languages of the shop',
+    'docker',
+    psql('-f', '-'),
+    {},
+    'insert into cartlify.shop_settings (key, value, "setById") values ' +
+      "('shopLocale', '\"en\"', null), " +
+      `('enabledLocales', '${JSON.stringify(locales)}', null);\n`,
+  );
 
   // the built database must match the saved reference (db/tools/structure_snapshot.txt)
   const check = prepare('compare structure with the reference', process.execPath, [

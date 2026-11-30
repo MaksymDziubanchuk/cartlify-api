@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 
 import { PRICE_LOG_EVENTS } from '@config/journalEvents.js';
 import { HIDDEN_ID, hiddenAccount } from '@helpers/rootHidden.js';
+import { textInSql } from '@helpers/texts.js';
 
 import {
   type ColumnFilter,
@@ -87,13 +88,16 @@ const PRICE_DEF: JournalDef<PriceRow, PriceItem> = {
     JOIN cartlify.users AS a ON a.id = l."actorId"
     JOIN cartlify.products AS p ON p.id = l."productId"
     JOIN cartlify.product_variants AS v ON v.id = l."variantId"`,
-  select: Prisma.sql`
+  // read at each query: the names are in the language of the request
+  get select() {
+    return Prisma.sql`
     l.id, l."createdAt", l."productId", p.name AS "productName", l."variantId",
     v.position AS "variantPosition", v.sku AS "variantSku",
-    cartlify.variant_display_name(l."variantId") AS "variantName", l."actorId",
+    ${textInSql(Prisma.sql`cartlify.variant_display_name(l."variantId")`)} AS "variantName", l."actorId",
     a.name AS "actorName", a.email AS "actorEmail", a.role AS "actorRoleNow",
     (a."deletedAt" IS NOT NULL) AS "actorDeleted", l.event, l."oldPrice", l."newPrice",
-    l.mode::text AS mode, l.value, l."endsAt"`,
+    l.mode::text AS mode, l.value, l."endsAt"`;
+  },
   createdAt: col('createdAt'),
   event: col('event'),
   columns: [

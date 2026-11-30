@@ -80,11 +80,12 @@ export async function readVariantContext(
   db: DbClient,
   rows: ReadonlyArray<Pick<VariantRow, 'id'>>,
   view: ProductView,
-  opts: { full?: boolean | readonly number[] } = {},
+  // locale: the language of the names, the one of the request unless told
+  opts: { full?: boolean | readonly number[]; locale?: string } = {},
 ): Promise<VariantContext> {
   const ids = rows.map((row) => row.id);
   const expired = await expiredUnitsOf(db, ids);
-  const names = await variantNamesOf(db, ids);
+  const names = await variantNamesOf(db, ids, opts.locale);
   const costs = view === 'admin' ? await lastUnitCostsOf(db, ids) : new Map();
 
   const fullIds = opts.full === true ? ids : Array.isArray(opts.full) ? opts.full : [];

@@ -1,6 +1,7 @@
 import { t } from '@config/i18n.js';
 import { shopSettings } from '@config/shopSettings.js';
 import type { WithdrawalRuleName } from '@helpers/withdrawal.js';
+import { moneyFormat } from '@helpers/money.js';
 import { greetingOf } from '@services/email/greeting.js';
 import { renderTemplate } from '@services/email/renderTemplate.js';
 import { sellerLineOf } from '@services/email/seller.js';
@@ -48,7 +49,8 @@ export type OrderDeliveredTemplateArgs = WithdrawalOfferArgs & {
   restCodes?: string[];
   appName?: string;
   logoUrl?: string | null;
-  locale?: string;
+  // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
+  locale: string;
 };
 
 // the mail itself is orderDelivered.html and orderDelivered.txt next to this file
@@ -59,15 +61,12 @@ export function buildOrderDeliveredTemplate(args: OrderDeliveredTemplateArgs): {
 } {
   const appName = args.appName?.trim() || shopSettings().shopName;
   const orderUrl = args.orderUrl?.trim() || '';
-  const locale = args.locale || 'en';
+  const locale = args.locale;
 
   if (!orderUrl) throw new Error('ORDER_URL_REQUIRED');
   if (!args.items?.length) throw new Error('ORDER_ITEMS_REQUIRED');
 
-  const money = new Intl.NumberFormat(locale, {
-    style: 'currency',
-    currency: args.currency.trim().toUpperCase(),
-  });
+  const money = moneyFormat(locale, args.currency);
   const price = (value: number | string) => money.format(Number(value));
 
   const noRight = withdrawalNoticeOf(args.items, 'none', locale);
@@ -79,6 +78,7 @@ export function buildOrderDeliveredTemplate(args: OrderDeliveredTemplateArgs): {
   );
 
   const values = {
+    lang: locale,
     appName,
     orderId,
     orderUrl,

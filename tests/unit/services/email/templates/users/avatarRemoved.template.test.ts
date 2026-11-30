@@ -9,7 +9,7 @@ import {
 // it is of the ones the rules allow, and what comes after them
 
 const mail = (overrides: Partial<AvatarRemovedTemplateArgs> = {}) =>
-  buildAvatarRemovedTemplate({ removals: 1, limit: 5, ...overrides });
+  buildAvatarRemovedTemplate({ locale: 'en', removals: 1, limit: 5, ...overrides });
 
 describe('buildAvatarRemovedTemplate', () => {
   it('names the shop in the subject', () => {

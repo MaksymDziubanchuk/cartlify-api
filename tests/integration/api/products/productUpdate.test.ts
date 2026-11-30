@@ -74,7 +74,7 @@ describe('PATCH /api/products/:productId', () => {
     expect(body.product).toMatchObject({
       id: product.id,
       name: 'After',
-      description: 'A new text.',
+      description: { en: 'A new text.' },
       gallery: [expect.objectContaining({ variantIds: [product.variantId, second.id] })],
     });
     // the variants carry the new name and nothing else of theirs changed
@@ -96,7 +96,7 @@ describe('PATCH /api/products/:productId', () => {
         event: 'product.update',
         meta: [
           { field: 'name', old: 'Before', new: 'After' },
-          { field: 'description', old: null, new: 'A new text.' },
+          { field: 'description', old: null, new: { en: 'A new text.' } },
         ],
       },
     ]);

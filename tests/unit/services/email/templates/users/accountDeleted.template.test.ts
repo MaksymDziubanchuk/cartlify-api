@@ -7,7 +7,13 @@ import {
 } from '@services/email/templates/users/accountDeleted.template.js';
 
 const mail = (overrides: Partial<AccountDeletedTemplateArgs> = {}) =>
-  buildAccountDeletedTemplate({ deliveries: [], cancelled: [], currency: 'eur', ...overrides });
+  buildAccountDeletedTemplate({
+    locale: 'en',
+    deliveries: [],
+    cancelled: [],
+    currency: 'eur',
+    ...overrides,
+  });
 
 const lamp = { name: 'Desk lamp', quantity: 2 };
 const notebook = { name: 'Notebook', quantity: 1 };

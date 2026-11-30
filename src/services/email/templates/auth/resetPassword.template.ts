@@ -10,7 +10,8 @@ export type ResetPasswordTemplateArgs = {
   appName?: string;
   logoUrl?: string | null;
   expiresInText?: string;
-  locale?: string;
+  // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
+  locale: string;
 };
 
 // the mail itself is resetPassword.html and resetPassword.txt next to this file
@@ -21,11 +22,12 @@ export function buildResetPasswordTemplate(args: ResetPasswordTemplateArgs): {
 } {
   const appName = args.appName?.trim() || shopSettings().shopName;
   const resetUrl = args.resetUrl?.trim() || '';
-  const locale = args.locale || 'en';
+  const locale = args.locale;
 
   if (!resetUrl) throw new Error('RESET_URL_REQUIRED');
 
   const values = {
+    lang: locale,
     appName,
     resetUrl,
     userName: args.userName?.trim() || '',

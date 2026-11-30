@@ -409,7 +409,7 @@ describe('POST /api/withdrawals without the code', () => {
     expect(sent[0]!.subject).toContain('is closed');
     expect(sent[0]!.text).toContain('Hi Anna Koval,');
     expect(sent[0]!.text).toContain('We could not match the statement to your purchase.');
-    for (const part of [item!.productName!, 'Olena Shevchenko']) {
+    for (const part of [(item!.productName as Record<string, string>).en!, 'Olena Shevchenko']) {
       expect(sent[0]!.text).not.toContain(part);
       expect(sent[0]!.html).not.toContain(part);
     }
@@ -595,7 +595,7 @@ describe('a statement of the buyer takes over the units of one without the code'
     expect(changed[0]!.text).toContain('All the goods of your statement are now handled');
     expect(changed[0]!.text).not.toContain('buyer');
     expect(changed[0]!.text).toContain('yours is closed');
-    for (const part of [item!.productName!, 'x 3']) {
+    for (const part of [(item!.productName as Record<string, string>).en!, 'x 3']) {
       expect(changed[0]!.text).not.toContain(part);
       expect(changed[0]!.html).not.toContain(part);
     }

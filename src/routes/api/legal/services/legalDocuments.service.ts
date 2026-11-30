@@ -4,7 +4,9 @@ import { prisma } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
-import { BadRequestError, NotFoundError } from '@utils/errors.js';
+import { normalizeLocaleCode } from '@helpers/profileText.js';
+import { asTexts, textsOf, type Texts, type TextsInput } from '@helpers/texts.js';
+import { BadRequestError, ConflictError, NotFoundError } from '@utils/errors.js';
 
 import {
   currentDocuments,
@@ -100,14 +102,25 @@ export function kindFieldsOf(args: {
 export async function publishLegalDocument(
   args: Actor & {
     kind: LegalDocumentKind;
-    title: string;
-    content: string;
+    // of several languages (src/helpers/texts.ts): the same languages in both
+    title: TextsInput;
+    content: TextsInput;
     contract?: ContractTermsDto | undefined;
     retention?: PrivacyRetentionDto | undefined;
   },
 ): Promise<LegalDocumentDto> {
-  const title = args.title.trim();
-  if (!title || !args.content.trim()) throw new BadRequestError('LEGAL_DOCUMENT_EMPTY');
+  const blank = (value: TextsInput) =>
+    typeof value === 'string' ? !value.trim() : Object.values(value).every((text) => !text.trim());
+  if (blank(args.title) || blank(args.content)) throw new BadRequestError('LEGAL_DOCUMENT_EMPTY');
+  const title = textsOf(args.title);
+  // the text is kept as it was sent: its sha256 is of the words the buyer is shown
+  const content = textsOf(args.content, { asSent: true });
+  if (!sameLocales(title, content)) {
+    throw new BadRequestError('LEGAL_DOCUMENT_LOCALES_MISMATCH', {
+      title: Object.keys(title).sort(),
+      content: Object.keys(content).sort(),
+    });
+  }
   const fields = kindFieldsOf(args);
 
   const row = await prisma.$transaction(async (db) => {
@@ -116,12 +129,12 @@ export async function publishLegalDocument(
       data: {
         kind: args.kind,
         title,
-        content: args.content,
+        content,
         publishedById: Number(args.actorId),
         ...fields,
         // both come from the database
         version: 0,
-        sha256: '',
+        sha256: {},
       },
       select: legalDocumentSelect,
     });
@@ -141,7 +154,63 @@ export async function publishLegalDocument(
     return created;
   });
 
-  return legalDocumentOf(row);
+  return legalDocumentOf(row, 'admin');
+}
+
+const sameLocales = (a: Texts, b: Texts) =>
+  JSON.stringify(Object.keys(a).sort()) === JSON.stringify(Object.keys(b).sort());
+
+// a language more for a version root published (docs/languages.md): the title and the text of it; a
+// language the version has keeps its texts, a correction is a new version (the guard of the table,
+// legal_documents_update_columns, db/05). The consents to the version stay: they name the language
+// they were given in
+export async function addLegalDocumentLocale(
+  args: Actor & { documentId: number; locale: string; title: string; content: string },
+): Promise<LegalDocumentDto> {
+  const locale = normalizeLocaleCode(args.locale);
+  if (!locale) throw new BadRequestError('LOCALE_INVALID');
+  const title = args.title.trim();
+  const content = args.content;
+  if (!title || !content.trim()) throw new BadRequestError('LEGAL_DOCUMENT_EMPTY');
+
+  const row = await prisma.$transaction(async (db) => {
+    await setUserContext(db, { userId: args.actorId, role: args.actorRole });
+    // two languages added at once go one after another: the second is added to the texts the
+    // first left
+    await db.$queryRaw`
+      select id from cartlify.legal_documents where id = ${args.documentId} for update
+    `;
+    const before = await db.legalDocument.findUnique({
+      where: { id: args.documentId },
+      select: legalDocumentSelect,
+    });
+    if (!before)
+      throw new NotFoundError('LEGAL_DOCUMENT_NOT_FOUND', { documentId: args.documentId });
+    if (locale in (asTexts(before.content) ?? {})) {
+      throw new ConflictError('LEGAL_DOCUMENT_LOCALE_TAKEN', { locale });
+    }
+
+    const updated = await db.legalDocument.update({
+      where: { id: before.id },
+      data: {
+        title: { ...asTexts(before.title), [locale]: title },
+        content: { ...asTexts(before.content), [locale]: content },
+      },
+      select: legalDocumentSelect,
+    });
+    await writeAdminAuditLog(db, {
+      actorId: args.actorId,
+      actorRole: args.actorRole,
+      entityType: 'legal_document',
+      entityId: before.id,
+      action: 'OTHER',
+      event: 'legal.document_add_locale',
+      changes: [{ field: 'locale', old: null, new: locale }],
+    });
+    return updated;
+  });
+
+  return legalDocumentOf(row, 'admin');
 }
 
 // every version, the latest first, without the texts
@@ -184,8 +253,8 @@ export async function listLegalDocuments(
       id: row.id,
       kind: row.kind as LegalDocumentKind,
       version: row.version,
-      title: row.title,
-      sha256: row.sha256,
+      title: asTexts(row.title) ?? {},
+      sha256: asTexts(row.sha256) ?? {},
       publishedAt: row.createdAt.toISOString(),
       publishedBy: {
         id: row.publishedBy.id,
@@ -201,7 +270,7 @@ export async function listLegalDocuments(
 // the latest version of each kind, terms first; none before root publishes one
 export async function getCurrentLegalDocuments(): Promise<{ items: LegalDocumentDto[] }> {
   const rows = await prisma.$transaction((db) => currentDocuments(db));
-  return { items: rows.map(legalDocumentOf) };
+  return { items: rows.map((row) => legalDocumentOf(row)) };
 }
 
 export async function getLegalDocument(documentId: number): Promise<LegalDocumentDto> {

@@ -3,14 +3,18 @@ import { MAX_PRODUCT_VARIANTS, MAX_UPLOAD_SIZE_BYTES } from '@config/limits.js';
 import { PARTY_LIMITS, WARNINGS_MAX } from '@helpers/party.js';
 import { WITHDRAWAL_RULES } from '@helpers/withdrawal.js';
 import { MAX_ID, idPathParam } from '@schemas/idPathParam.js';
+import { MONEY_STEP } from '@helpers/money.js';
+import { shownTextSchema, textsInputSchema } from '@schemas/textsFields.js';
 
 // money of a request: whole cents up to what numeric(10, 2) holds (the price of a variant)
 export const moneyField = {
   type: 'number',
   minimum: 0,
   maximum: 99_999_999.99,
-  multipleOf: 0.01,
-  description: 'Whole cents, from 0 up to 99 999 999.99.',
+  multipleOf: MONEY_STEP,
+  description:
+    'Whole smallest units of the currency of the shop (cents, or whole units of a currency with no ' +
+    'cents: GET /api/shop-settings, shopCurrency), from 0 up to 99 999 999.99.',
 } as const;
 
 const MAX_IMAGE_MB = MAX_UPLOAD_SIZE_BYTES / 1_000_000;
@@ -476,13 +480,13 @@ const productFields = {
   id: { type: 'integer' },
 
   name: { type: 'string' },
-  description: { type: 'string' },
+  description: shownTextSchema('The description of the product.'),
   category: {
     type: 'object',
     additionalProperties: false,
     properties: {
       id: { type: 'integer' },
-      name: { type: 'string' },
+      name: shownTextSchema('The name of the category.'),
       slug: { type: 'string' },
     },
     required: ['id', 'name', 'slug'],
@@ -1071,7 +1075,13 @@ const productCreateFormSchema = {
   additionalProperties: false,
   properties: {
     name: { type: 'string', minLength: 1 },
-    description: { type: 'string', description: 'The text of the description.' },
+    description: {
+      type: 'string',
+      description:
+        'The text of the description in the language of the shop; a field description[<code>] ' +
+        '(description[uk], description[pt-BR]) is the text of another language; the language of the ' +
+        'shop is required (`TEXT_SHOP_LOCALE_REQUIRED`, docs/languages.md).',
+    },
     ...partyIdFormFields,
     ...newPartyFormFields,
     documentIds: documentIdsFormField,
@@ -1147,8 +1157,12 @@ const updateProductBodySchema = {
   properties: {
     name: { type: 'string', minLength: 1 },
     description: {
-      type: 'string',
-      description: 'The text of the description; empty takes it away.',
+      anyOf: [
+        textsInputSchema({ description: 'The description.', patch: true }),
+        { type: 'null' },
+        { const: '' },
+      ],
+      description: 'The description, of several languages; null or an empty text takes it away.',
     },
     manufacturerId: manufacturerIdBodyField,
     euResponsibleId: euResponsibleIdBodyField,
@@ -1237,7 +1251,13 @@ const productUpdateFormSchema = {
   additionalProperties: false,
   properties: {
     name: { type: 'string', minLength: 1 },
-    description: { type: 'string' },
+    description: {
+      type: 'string',
+      description:
+        'The text of the description in the language of the shop; description[<code>] another ' +
+        'language. The languages given are put in or replaced, the others stay; the language of ' +
+        'the shop is required (`TEXT_SHOP_LOCALE_REQUIRED`).',
+    },
     ...partyIdFormFields,
     documentIds: documentIdsFormField,
     categoryId: { type: 'integer', minimum: 1 },

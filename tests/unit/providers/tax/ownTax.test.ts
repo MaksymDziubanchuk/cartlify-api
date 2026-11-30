@@ -182,7 +182,7 @@ describe('quoteOwnTax: the tax of the recipient', () => {
     rule: 'recipient',
     registered: true,
     taxNumber: 'FR1',
-    taxNumberLabel: 'TVA',
+    taxNumberLabel: { en: 'TVA' },
     taxNumberKind: 'other',
     rates: [rate(null, 20), rate(BOOKS, 5.5)],
     threshold: {
@@ -253,12 +253,12 @@ describe('quoteOwnTax: the tax of the recipient', () => {
     rule: 'recipient',
     registered: true,
     taxNumber: 'GB1',
-    taxNumberLabel: 'UK VAT',
+    taxNumberLabel: { en: 'UK VAT' },
     taxNumberKind: 'other',
     rates: [rate(null, 20)],
     parcelLimit: { amount: 135, withDelivery: false, withVat: false },
     exportPrice: 'without_seller_vat',
-    exemptionText: 'Export',
+    exemptionText: { en: 'Export' },
   });
 
   it('takes the tax of the recipient for a parcel within its limit', () => {
@@ -302,7 +302,7 @@ describe('quoteOwnTax: no tax, the buyer on receipt, a shop that takes no tax', 
       customsFree: true,
       rule: 'none',
       exportPrice: 'same',
-      exemptionText: 'x',
+      exemptionText: { en: 'x' },
     });
     const quote = quoteOwnTax({ lines: [line(1, 119)], delivery: flat(5) }, ctxOf(none));
     expect(quote).toMatchObject({ rule: 'none', country: 'NO', payOnReceipt: false });
@@ -317,7 +317,7 @@ describe('quoteOwnTax: no tax, the buyer on receipt, a shop that takes no tax', 
       customsFree: false,
       rule: 'buyer_at_receipt',
       exportPrice: 'without_seller_vat',
-      exemptionText: 'x',
+      exemptionText: { en: 'x' },
     });
     const ctx = { payer: false, seller: null };
     const nearQuote = quoteOwnTax({ lines: [line(1, 119)], delivery: null }, ctxOf(near, ctx));

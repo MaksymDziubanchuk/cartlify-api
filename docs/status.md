@@ -19,24 +19,23 @@
 | 📊 Admin                                                           | journals filtered by every column with their sums and groups, alerts, statistics, the product safety data of the EU (GPSR)                                                                                                                                                                                                               |
 | ⚖️ Terms and privacy                                               | versioned terms, contract and privacy policy with consents, terms of keeping personal data, an export of the data                                                                                                                                                                                                                        |
 | 🧾 [Taxes](taxes.md)                                               | VAT of a shop of almost any country by the rules root sets: the countries, thresholds by a year or the last 12 months, limits of a parcel, tax groups; invoices and credit notes (one for each real movement of the money), fiscal receipts (fiskaly in Spain), the tax number on a parcel across customs, a report for the declarations |
-| 🌍 [Shop settings](shop-settings.md) and [languages](languages.md) | the data of the shop root changes without a deploy, every mail in English, Ukrainian or Spanish                                                                                                                                                                                                                                          |
+| 🌍 [Shop settings](shop-settings.md) and [languages](languages.md) | the shop set up for the country of its owner: its language and currency, the catalog, the documents and the legal versions in several languages, the data of the shop root changes without a deploy                                                                                                                                      |
 | 🔌 [Outside services](providers.md)                                | payments, delivery, mail, files, the models, the captcha and the login elsewhere, each behind an interface of its kind                                                                                                                                                                                                                   |
 | 📘 [API docs](api.md)                                              | Swagger / OpenAPI, checked against every answer of the integration tests                                                                                                                                                                                                                                                                 |
 
 ## 🔄 Next Up
 
-- a catalog in several languages
+- a review of the whole code base and the full documentation
 
 ## ⏭️ Later
 
-1. readiness for heavy traffic and growth
-2. a review of the whole code base and the full documentation
-3. production infrastructure and automation
+1. production infrastructure and automation
+2. readiness for heavy traffic and growth
 
 ## 🌱 Built to Grow
 
 - **Ready for a storefront:** every route, answer and error code is described in Swagger, so a frontend is built against a documented API
-- **A new language is a dictionary:** the mails speak the language of their reader, and one more language needs no change of the code
+- **A new language is a dictionary:** every reader gets the shop in their own language, and one more language needs no change of the code
 - **A new provider is a folder:** every outside service sits behind an interface of its kind; a new provider of payments, of delivery, of mail, of files, of the models, of the captcha or of accounts joins the ones of today with a folder and a line in a registry, and runs through the same contract tests
 - **Money that adds up:** every movement of money is a line of one journal, written by the database with the change it belongs to, so the reports, the alerts and the cards never disagree
 - **Rules live in the database:** roles, row level security and functions keep every client of the API, present or future, within the same limits

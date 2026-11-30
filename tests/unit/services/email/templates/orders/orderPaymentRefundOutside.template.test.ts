@@ -11,6 +11,7 @@ const supportEmail = 'support@shop.example.com';
 const sent = (
   overrides: Partial<OrderPaymentRefundOutsideTemplateArgs> = {},
 ): OrderPaymentRefundOutsideTemplateArgs => ({
+  locale: 'en',
   orderId: 42,
   orderUrl,
   amount: '51.00',

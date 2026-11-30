@@ -21,23 +21,26 @@ const items = [
     withdrawal: 'perishable' as const,
   },
 ];
-const base = { orderId: 42, orderUrl, items, total: 15, currency: 'eur' };
+const base = { locale: 'en', orderId: 42, orderUrl, items, total: 15, currency: 'eur' };
 
 describe('withdrawalOfferOf', () => {
   it('has the days after the delivery for a paid and a shipped order, and the contract when it has no days', () => {
-    const paid = withdrawalOfferOf('paid', items, { withdrawalUrl, withdrawalDays: 14 });
+    const paid = withdrawalOfferOf('paid', items, { withdrawalUrl, withdrawalDays: 14 }, 'en');
     expect(paid.withdrawalLine).toBe(
       'You may withdraw from the contract without giving a reason: before the goods are sent, and for 14 days after you receive them. Withdraw here:',
     );
     expect(paid.withdrawalUrl).toBe(withdrawalUrl);
 
-    expect(withdrawalOfferOf('shipped', items, { withdrawalUrl, withdrawalDays: 16 })).toEqual({
+    expect(
+      withdrawalOfferOf('shipped', items, { withdrawalUrl, withdrawalDays: 16 }, 'en'),
+    ).toEqual({
       withdrawalLine:
         'You may withdraw from the contract without giving a reason for 16 days after you receive the goods. Withdraw here:',
       withdrawalUrl,
     });
     expect(
-      withdrawalOfferOf('shipped', items, { withdrawalUrl, withdrawalDays: null }).withdrawalLine,
+      withdrawalOfferOf('shipped', items, { withdrawalUrl, withdrawalDays: null }, 'en')
+        .withdrawalLine,
     ).toContain('for the period of your contract after');
   });
 
@@ -46,25 +49,37 @@ describe('withdrawalOfferOf', () => {
     const endsAt = new Date('2026-11-17T21:59:59.999Z');
 
     expect(
-      withdrawalOfferOf('delivered', items, {
-        withdrawalUrl,
-        withdrawalEndsAt: endsAt,
-        timeZone: 'Europe/Kyiv',
-      }).withdrawalLine,
+      withdrawalOfferOf(
+        'delivered',
+        items,
+        {
+          withdrawalUrl,
+          withdrawalEndsAt: endsAt,
+          timeZone: 'Europe/Kyiv',
+        },
+        'en',
+      ).withdrawalLine,
     ).toBe(
       'You may withdraw from the contract without giving a reason until 17 November 2026. Withdraw here:',
     );
     expect(
-      withdrawalOfferOf('delivered', items, {
-        withdrawalUrl,
-        withdrawalEndsAt: endsAt,
-        timeZone: 'Pacific/Auckland',
-      }).withdrawalLine,
+      withdrawalOfferOf(
+        'delivered',
+        items,
+        {
+          withdrawalUrl,
+          withdrawalEndsAt: endsAt,
+          timeZone: 'Pacific/Auckland',
+        },
+        'en',
+      ).withdrawalLine,
     ).toContain('until 18 November 2026');
   });
 
   it('does not say "after you receive" in the mail of a delivered order that has no end of the period', () => {
-    expect(withdrawalOfferOf('delivered', items, { withdrawalUrl, withdrawalDays: 18 })).toEqual({
+    expect(
+      withdrawalOfferOf('delivered', items, { withdrawalUrl, withdrawalDays: 18 }, 'en'),
+    ).toEqual({
       withdrawalLine:
         'You may withdraw from the contract without giving a reason for 18 days after the delivery. Withdraw here:',
       withdrawalUrl,
@@ -100,19 +115,28 @@ describe('withdrawalOfferOf', () => {
   it('offers nothing without a link or when no item has the right', () => {
     const none = { withdrawalLine: '', withdrawalUrl: '' };
 
-    expect(withdrawalOfferOf('paid', items, { withdrawalDays: 14 })).toEqual(none);
+    expect(withdrawalOfferOf('paid', items, { withdrawalDays: 14 }, 'en')).toEqual(none);
     expect(
-      withdrawalOfferOf('paid', [items[1]!, { name: 'News', withdrawal: 'periodical' }], {
-        withdrawalUrl,
-        withdrawalDays: 14,
-      }),
+      withdrawalOfferOf(
+        'paid',
+        [items[1]!, { name: 'News', withdrawal: 'periodical' }],
+        {
+          withdrawalUrl,
+          withdrawalDays: 14,
+        },
+        'en',
+      ),
     ).toEqual(none);
   });
 
   it('offers it for an item of the conditional kind: the right holds while the condition does', () => {
     expect(
-      withdrawalOfferOf('paid', [{ name: 'Film', withdrawal: 'sealed_media' }], { withdrawalUrl })
-        .withdrawalUrl,
+      withdrawalOfferOf(
+        'paid',
+        [{ name: 'Film', withdrawal: 'sealed_media' }],
+        { withdrawalUrl },
+        'en',
+      ).withdrawalUrl,
     ).toBe(withdrawalUrl);
   });
 });

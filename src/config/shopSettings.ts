@@ -3,9 +3,10 @@ import { Prisma } from '@prisma/client';
 import { tx } from '@db/client.js';
 import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog, type AuditChange } from '@db/adminAudit.helper.js';
+import { BadRequestError } from '@utils/errors.js';
 import type { AuditEvent, WrittenEvent } from './journalEvents.js';
 
-import { AVAILABLE_LOCALES } from './locales.js';
+import env from './env.js';
 import { isDeliveryMethodName, type DeliveryMethodName } from './deliveryMethods.js';
 import type { DeliverySender, DeliveryZone } from './deliveryZones.js';
 
@@ -46,6 +47,9 @@ export type ShopSettingsValues = {
   emailFromName: string;
   emailReplyTo: string;
   logoUrl: string | null;
+  // the currency of the shop (SHOP_CURRENCY): the server writes it at the start, root does not; the
+  // database rounds money to its digits (cartlify.money_digits, db/05)
+  shopCurrency: string | null;
   logoPublicId: string | null;
 
   reservationMinutes: number;
@@ -66,7 +70,7 @@ export type ShopSettingsValues = {
   // hosts (lower case) a text of a newsletter may link to besides the shop's own
   newsletterTrustedDomains: string[];
 
-  shopLocale: string;
+  shopLocale: string | null;
   enabledLocales: string[];
 
   sellerLegalName: string | null;
@@ -79,8 +83,9 @@ export type ShopSettingsValues = {
   sellerCountry: string | null;
   // the shop takes the tax in its own country; null: not set, no tax is taken (docs/taxes.md)
   vatPayer: boolean | null;
-  // the words the documents print before sellerTaxId (NIF-IVA, USt-IdNr., VAT)
-  sellerTaxIdLabel: string | null;
+  // the words the documents print before sellerTaxId (NIF-IVA, USt-IdNr., VAT), of several
+  // languages (docs/languages.md)
+  sellerTaxIdLabel: Record<string, string> | null;
   // the largest total of an order the shop takes (with the delivery); null: any
   maxOrderTotal: number | null;
   // the invoices: of every paid order, or of the orders the buyer asked one for; null: not set,
@@ -93,9 +98,12 @@ export type ShopSettingsValues = {
   invoiceYearly: boolean | null;
   // when the fiscal receipt of a sale is made, for a receipts provider that makes them; null: not set
   receiptMoment: ReceiptMomentName | null;
-  // the text at the foot of every document (the registration of the firm, the bank, a note), in the
-  // language of the shop
-  documentFooter: string | null;
+  // the language of the invoices, the credit notes and the receipts: the shop's, or the buyer's
+  // (cartlify.document_locale, db/05); none until root chooses, and then no document is made
+  documentLocale: 'shop' | 'buyer' | null;
+  // the text at the foot of every document (the registration of the firm, the bank, a note), of
+  // several languages
+  documentFooter: Record<string, string> | null;
   // the country of the place a pickup order is collected at: its record taxes a pickup
   pickupCountry: string | null;
 };
@@ -104,6 +112,7 @@ export type ShopSettingKey = keyof ShopSettingsValues;
 
 // every key a row may have, the same list the database checks (db/05, shop_setting_value_valid)
 export const SHOP_SETTING_KEYS = [
+  'shopCurrency',
   'deliveryMethods',
   'deliveryZones',
   'deliverySender',
@@ -141,13 +150,16 @@ export const SHOP_SETTING_KEYS = [
   'creditNotePrefix',
   'invoiceYearly',
   'receiptMoment',
+  'documentLocale',
   'documentFooter',
   'pickupCountry',
 ] as const satisfies readonly ShopSettingKey[];
 
 // settings a buyer or a guest is shown (GET /api/shop-settings); delivery is its own route
-// (GET /api/delivery/methods) and stays out of this list
+// (GET /api/delivery/methods) and stays out of this list. The policy of the table opens the rows of
+// the same keys to everybody (db/03, shop_settings_select): the two lists change together
 export const PUBLIC_SHOP_SETTINGS_FIELDS = [
+  'shopCurrency',
   'shopName',
   'logoUrl',
   'shopLocale',
@@ -161,6 +173,7 @@ export const PUBLIC_SHOP_SETTINGS_FIELDS = [
   'sellerTaxIdLabel',
   'maxOrderTotal',
   'invoiceMode',
+  'documentLocale',
 ] as const satisfies readonly ShopSettingKey[];
 
 export type PublicShopSettings = Pick<
@@ -206,6 +219,7 @@ export const WRITABLE_SHOP_SETTINGS_FIELDS = [
   'creditNotePrefix',
   'invoiceYearly',
   'receiptMoment',
+  'documentLocale',
   'documentFooter',
   'pickupCountry',
 ] as const satisfies readonly ShopSettingKey[];
@@ -234,9 +248,6 @@ const DEFAULTS: Partial<ShopSettingsValues> = {
   newsletterLimitDays: 7,
   newsletterFromName: '',
   newsletterTrustedDomains: [],
-  shopLocale: 'en',
-  // every language with a dictionary, until root turns some off (src/locales/*.json)
-  enabledLocales: [...AVAILABLE_LOCALES],
 };
 
 // what a setting with no default reads as while root has not set it: no row is written for it.
@@ -246,6 +257,12 @@ const DEFAULTS: Partial<ShopSettingsValues> = {
 // keeps the shop from naming itself on its public pages and mails (missingShopSettingsFields); the
 // rest is optional or needed by another setting (checkSettings)
 const NO_DEFAULT_VALUES = {
+  // written by the server at each start from SHOP_CURRENCY (loadShopSettings), never by root
+  shopCurrency: null,
+  // no language of the shop and none it answers in until root names them (docs/languages.md): the
+  // mails go in English (src/helpers/locale.ts) and nothing with a text of the catalog is written
+  shopLocale: null,
+  enabledLocales: [],
   deliveryZones: [],
   deliverySender: null,
   logoUrl: null,
@@ -264,11 +281,14 @@ const NO_DEFAULT_VALUES = {
   creditNotePrefix: null,
   invoiceYearly: null,
   receiptMoment: null,
+  documentLocale: null,
   documentFooter: null,
   pickupCountry: null,
 } satisfies Partial<ShopSettingsValues>;
 
 const NO_DEFAULT_FIELDS = [
+  'shopLocale',
+  'enabledLocales',
   'deliveryZones',
   'sellerCountry',
   'vatPayer',
@@ -366,6 +386,24 @@ export function publicShopSettings(): PublicShopSettings {
   return out;
 }
 
+// the settings that are texts of several languages (the documents print them in their own language)
+export const TEXT_SETTINGS = ['sellerTaxIdLabel', 'documentFooter'] as const;
+
+// a text setting a write gives: a plain text is the text of the language of the shop the write
+// leaves (it may set the language too), an object names its languages, the one of the shop among
+// them; trimmed, a language with a blank text is none
+function textSettingOf(value: unknown, shopLocale: string | null): Record<string, string> | null {
+  if (value === null || value === undefined) return null;
+  if (shopLocale === null) throw new BadRequestError('SHOP_LOCALE_NOT_SET');
+  const given =
+    typeof value === 'string' ? { [shopLocale]: value } : (value as Record<string, string>);
+  const out: Record<string, string> = {};
+  for (const [code, text] of Object.entries(given)) if (text.trim()) out[code] = text.trim();
+  if (!out[shopLocale])
+    throw new BadRequestError('TEXT_SHOP_LOCALE_REQUIRED', { locale: shopLocale });
+  return out;
+}
+
 // the limit of the newsletters root set (2 campaigns in 7 days until root says otherwise): at most
 // `count` campaigns may go out in any window of `days` days (checkSendingLimit)
 export function newsletterLimit(): { count: number; days: number } {
@@ -392,7 +430,10 @@ export function missingShopSettingsFields(
       : [];
   const receipts: ShopSettingKey[] =
     opts.receipts && values.receiptMoment === null ? ['receiptMoment'] : [];
-  return [...noDefault, ...blankText, ...sender, ...receipts];
+  // a shop that makes invoices names the language they are made in
+  const documents: ShopSettingKey[] =
+    values.invoiceMode !== null && values.documentLocale === null ? ['documentLocale'] : [];
+  return [...noDefault, ...blankText, ...sender, ...receipts, ...documents];
 }
 
 // reads the latest row of each key (the system context: this runs at startup, never for a request
@@ -412,8 +453,54 @@ export async function loadShopSettings(): Promise<void> {
       for (const key of missing) rows.set(key, DEFAULTS[key]);
     }
 
+    // the currency of the shop lives in env; the database learns it from this row, written as the
+    // system when it differs from the last one. Once money moved it cannot change: the amounts of the
+    // payments stay in the old one, and a refund of them would be counted in the units of the new
+    // one, so the server does not start (the message never quotes a value)
+    const recorded = rows.get('shopCurrency');
+    if (recorded !== env.SHOP_CURRENCY) {
+      if (recorded && (await db.moneyLog.findFirst({ select: { id: true } }))) {
+        throw new Error(
+          'Invalid env variable: SHOP_CURRENCY is not the currency money of the shop has moved in',
+        );
+      }
+      await db.shopSetting.create({
+        data: { key: 'shopCurrency', value: env.SHOP_CURRENCY, setById: null },
+      });
+      rows.set('shopCurrency', env.SHOP_CURRENCY);
+    }
+
     return valuesOf(rows);
   });
+}
+
+// the language of the shop as the rows hold it, kept from changing until the transaction ends (the
+// lock of a write of a text, cartlify.texts_shop_locale_guard, db/05): what is checked to have a
+// text in it still has one when it commits
+export async function holdShopLocale(db: Prisma.TransactionClient): Promise<string> {
+  await db.$executeRaw`select pg_advisory_xact_lock_shared(hashtext('cartlify.shop_locale'))`;
+  const [row] = await db.$queryRaw<{ locale: string | null }[]>`
+    select cartlify.shop_setting_now('shopLocale') #>> '{}' as locale
+  `;
+  if (!row?.locale) throw new BadRequestError('SHOP_LOCALE_NOT_SET');
+  return row.locale;
+}
+
+// the texts that lack a language the shop is about to take as its own, refused with the first hundred
+// of them (the kind and the id of each) and how many there are
+const MISSING_TEXTS_SHOWN = 100;
+
+async function assertTextsHaveLocale(db: Prisma.TransactionClient, locale: string): Promise<void> {
+  const missing = await db.$queryRaw<{ entity: string; id: string }[]>`
+    select entity, id from cartlify.texts_missing_locale(${locale})
+  `;
+  if (missing.length > 0) {
+    throw new BadRequestError('SHOP_LOCALE_TEXTS_MISSING', {
+      locale,
+      total: missing.length,
+      missing: missing.slice(0, MISSING_TEXTS_SHOWN),
+    });
+  }
 }
 
 // a write of root: the settings given over the current values, the rules between settings checked
@@ -470,7 +557,23 @@ async function writeSettings(args: {
     const countries = await readShopCountries(db);
     const values = typeof args.values === 'function' ? args.values(previous) : args.values;
     const settings = { ...previous, ...values };
+    for (const key of TEXT_SETTINGS) {
+      if (key in values) settings[key] = textSettingOf(values[key], settings.shopLocale);
+    }
     args.check?.(settings, countries);
+
+    // the language of the shop, once set, is only changed to another: the texts are written in it
+    if (settings.shopLocale === null && previous.shopLocale !== null) {
+      throw new BadRequestError('SHOP_LOCALE_REQUIRED', {
+        enabledLocales: settings.enabledLocales,
+      });
+    }
+
+    // a new language of the shop: every text of the shop has to have it already
+    // (docs/languages.md); the search waits for the writes of texts and holds them back meanwhile
+    if (settings.shopLocale !== null && settings.shopLocale !== previous.shopLocale) {
+      await assertTextsHaveLocale(db, settings.shopLocale);
+    }
 
     const changed = (Object.keys(values) as ShopSettingKey[]).filter(
       (key) => !sameValue(previous[key], settings[key]),

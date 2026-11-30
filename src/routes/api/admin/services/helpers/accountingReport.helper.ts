@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 
 import { MAX_ID } from '@schemas/idPathParam.js';
 import { BadRequestError, InternalError } from '@utils/errors.js';
+import { MONEY_DIGITS } from '@helpers/money.js';
 
 import type { AdminUnitsValueDto, GetAdminAccountingResponseDto } from 'types/dto/admin.dto.js';
 
@@ -64,7 +65,7 @@ export const parseProductIds = (text: string | undefined) => parseIds(text, 'PRO
 export const parseVariantIds = (text: string | undefined) => parseIds(text, 'VARIANT_IDS_INVALID');
 
 // money of the report as a number, to the cent
-export const money = (value: Prisma.Decimal) => value.toDecimalPlaces(2).toNumber();
+export const money = (value: Prisma.Decimal) => value.toDecimalPlaces(MONEY_DIGITS).toNumber();
 
 // the margin as a part of the revenue, in percent to the hundredth; nothing sold has no percent
 export const marginPercentOf = (margin: Prisma.Decimal, revenue: Prisma.Decimal) =>

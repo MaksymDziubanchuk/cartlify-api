@@ -7,6 +7,7 @@ import {
   characteristicFilterSql,
   resolveCharacteristicFilter,
 } from '@helpers/characteristicFilter.js';
+import { MONEY_DIGITS } from '@helpers/money.js';
 import { isSaleOn } from '@helpers/productSale.js';
 import { decimalToNumber } from '@helpers/safeNormalizer.js';
 import { BadRequestError, ConflictError } from '@utils/errors.js';
@@ -33,7 +34,7 @@ const newPriceOf = (price: Prisma.Decimal, mode: 'percent' | 'fixed', value: num
     mode === 'fixed'
       ? price.plus(value)
       : price.times(new Prisma.Decimal(100).plus(value)).dividedBy(100);
-  return after.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+  return after.toDecimalPlaces(MONEY_DIGITS, Prisma.Decimal.ROUND_HALF_UP).toNumber();
 };
 
 // the prices of many variants at once, the variants that fit the filter of the scope (the category

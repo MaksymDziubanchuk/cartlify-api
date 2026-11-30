@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 
+import { MONEY_DIGITS } from '@helpers/money.js';
 import { decimalToNumber } from '@helpers/safeNormalizer.js';
 import { BadRequestError } from '@utils/errors.js';
 
@@ -7,7 +8,7 @@ import type { ProductSaleDiscountDto } from 'types/dto/products.dto.js';
 
 // the sale price of a discount: a percent of the price, or an amount of money off it. The schema
 // lets through a percent above 0 up to 100 and an amount above 0; the sale price is counted in
-// decimals and rounded to cents, a half cent up. It has to stay below the price, the way the
+// decimals and rounded to the digits of the shop (cents, or whole units), a half up. It has to stay below the price, the way the
 // database wants it (products_sale_chk): 0 is a product given away
 export function computeSalePrice(
   price: Prisma.Decimal,
@@ -19,13 +20,13 @@ export function computeSalePrice(
     salePrice = price
       .mul(new Prisma.Decimal(100).minus(discount.percent))
       .div(100)
-      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      .toDecimalPlaces(MONEY_DIGITS, Prisma.Decimal.ROUND_HALF_UP);
   } else {
     const amount = new Prisma.Decimal(discount.amount);
     if (amount.greaterThan(price)) {
       throw new BadRequestError('PRODUCT_SALE_AMOUNT_TOO_HIGH', { price: decimalToNumber(price) });
     }
-    salePrice = price.minus(amount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    salePrice = price.minus(amount).toDecimalPlaces(MONEY_DIGITS, Prisma.Decimal.ROUND_HALF_UP);
   }
 
   // a discount that rounds to nothing makes no sale, a free product has nothing to take off

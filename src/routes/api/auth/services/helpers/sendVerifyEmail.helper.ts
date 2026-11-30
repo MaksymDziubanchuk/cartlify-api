@@ -1,5 +1,6 @@
 import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
+import { mailLocaleOf } from '@helpers/locale.js';
 import { sendEmail } from './sendEmail.helper.js';
 import { isMailProviderFailure } from '@providers/mail/index.js';
 import { buildVerifyEmailTemplate } from '@services/email/templates/auth/verifyEmail.template.js';
@@ -23,14 +24,14 @@ export type SendVerifyEmailArgs = {
 // send email via provider
 export async function sendVerifyEmail(args: SendVerifyEmailArgs): Promise<void> {
   const verifyUrl = buildWebLoginVerifyUrl(args.token, args.newsletter === true);
-  const expiresInText = formatExpiresIn(args.expiresAt, args.locale);
+  const expiresInText = formatExpiresIn(args.expiresAt, mailLocaleOf(args.locale));
 
   const { subject, text, html } = buildVerifyEmailTemplate({
     verifyUrl,
     userName: args.userName || '',
     appName: shopSettings().shopName,
     logoUrl: shopSettings().logoUrl,
-    ...(args.locale ? { locale: args.locale } : {}),
+    locale: mailLocaleOf(args.locale),
     expiresInText,
   });
 

@@ -117,6 +117,7 @@ const WRITES: Record<string, string> = {
   'DELETE /api/root/admins/:adminId': 'admin log',
   'DELETE /api/root/admins/:adminId/two-factor': 'admin log',
   'POST /api/root/legal-documents': 'admin log',
+  'POST /api/root/legal-documents/:documentId/locales': 'admin log',
   'PUT /api/root/shop-settings': 'admin log',
   'PUT /api/root/shop-settings/:key': 'admin log',
   'POST /api/root/shop-settings/logo': 'admin log',

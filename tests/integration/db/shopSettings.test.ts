@@ -231,7 +231,7 @@ describe('shop_settings values', () => {
     ['vatPayer', 'true'],
     ['vatPayer', 'null'],
     ['invoiceYearly', 'false'],
-    ['sellerTaxIdLabel', '"NIF-IVA"'],
+    ['sellerTaxIdLabel', '{"en": "NIF-IVA"}'],
     ['maxOrderTotal', '3000'],
     ['maxOrderTotal', 'null'],
     ['invoiceMode', '"every_order"'],
@@ -239,7 +239,7 @@ describe('shop_settings values', () => {
     ['invoicePrefix', '"F/2026-A"'],
     ['creditNotePrefix', '"R"'],
     ['receiptMoment', '"shipment"'],
-    ['documentFooter', '"Registro Mercantil de Madrid, tomo 1"'],
+    ['documentFooter', '{"en": "Registro Mercantil de Madrid, tomo 1"}'],
   ])('takes %s = %s', async (key, value) => {
     expect((await attempt(key, value)).ok).toBe(true);
   });
@@ -321,14 +321,18 @@ describe('shop_settings values', () => {
     ],
     ['a country of the seller in lower case', 'sellerCountry', '"es"'],
     ['the choice of the tax as text', 'vatPayer', '"true"'],
-    ['an empty label of the tax id', 'sellerTaxIdLabel', '""'],
+    ['an empty label of the tax id', 'sellerTaxIdLabel', '{"en": ""}'],
     ['a largest total of 0', 'maxOrderTotal', '0'],
     ['a largest total past the cent', 'maxOrderTotal', '10.001'],
     ['a mode of the invoices there is not', 'invoiceMode', '"never"'],
     ['a prefix in lower case', 'invoicePrefix', '"f"'],
     ['a prefix of 11 signs', 'creditNotePrefix', '"ABCDEFGHIJK"'],
     ['a moment of the receipt there is not', 'receiptMoment', '"delivery"'],
-    ['a text at the foot over 1000 signs', 'documentFooter', JSON.stringify('x'.repeat(1001))],
+    [
+      'a text at the foot over 1000 signs',
+      'documentFooter',
+      JSON.stringify({ en: 'x'.repeat(1001) }),
+    ],
     [
       'a sender with a field it does not know',
       'deliverySender',

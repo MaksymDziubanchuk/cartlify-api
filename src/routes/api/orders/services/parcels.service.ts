@@ -8,9 +8,11 @@ import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { customsNeededFor, productsWithoutCustomsData } from '@helpers/customs.js';
 import { failureOf } from '@helpers/failureOf.js';
+import { roundMoney } from '@helpers/money.js';
 import { holdReasonsOf } from '@helpers/orderHolds.js';
 import { senderAddressOf } from '@helpers/parcelBox.js';
 import { decimalToNumber } from '@helpers/safeNormalizer.js';
+import { shopText } from '@helpers/texts.js';
 import {
   DELIVERY_PARCEL_REFUSED,
   deliveryProvider,
@@ -186,7 +188,7 @@ function assertCustomsData(read: ParcelOrder): void {
       const line = read.lineOf.get(item.orderItemId)!;
       return {
         productId: line.productId,
-        name: line.productName ?? line.product.name,
+        name: shopText(line.productName) ?? line.product.name,
         hsCode: line.product.hsCode,
         originCountry: line.product.originCountry,
       };
@@ -371,7 +373,7 @@ function parcelRequestOf(
     ) / 100;
   const customs: DeliveryCustomsLine[] | null = customsNeededFor(d.country)
     ? lines.map(({ line, quantity }) => ({
-        description: line.productName ?? line.product.name,
+        description: shopText(line.productName) ?? line.product.name,
         quantity,
         unitValue: decimalToNumber(line.unitPrice),
         weightGrams: line.variant.weightGrams ?? 0,
@@ -380,13 +382,14 @@ function parcelRequestOf(
         sku: line.variant.sku,
         // the tax of the line, for the units of this parcel
         tax: line.taxAmount
-          ? Math.round((decimalToNumber(line.taxAmount) * 100 * quantity) / line.quantity) / 100
+          ? roundMoney((decimalToNumber(line.taxAmount) * quantity) / line.quantity)
           : 0,
       }))
     : null;
   // the customs value: without the tax of the country of the recipient the shop took
-  const declaredValue =
-    Math.round((gross - (customs ?? []).reduce((sum, line) => sum + line.tax, 0)) * 100) / 100;
+  const declaredValue = roundMoney(
+    gross - (customs ?? []).reduce((sum, line) => sum + line.tax, 0),
+  );
 
   return {
     reference: `${read.order.id}-${number}`,
@@ -410,7 +413,7 @@ function parcelRequestOf(
     boxes: boxes.map(boxOfData),
     contents: contentsOf(
       lines.map(({ line, quantity }) => ({
-        name: line.productName ?? line.product.name,
+        name: shopText(line.productName) ?? line.product.name,
         quantity,
       })),
     ),

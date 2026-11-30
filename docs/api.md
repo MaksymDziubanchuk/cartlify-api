@@ -241,10 +241,10 @@ Implemented chat behavior:
 
 - guest bot chat
 - authenticated user bot chat
-- bot welcome message for new threads, in the customer's own language if one is set and the shop answers in it, else the shop's own language (see [languages](languages.md))
+- bot welcome message for new threads, in the customer's own language if one is set and the shop answers in it, else the language of the request (`?locale=` of the socket, `Accept-Language` of a route), else the shop's own language (see [languages](languages.md))
 - product-aware OpenAI chatbot responses
 - automatic response language matching based on the latest customer message
-- fixed replies that need no call of the model (the daily limit used up, a request for an admin without a call of the model, a possible loop) answer in the customer's own language too, not the language of their last message
+- fixed replies that need no call of the model (the daily limit used up, a request for an admin without a call of the model, a possible loop) answer by the same rule, not in the language of the last message
 - only customers with a confirmed email talk to an admin
 - admin escalation: the bot asks to describe the issue, the description enters the admin queue
 - admin queue model using `adminRequestedAt` and `adminUnreadSince`

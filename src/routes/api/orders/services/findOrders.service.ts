@@ -200,7 +200,7 @@ type CsvOrder = {
   user: { email: string; deletedAt: Date | null };
   items: {
     quantity: number;
-    productName: string | null;
+    productName: unknown;
     variantId: number;
     product: { name: string };
     variant: { weightGrams: number | null };

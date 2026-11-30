@@ -6,7 +6,8 @@ import { shopSettings } from '@config/shopSettings.js';
 import { isRetryableTxError, prisma, tx } from '@db/client.js';
 import { setActorContext, setAdminContext } from '@db/dbContext.service.js';
 import { variantNamesOf } from '@db/variantNames.helper.js';
-import { mailLocaleOf } from '@helpers/locale.js';
+import { answerLocaleOf } from '@helpers/locale.js';
+import { asTexts, textOf } from '@helpers/texts.js';
 import { getDeliveryMethods } from '@routes/api/delivery/services/getDeliveryMethods.service.js';
 import {
   readVariantContext,
@@ -67,6 +68,8 @@ interface HandleChatBotTurnDto {
   userMessage: string;
   // the address the customer writes from, for the limit of a customer who is no confirmed account
   ip?: string | null | undefined;
+  // the language of the page the customer writes from (answerLocaleOf, src/helpers/locale.ts)
+  requestLocale?: string | null | undefined;
   log: ChatBotLogger;
 }
 
@@ -92,7 +95,7 @@ interface LoadedChatBotContextDto {
   // the answers the customer got from the bot in the last 24 hours
   recentTurns: number;
   // the language of the fixed texts a turn may give with no model call: the customer's own
-  // enabled locale, else the shop's (mailLocaleOf); a guest has none of their own
+  // enabled locale, else the language of the page it writes from, else the shop's (answerLocaleOf)
   locale: string;
 }
 
@@ -296,36 +299,48 @@ const LISTED = {
   variants: { some: { ...visibleVariantWhere, stock: IN_STOCK } },
 };
 
+// the products a term finds in the description or the name of the category, in any of their
+// languages (cartlify.texts_search); the name of the product is one text, asked by the query itself
+const productsOfTexts = async (
+  db: Prisma.TransactionClient,
+  terms: string[],
+): Promise<number[]> => {
+  if (terms.length === 0) return [];
+  // a sign of a pattern in a term is the sign itself
+  const patterns = terms.map((term) => `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
+  const rows = await db.$queryRaw<{ id: number }[]>`
+    select p.id
+    from cartlify.products as p
+    join cartlify.categories as c on c.id = p."categoryId"
+    where p."deletedAt" is null
+      and (
+        coalesce(cartlify.texts_search(p.description), '') ilike any (${patterns}::text[])
+        or cartlify.texts_search(c.name) ilike any (${patterns}::text[])
+      )
+  `;
+  return rows.map((row) => row.id);
+};
+
 // builds product search conditions from extracted terms
-const buildProductSearchWhere = (terms: string[]): Prisma.ProductWhereInput => {
+const buildProductSearchWhere = (
+  terms: string[],
+  textMatches: number[],
+): Prisma.ProductWhereInput => {
   if (terms.length === 0) {
     return LISTED;
   }
 
   return {
     ...LISTED,
-    OR: terms.flatMap((term) => [
-      {
+    OR: [
+      ...terms.map((term) => ({
         name: {
           contains: term,
           mode: Prisma.QueryMode.insensitive,
         },
-      },
-      {
-        description: {
-          contains: term,
-          mode: Prisma.QueryMode.insensitive,
-        },
-      },
-      {
-        category: {
-          name: {
-            contains: term,
-            mode: Prisma.QueryMode.insensitive,
-          },
-        },
-      },
-    ]),
+      })),
+      { id: { in: textMatches } },
+    ],
   };
 };
 
@@ -362,13 +377,15 @@ const mapProductContext = (
   products: Awaited<ReturnType<typeof findProductsForBotContext>>,
   variants: VariantRow[],
   context: VariantContext,
+  locale: string,
 ): ChatBotProductContextItemDto[] => {
   return products
     .map((product) => ({
       id: product.id,
       name: product.name,
-      categoryName: product.category.name,
-      description: product.description,
+      // the texts of the catalog in the language of the chat
+      categoryName: textOf(asTexts(product.category.name), locale) ?? '',
+      description: textOf(asTexts(product.description), locale),
       popularity: product.popularity,
       variants: variants
         .filter((row) => row.productId === product.id)
@@ -386,7 +403,7 @@ const BOT_PRODUCT_ORDER: Prisma.ProductOrderByWithRelationInput[] = [
 // loads matching products for the bot prompt
 const findProductsForBotContext = async (db: Prisma.TransactionClient, userMessage: string) => {
   const terms = extractSearchTerms(userMessage);
-  const where = buildProductSearchWhere(terms);
+  const where = buildProductSearchWhere(terms, await productsOfTexts(db, terms));
 
   const products = await db.product.findMany({
     where,
@@ -423,6 +440,7 @@ const findProductsForBotContext = async (db: Prisma.TransactionClient, userMessa
 const loadProductContext = async (
   db: Prisma.TransactionClient,
   userMessage: string,
+  locale: string,
 ): Promise<ChatBotProductContextItemDto[]> => {
   const products = await findProductsForBotContext(db, userMessage);
   if (products.length === 0) return [];
@@ -433,9 +451,9 @@ const loadProductContext = async (
     select: variantRowSelect,
     orderBy: [{ productId: 'asc' }, { position: 'asc' }],
   });
-  const context = await readVariantContext(db, variants, 'buyer');
+  const context = await readVariantContext(db, variants, 'buyer', { locale });
 
-  return mapProductContext(products, variants, context);
+  return mapProductContext(products, variants, context, locale);
 };
 
 // loads thread, recent history, and product context for one bot turn
@@ -445,6 +463,7 @@ const loadChatBotContext = async ({
   threadId,
   userMessageId,
   userMessage,
+  requestLocale,
 }: HandleChatBotTurnDto): Promise<LoadedChatBotContextDto | null> => {
   const chatBotActorRole = getChatBotActorRole(actorRole);
 
@@ -491,16 +510,16 @@ const loadChatBotContext = async ({
 
     const userId = chatBotActorRole === 'USER' ? toUserId(actorId) : null;
     const accountInfo = userId
-      ? await loadCustomerAccountInfo(db, userId)
-      : { emailConfirmed: false, locale: mailLocaleOf(null) };
+      ? await loadCustomerAccountInfo(db, userId, requestLocale)
+      : { emailConfirmed: false, locale: answerLocaleOf(null, requestLocale) };
 
     // returns prompt-ready context in chronological order
     return {
       thread,
       history: mapHistoryMessages(historyMessages.reverse()),
       // compact product context for shopping-related answers
-      productContext: await loadProductContext(db, userMessage),
-      orders: userId ? await findOrdersForBotContext(db, userId) : [],
+      productContext: await loadProductContext(db, userMessage, accountInfo.locale),
+      orders: userId ? await findOrdersForBotContext(db, userId, accountInfo.locale) : [],
       delivery: await getDeliveryMethods(),
       emailConfirmed: accountInfo.emailConfirmed,
       locale: accountInfo.locale,
@@ -550,7 +569,7 @@ const withdrawalOf = (
     items: {
       id: number;
       withdrawal: WithdrawalRuleName;
-      productName: string | null;
+      productName: unknown;
       product: { name: string };
       variantId: number;
     }[];
@@ -558,6 +577,7 @@ const withdrawalOf = (
   endsAt: Date | undefined,
   deadline: Date | undefined,
   free: { orderItemId: number; quantity: number }[],
+  locale: string,
 ): ChatBotOrderContextItemDto['withdrawal'] => {
   if (order.status !== 'paid' && order.status !== 'shipped' && order.status !== 'delivered') {
     return null;
@@ -574,12 +594,12 @@ const withdrawalOf = (
     noRight: open
       ? order.items
           .filter((item) => withdrawalRightOf(item.withdrawal) === 'none')
-          .map((item) => itemNameOf(item))
+          .map((item) => itemNameOf(item, locale))
       : [],
     free: open
       ? free.flatMap((one) => {
           const item = order.items.find((candidate) => candidate.id === one.orderItemId);
-          return item ? [{ name: itemNameOf(item), quantity: one.quantity }] : [];
+          return item ? [{ name: itemNameOf(item, locale), quantity: one.quantity }] : [];
         })
       : [],
   };
@@ -588,6 +608,8 @@ const withdrawalOf = (
 const findOrdersForBotContext = async (
   db: Prisma.TransactionClient,
   userId: number,
+  // the language of the chat, the names of the items are in it
+  locale: string,
 ): Promise<ChatBotOrderContextItemDto[]> => {
   const orders = await db.order.findMany({
     where: { userId, status: { not: 'pending' } },
@@ -672,6 +694,7 @@ const findOrdersForBotContext = async (
     orders
       .filter((order) => order.status === 'unconfirmed')
       .flatMap((order) => order.items.map((item) => item.variantId)),
+    locale,
   );
 
   return orders.map((order) => {
@@ -703,6 +726,7 @@ const findOrdersForBotContext = async (
         ends.get(order.id),
         deadlines.get(order.id),
         withdrawable.get(order.id) ?? [],
+        locale,
       ),
       returns: (withdrawals.get(order.id) ?? []).map((statement) => {
         // the rows of the statement in the order of its items
@@ -741,7 +765,7 @@ const findOrdersForBotContext = async (
         name:
           order.status === 'unconfirmed'
             ? (liveNames.get(item.variantId)?.name ?? item.product.name)
-            : itemNameOf(item),
+            : itemNameOf(item, locale),
         quantity: item.quantity,
       })),
     };
@@ -750,7 +774,11 @@ const findOrdersForBotContext = async (
 
 // only a user who confirmed the email talks to an admin; the language of the fixed texts a turn
 // may give with no model call comes from the same row
-const loadCustomerAccountInfo = async (db: Prisma.TransactionClient, userId: number) => {
+const loadCustomerAccountInfo = async (
+  db: Prisma.TransactionClient,
+  userId: number,
+  requestLocale: string | null | undefined,
+) => {
   const user = await db.user.findUnique({
     where: { id: userId },
     select: { isVerified: true, locale: true },
@@ -758,7 +786,7 @@ const loadCustomerAccountInfo = async (db: Prisma.TransactionClient, userId: num
 
   return {
     emailConfirmed: user?.isVerified === true,
-    locale: mailLocaleOf(user?.locale ?? null),
+    locale: answerLocaleOf(user?.locale, requestLocale),
   };
 };
 

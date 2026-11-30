@@ -241,7 +241,7 @@ export async function sendOrderStatusEmail(
       // two variants of one product are one line to rate, named by the product
       items: sent.map(({ item, units }, index) => ({
         // the name the variant had when the order was confirmed
-        name: itemNameOf(item),
+        name: itemNameOf(item, locale),
         quantity: units,
         totalPrice: (priceCents({ item, units }) / 100).toFixed(2),
         // the rule the item kept at the confirmation

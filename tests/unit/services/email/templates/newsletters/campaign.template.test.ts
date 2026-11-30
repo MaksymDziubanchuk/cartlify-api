@@ -413,7 +413,7 @@ describe('the blocks come in the order the admin put them', () => {
       [
         null,
         products(card({ name: 'PRODUCT-NAME' })),
-        { kind: 'category', category: { id: 3, name: 'CATEGORY-NAME', imageUrl: null } },
+        { kind: 'category', category: { id: 3, name: { en: 'CATEGORY-NAME' }, imageUrl: null } },
         null,
         null,
       ],
@@ -1030,11 +1030,13 @@ describe('a block of products', () => {
 
 describe('a block of a category', () => {
   const block: NewsletterBlockDto = { type: 'category', categoryId: 3 };
-  const known = (over: Partial<{ name: string; imageUrl: string | null }> = {}) => ({
+  const known = (
+    over: Partial<{ name: Record<string, string>; imageUrl: string | null }> = {},
+  ) => ({
     kind: 'category' as const,
     category: {
       id: 3,
-      name: 'Shoes',
+      name: { en: 'Shoes' } as Record<string, string>,
       imageUrl: 'https://res.cloudinary.com/demo/image/upload/c_fit,w_400/v1/c/3.jpg',
       ...over,
     },
@@ -1068,7 +1070,7 @@ describe('a block of a category', () => {
   });
 
   it('shows a hostile name of a category as text', () => {
-    const out = mail([block], [known({ name: '<script>x</script> & "y"' })]);
+    const out = mail([block], [known({ name: { en: '<script>x</script> & "y"' } })]);
 
     expect(out.html).not.toContain('<script>x');
     expect(out.html).toContain('&lt;script&gt;x&lt;/script&gt; &amp; &quot;y&quot;');
@@ -1330,7 +1332,7 @@ describe('the plain text', () => {
       [
         null,
         products(card()),
-        { kind: 'category', category: { id: 3, name: 'Shoes', imageUrl: null } },
+        { kind: 'category', category: { id: 3, name: { en: 'Shoes' }, imageUrl: null } },
         null,
       ],
       { logoUrl: LOGO_URL },

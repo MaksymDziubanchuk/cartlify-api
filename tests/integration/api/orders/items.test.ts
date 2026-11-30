@@ -144,7 +144,7 @@ describe('the name of the item', () => {
     const row = await asAdmin((tx) =>
       tx.orderItem.findFirstOrThrow({ where: { orderId }, select: { productName: true } }),
     );
-    expect(row.productName).toBe('Phone X 128GB');
+    expect(row.productName).toEqual({ en: 'Phone X 128GB' });
   });
 
   it('follows the product while the order is not confirmed', async () => {

@@ -11,6 +11,7 @@ const supportEmail = 'support@shop.example.com';
 const sent = (
   over: Partial<OrderCompensationSentTemplateArgs> = {},
 ): OrderCompensationSentTemplateArgs => ({
+  locale: 'en',
   orderId: 42,
   orderUrl,
   amount: '5.00',

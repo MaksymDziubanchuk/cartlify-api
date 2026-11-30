@@ -225,7 +225,7 @@ describe('GET /api/newsletters/subscribers', () => {
         ['a state twice with a space', { status: 'active, ended' }],
         ['a source that does not exist', { source: 'import' }],
         ['a language in capitals', { locale: 'UK' }],
-        ['a language of three letters', { locale: 'ukr' }],
+        ['a language that is no code', { locale: 'ukrainian' }],
         ['a limit of zero', { limit: 0 }],
         ['a limit over a hundred', { limit: 101 }],
         ['a limit that is no number', { limit: 'many' }],

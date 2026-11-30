@@ -1,4 +1,5 @@
 import { MAX_ID, idPathParam } from '@schemas/idPathParam.js';
+import { LOCALE_CODE_PATTERN } from '@config/locales.js';
 
 // The schemas of the campaigns of the newsletters, for the people who run them (root, and an admin
 // whom root allowed). The content of a campaign is checked by the schema below, as it is written in
@@ -70,8 +71,8 @@ const namesPattern = (names: readonly string[]) => {
 
 // ---- the content ----
 
-// a text for each language: the key is the code of the language (two small letters, one the shop
-// answers in, judged by the service), the value is the text
+// a text for each language: the key is the code of the language (LOCALE_CODE, one the shop answers
+// in, judged by the service), the value is the text
 const perLanguage = (
   what: string,
   value: { minLength: number; maxLength: number; pattern?: string },
@@ -82,7 +83,7 @@ const perLanguage = (
     additionalProperties: { type: 'string', ...value },
     description:
       `${what} The key is the code of a language the shop answers in (GET /api/shop-settings, ` +
-      '`enabledLocales`), two small letters: any other key is `LOCALE_INVALID`, except in a change ' +
+      '`enabledLocales`), written exactly as the shop names it (`uk`, `pt-BR`): any other key is `LOCALE_INVALID`, except in a change ' +
       'of a campaign, which may keep a language the campaign has a subject in and root turned off ' +
       'since (`disabledLocales` of the campaign).',
   }) as const;
@@ -407,7 +408,7 @@ const localeParam = {
   maxLength: NEWSLETTER_LOCALE_PARAM_MAX,
   description:
     'The language of the mail: the code of a language the shop answers in (GET /api/shop-settings, ' +
-    '`enabledLocales`), two letters; the case and a region (`ES`, `en-GB`) are left aside. ' +
+    '`enabledLocales`): the case is set right, and a region or a script the shop has no language of comes to the language itself (`ES` is `es`, `en-GB` is `en` while only `en` is on). ' +
     'Another one is `LOCALE_INVALID`; one the campaign has no subject in is ' +
     '`NEWSLETTER_LOCALE_NOT_IN_CAMPAIGN`.',
 } as const;
@@ -526,8 +527,8 @@ const translateLocale = (what: string) =>
     maxLength: NEWSLETTER_LOCALE_PARAM_MAX,
     description:
       `${what} The code of a language the shop answers in (GET /api/shop-settings, ` +
-      '`enabledLocales`), written as the keys of the texts of a campaign are: two small letters, ' +
-      'no region (`es`, not `ES` or `es-ES`). Another one is `LOCALE_INVALID`.',
+      '`enabledLocales`), written as the keys of the texts of a campaign are: exactly as the shop ' +
+      'names it (`es`, not `ES`; `es-ES` only when the shop has `es-ES`). Another one is `LOCALE_INVALID`.',
   }) as const;
 
 const newslettersTranslateItemSchema = {
@@ -814,7 +815,7 @@ const campaignListProperties = {
   counters: { $ref: 'newslettersCampaignCountersSchema#' },
   disabledLocales: {
     type: 'array',
-    items: { type: 'string', pattern: '^[a-z]{2}$' },
+    items: { type: 'string', pattern: LOCALE_CODE_PATTERN },
     description:
       'The languages the campaign has a subject in that the shop does not answer in now, in the ' +
       'order of the codes: root turned them off after the text was written. Mark them "language ' +

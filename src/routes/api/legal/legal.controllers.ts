@@ -2,6 +2,7 @@ import type { ControllerRouter } from 'types/controller.js';
 import type {
   AcceptLegalDocumentsBodyDto,
   LegalAcceptanceStatusDto,
+  AddLegalDocumentLocaleBodyDto,
   LegalDocumentDto,
   LegalDocumentParamsDto,
   LegalDocumentsHistoryQueryDto,
@@ -64,6 +65,24 @@ const postDocument: ControllerRouter<
   return reply.code(201).send(result);
 };
 
+const postDocumentLocale: ControllerRouter<
+  { documentId: number },
+  AddLegalDocumentLocaleBodyDto,
+  {},
+  LegalDocumentDto
+> = async (req, reply) => {
+  const { id, role } = req.user as UserEntity;
+  const result = await legalServices.addLegalDocumentLocale({
+    actorId: id,
+    actorRole: role,
+    documentId: Number(req.params.documentId),
+    locale: req.body.locale,
+    title: req.body.title,
+    content: req.body.content,
+  });
+  return reply.code(200).send(result);
+};
+
 const getDocuments: ControllerRouter<
   {},
   {},
@@ -87,5 +106,6 @@ export const legalController = {
   getAcceptanceStatus,
   postAcceptances,
   postDocument,
+  postDocumentLocale,
   getDocuments,
 };

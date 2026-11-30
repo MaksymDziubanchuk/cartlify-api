@@ -15,6 +15,7 @@ const supportEmail = 'support@shop.example.com';
 
 describe('buildReturnRefundedTemplate', () => {
   const base = {
+    locale: 'en',
     orderId: 42,
     orderUrl,
     items: [
@@ -122,6 +123,7 @@ describe('buildReturnRefundedTemplate', () => {
 describe('buildReturnRefundedTemplate and the way back', () => {
   it('says the cost of sending the goods back was taken off, when it was', () => {
     const { text, html } = buildReturnRefundedTemplate({
+      locale: 'en',
       orderId: 42,
       orderUrl,
       items: [{ name: 'Desk lamp', quantity: 1 }],
@@ -140,6 +142,7 @@ describe('buildReturnRefundedTemplate and the way back', () => {
 
   it('says nothing of the way back when nothing was taken off', () => {
     const { text } = buildReturnRefundedTemplate({
+      locale: 'en',
       orderId: 42,
       orderUrl,
       items: [{ name: 'Desk lamp', quantity: 1 }],
@@ -157,6 +160,7 @@ describe('buildReturnRefundedTemplate and the way back', () => {
 // refund made earlier by hand (the decision on it gave it to these goods)
 describe('buildReturnRefundedTemplate and money already with the buyer', () => {
   const lamp = {
+    locale: 'en',
     orderId: 42,
     orderUrl,
     items: [{ name: 'Desk lamp', quantity: 2 }],
@@ -221,6 +225,7 @@ describe('the code of the statement in the mails', () => {
       'refunded',
       (code) =>
         buildReturnRefundedTemplate({
+          locale: 'en',
           orderId: 42,
           orderUrl,
           items: [{ name: 'Desk lamp', quantity: 1 }],
@@ -234,6 +239,7 @@ describe('the code of the statement in the mails', () => {
       'closed',
       (code) =>
         buildReturnClosedTemplate({
+          locale: 'en',
           orderId: 42,
           orderUrl,
           refunded: [{ name: 'Desk lamp', quantity: 1 }],
@@ -248,6 +254,7 @@ describe('the code of the statement in the mails', () => {
       'refund failed',
       (code) =>
         buildReturnRefundFailedTemplate({
+          locale: 'en',
           orderId: 42,
           orderUrl,
           amount: 10,
@@ -260,6 +267,7 @@ describe('the code of the statement in the mails', () => {
       'reimbursed',
       (code) =>
         buildReturnReimbursedTemplate({
+          locale: 'en',
           orderId: 42,
           orderUrl,
           amount: 6.5,
@@ -287,6 +295,7 @@ describe('the code of the statement in the mails', () => {
 describe('the money kept for the value the goods lost', () => {
   it('is told in the mail of the money and in the mail of the end', () => {
     const refunded = buildReturnRefundedTemplate({
+      locale: 'en',
       orderId: 42,
       orderUrl,
       items: [{ name: 'Desk lamp', quantity: 1 }],
@@ -297,6 +306,7 @@ describe('the money kept for the value the goods lost', () => {
       withheldItems: ['Desk lamp'],
     });
     const closed = buildReturnClosedTemplate({
+      locale: 'en',
       orderId: 42,
       orderUrl,
       refunded: [{ name: 'Desk lamp', quantity: 1 }],
@@ -316,6 +326,7 @@ describe('the money kept for the value the goods lost', () => {
 
   it('is not told when nothing was kept', () => {
     const { text } = buildReturnRefundedTemplate({
+      locale: 'en',
       orderId: 42,
       orderUrl,
       items: [{ name: 'Desk lamp', quantity: 1 }],
@@ -331,7 +342,7 @@ describe('the money kept for the value the goods lost', () => {
 });
 
 describe('buildReturnChangedTemplate', () => {
-  const base = { orderId: 42, code: 'W42-1', supportEmail, userName: 'Anna Koval' };
+  const base = { locale: 'en', orderId: 42, code: 'W42-1', supportEmail, userName: 'Anna Koval' };
 
   // the person of a form without the code may not be the buyer: the mail tells neither who took the
   // goods over nor which they are
@@ -385,6 +396,7 @@ describe('buildReturnChangedTemplate', () => {
 describe('buildReturnReimbursedTemplate', () => {
   it('tells the buyer what the shop paid back for sending the goods back, how and when', () => {
     const { subject, text, html } = buildReturnReimbursedTemplate({
+      locale: 'en',
       orderId: 42,
       orderUrl,
       amount: 6.5,
@@ -404,6 +416,7 @@ describe('buildReturnReimbursedTemplate', () => {
   // the dictionary of the recipient's own language (src/locales), English unless told
   it('writes in the language given, English by default', () => {
     const base = {
+      locale: 'en',
       orderId: 42,
       orderUrl,
       amount: 6.5,
@@ -424,6 +437,7 @@ describe('buildReturnReimbursedTemplate', () => {
 
 describe('buildReturnClosedTemplate', () => {
   const base = {
+    locale: 'en',
     orderId: 42,
     orderUrl,
     refunded: [{ name: 'Desk lamp', quantity: 1 }],
@@ -614,7 +628,7 @@ describe('buildReturnClosedTemplate', () => {
 });
 
 describe('buildReturnRefundFailedTemplate', () => {
-  const base = { orderId: 42, orderUrl, amount: 25, currency: 'eur', supportEmail };
+  const base = { locale: 'en', orderId: 42, orderUrl, amount: 25, currency: 'eur', supportEmail };
 
   it('says the money could not go to the card and that the shop will write about another way', () => {
     const { subject, text, html } = buildReturnRefundFailedTemplate(base);
@@ -664,6 +678,7 @@ describe('buildReturnRefundFailedTemplate', () => {
 
 describe('buildReturnReceivedTemplate', () => {
   const base = {
+    locale: 'en',
     orderId: 42,
     orderUrl,
     items: [{ name: 'Desk lamp', quantity: 2 }],

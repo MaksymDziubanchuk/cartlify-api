@@ -47,7 +47,7 @@ export function buildSaleAuditChanges(args: {
 export function buildProductUpdateAuditChanges(
   before: {
     name: string;
-    description: string | null;
+    description: unknown;
     sku?: string | null;
     price?: { toString(): string };
     categoryId: number;
@@ -68,7 +68,7 @@ export function buildProductUpdateAuditChanges(
   args: {
     after: {
       name: string;
-      description: string | null;
+      description: unknown;
       sku?: string | null;
       price?: { toString(): string };
       categoryId: number;
@@ -115,10 +115,11 @@ export function buildProductUpdateAuditChanges(
     changes.push({ field: 'name', old: before.name, new: args.after.name });
   }
 
-  // an empty description is none: an empty one sent takes the text away, which is a change too
+  // an empty description is none: an empty one sent takes the text away, which is a change too. The
+  // texts of every language are compared and kept, the way the row holds them
   const oldText = before.description || null;
   const newText = args.after.description || null;
-  if (args.input.description != null && oldText !== newText) {
+  if (args.input.description !== undefined && JSON.stringify(oldText) !== JSON.stringify(newText)) {
     changes.push({ field: 'description', old: oldText, new: newText });
   }
 

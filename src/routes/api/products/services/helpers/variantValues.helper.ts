@@ -6,6 +6,15 @@ import { NUMBER_BOUND_MAX } from '@helpers/attributeFields.js';
 import { requiredAttributesOf } from '@routes/api/attributes/services/helpers/categorySet.helper.js';
 import { MAX_ID } from '@schemas/idPathParam.js';
 import {
+  asTexts,
+  sameTexts,
+  shopText,
+  textsOf,
+  type Texts,
+  type TextsInput,
+} from '@helpers/texts.js';
+import { requestText } from '@helpers/texts.js';
+import {
   AppError,
   BadRequestError,
   ConflictError,
@@ -163,7 +172,7 @@ export async function loadValueContext(
 // a value as the rows keep it: a text, a number, yes/no, the value of a list (one id in a list), the
 // values of a set (their ids, in the order of their ids)
 export type HeldValue =
-  | { type: 'text'; text: string }
+  | { type: 'text'; text: Texts }
   | { type: 'number'; number: Prisma.Decimal }
   | { type: 'boolean'; bool: boolean }
   | { type: 'option' | 'options'; optionIds: number[] };
@@ -179,7 +188,7 @@ export type VariantValuesToWrite = {
 
 const valueDetails = (info: AttributeInfo, extra: Record<string, unknown> = {}) => ({
   attributeId: info.id,
-  attributeName: info.name,
+  attributeName: typeof info.name === 'string' ? info.name : (requestText(info.name) ?? ''),
   ...extra,
 });
 
@@ -208,12 +217,23 @@ export function resolveValue(
 
   switch (info.type) {
     case 'text': {
-      if (typeof value !== 'string') throw invalid(info);
-      const text = value.trim();
-      if (!text || value.includes('\u0000')) throw invalid(info);
-      if ([...text].length > TEXT_VALUE_MAX) throw invalid(info, { max: TEXT_VALUE_MAX });
+      // a text of the language of the shop, or of several languages (src/helpers/texts.ts); the
+      // value given is the whole value, the way a number or a choice is
+      const given =
+        typeof value === 'string'
+          ? [value]
+          : value !== null && typeof value === 'object' && !Array.isArray(value)
+            ? Object.values(value)
+            : null;
+      if (!given || !given.length || !given.every((one) => typeof one === 'string')) {
+        throw invalid(info);
+      }
+      for (const one of given as string[]) {
+        if (!one.trim() || one.includes('\u0000')) throw invalid(info);
+        if ([...one.trim()].length > TEXT_VALUE_MAX) throw invalid(info, { max: TEXT_VALUE_MAX });
+      }
 
-      return { attributeId: info.id, value: { type: 'text', text } };
+      return { attributeId: info.id, value: { type: 'text', text: textsOf(value as TextsInput) } };
     }
 
     case 'number': {
@@ -361,7 +381,7 @@ export function withVariant(
 type HeldRow = {
   variantId: number;
   attributeId: number;
-  textValue: string | null;
+  textValue: Prisma.JsonValue;
   numberValue: Prisma.Decimal | null;
   boolValue: boolean | null;
   optionId: number | null;
@@ -388,7 +408,7 @@ function foldHeld(rows: readonly HeldRow[]): Map<number, Map<number, HeldValue>>
 
     switch (row.attribute.type) {
       case 'text':
-        held.set(row.attributeId, { type: 'text', text: row.textValue! });
+        held.set(row.attributeId, { type: 'text', text: asTexts(row.textValue)! });
         break;
       case 'number':
         held.set(row.attributeId, { type: 'number', number: new Prisma.Decimal(row.numberValue!) });
@@ -447,7 +467,7 @@ export function rawOf(value: HeldValue | null): unknown {
 function sameValue(a: HeldValue, b: HeldValue): boolean {
   switch (a.type) {
     case 'text':
-      return b.type === 'text' && a.text === b.text;
+      return b.type === 'text' && sameTexts(a.text, b.text);
     case 'number':
       return b.type === 'number' && a.number.equals(b.number);
     case 'boolean':
@@ -613,7 +633,7 @@ async function assertRequired(tx: Tx, touched: readonly TouchedVariant[]): Promi
 const signatureOf = (
   rows: ReadonlyArray<{
     attributeId: number;
-    textValue: string | null;
+    textValue: Prisma.JsonValue;
     numberValue: Prisma.Decimal | null;
     boolValue: boolean | null;
     optionId: number | null;
@@ -623,7 +643,7 @@ const signatureOf = (
     rows.map((row) => [
       row.attributeId,
       row.textValue !== null
-        ? ['t', row.textValue]
+        ? ['t', shopText(row.textValue)]
         : row.numberValue !== null
           ? ['n', new Prisma.Decimal(row.numberValue).toFixed()]
           : row.boolValue !== null

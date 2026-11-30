@@ -8,7 +8,7 @@ import { resetShopSettings, setShopSettings } from '../../../../../helpers/shopS
 const LOGO_URL = 'https://res.cloudinary.com/cartlify-test/image/upload/v1/test/shop/logo/a.png';
 
 const manageUrl = 'https://shop.test/newsletter/manage#token=abc123';
-const args = { manageUrl };
+const args = { locale: 'en', manageUrl };
 
 afterEach(() => {
   jest.useRealTimers();
@@ -178,6 +178,7 @@ describe('buildSubscriptionAlreadyTemplate', () => {
 
   it('escapes the shop name and the link', () => {
     const { html } = buildSubscriptionAlreadyTemplate({
+      locale: 'en',
       manageUrl: 'https://shop.test/m?a=1&b="><script>alert(1)</script>',
       appName: '<b>Shop</b>',
     });
@@ -204,7 +205,7 @@ describe('buildSubscriptionAlreadyTemplate', () => {
     ['empty', ''],
     ['blank', '   '],
   ])('refuses to build the mail when the management link is %s', (_case, url) => {
-    expect(() => buildSubscriptionAlreadyTemplate({ manageUrl: url })).toThrow();
+    expect(() => buildSubscriptionAlreadyTemplate({ locale: 'en', manageUrl: url })).toThrow();
   });
 
   // the language of the subscription that exists, not of the new request: the caller passes it

@@ -1,3 +1,5 @@
+import { LOCALE_CODE } from '@config/locales.js';
+
 // the longest name or locale of a profile, in characters
 export const PROFILE_TEXT_MAX_LENGTH = 100;
 
@@ -22,13 +24,20 @@ const PHONE_FORMAT = new RegExp(`^${PHONE_PATTERN}$`);
 
 export const isPhone = (value: string): boolean => PHONE_FORMAT.test(value);
 
-// a locale is two lower-case letters (en, uk, ...), the form the database itself requires
-// (users_locale_chk, db/06); the languages the server actually answers in are the ones with a
-// dictionary (src/locales, see src/config/locales.ts), this only normalizes the shape: uk-UA and
-// UK both become uk, a value the database would refuse gives null
-const LOCALE_FORMAT = /^[a-z]{2}$/;
-
+// a code of a language in the form the database requires (LOCALE_CODE, src/config/locales.ts):
+// the case of each part is set right and an underscore is a dash (UK -> uk, pt_br -> pt-BR,
+// zh-hant -> zh-Hant), the region is kept; a value that is no code even then gives null. Which of
+// the codes the shop answers in is not judged here (src/helpers/locale.ts)
 export function normalizeLocaleCode(raw: string): string | null {
-  const base = raw.trim().toLowerCase().split('-')[0] ?? '';
-  return LOCALE_FORMAT.test(base) ? base : null;
+  const code = raw
+    .trim()
+    .replace(/_/g, '-')
+    .split('-')
+    .map((part, i) => {
+      if (i === 0) return part.toLowerCase();
+      if (part.length === 4) return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
+      return part.toUpperCase();
+    })
+    .join('-');
+  return LOCALE_CODE.test(code) ? code : null;
 }

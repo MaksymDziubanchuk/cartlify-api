@@ -42,6 +42,7 @@ import {
   trustedDeviceCookieOf,
   type TwoFactorTicket,
 } from './services/helpers/twoFactorTicket.helper.js';
+import { requestLocaleOf } from '@helpers/locale.js';
 import pickDefined from '@helpers/parameterNormalize.js';
 import { isUuid } from '@db/dbContext.service.js';
 import {
@@ -80,7 +81,13 @@ const postRegister: ControllerRouter<{}, RegisterBodyDto, {}, RegisterResponseDt
       userId: id,
       role,
     },
-    { name, locale, acceptedDocumentIds, newsletter },
+    {
+      name,
+      locale,
+      acceptedDocumentIds,
+      newsletter,
+      requestLocale: requestLocaleOf(req.headers['accept-language']) ?? undefined,
+    },
   );
   // create user in service
   const result = await authServices.register(args);
@@ -283,7 +290,11 @@ const oauthCallbackOf =
 
       const args = pickDefined<OAuthCallbackDto>(
         { code, state, guestId, role, log: req.log },
-        { ip, userAgent },
+        {
+          ip,
+          userAgent,
+          requestLocale: requestLocaleOf(req.headers['accept-language']) ?? undefined,
+        },
       );
 
       return authServices.oauthCallback(provider, {

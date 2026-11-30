@@ -23,7 +23,8 @@ export type ReturnSentBackTemplateArgs = {
   userName?: string;
   appName?: string;
   logoUrl?: string | null;
-  locale?: string;
+  // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
+  locale: string;
 };
 
 // the mail itself is returnSentBack.html and returnSentBack.txt next to this file. It goes when an
@@ -35,7 +36,7 @@ export function buildReturnSentBackTemplate(args: ReturnSentBackTemplateArgs): {
 } {
   const appName = args.appName?.trim() || shopSettings().shopName;
   const orderUrl = args.orderUrl?.trim() || '';
-  const locale = args.locale || 'en';
+  const locale = args.locale;
 
   if (!orderUrl) throw new Error('ORDER_URL_REQUIRED');
   if (!args.items?.length) throw new Error('ORDER_ITEMS_REQUIRED');
@@ -53,6 +54,7 @@ export function buildReturnSentBackTemplate(args: ReturnSentBackTemplateArgs): {
       : t('returnSentBack.parcelCarrier', locale, { carrier });
 
   const values = {
+    lang: locale,
     appName,
     orderId,
     code,

@@ -52,7 +52,7 @@ const nextPlace = () => ++place;
 
 const insertGroup = (db: DbSession, name = `Group ${uniqueTag()}`, position = nextPlace()) =>
   db.attempt<{ id: number }>(
-    'insert into cartlify.attribute_groups (name, position) values ($1, $2) returning id',
+    "insert into cartlify.attribute_groups (name, position) values (jsonb_build_object('en', $1::text), $2) returning id",
     name,
     position,
   );
@@ -78,7 +78,7 @@ const insertAttribute = (db: DbSession, groupId: number, over: AttributeOver = {
   const type = over.type ?? 'text';
   return db.attempt<{ id: number }>(
     `insert into cartlify.attributes (name, type, unit, "groupId", position, "isMain", decimals, "minValue", "maxValue")
-     values ($1, $2::cartlify."AttributeType", $3, $4, $5, $6, $7, $8, $9) returning id`,
+     values (jsonb_build_object('en', $1::text), $2::cartlify."AttributeType", $3, $4, $5, $6, $7, $8, $9) returning id`,
     over.name ?? `Attribute ${uniqueTag()}`,
     type,
     over.unit ?? null,
@@ -107,7 +107,7 @@ const insertOption = (
 ) =>
   db.attempt<{ id: number }>(
     `insert into cartlify.attribute_options ("attributeId", name, position, "colorCode")
-     values ($1, $2, $3, $4) returning id`,
+     values ($1, jsonb_build_object('en', $2::text), $3, $4) returning id`,
     attributeId,
     over.name ?? `Value ${uniqueTag()}`,
     over.position ?? nextPlace(),
@@ -167,7 +167,7 @@ describe('the directory of characteristics', () => {
           attribute,
           option,
           await db.attempt(
-            `update cartlify.attribute_options set name = 'Renamed', "colorCode" = '#00ff00' where id = $1 returning id`,
+            `update cartlify.attribute_options set name = '{"en": "Renamed"}', "colorCode" = '#00ff00' where id = $1 returning id`,
             optionId,
           ),
           await db.attempt(
@@ -175,7 +175,7 @@ describe('the directory of characteristics', () => {
             attributeId,
           ),
           await db.attempt(
-            `update cartlify.attribute_groups set name = 'Renamed' where id = $1 returning id`,
+            `update cartlify.attribute_groups set name = '{"en": "Renamed"}' where id = $1 returning id`,
             groupId,
           ),
           await db.attempt(
@@ -211,7 +211,7 @@ describe('the directory of characteristics', () => {
         await insertAttribute(db, groupId, { type: 'text' }),
         await insertOption(db, attributeId),
         await db.attempt(
-          `update cartlify.attribute_groups set name = 'X' where id = $1 returning id`,
+          `update cartlify.attribute_groups set name = '{"en": "X"}' where id = $1 returning id`,
           groupId,
         ),
         await db.attempt(
@@ -219,7 +219,7 @@ describe('the directory of characteristics', () => {
           attributeId,
         ),
         await db.attempt(
-          `update cartlify.attribute_options set name = 'X' where id = $1 returning id`,
+          `update cartlify.attribute_options set name = '{"en": "X"}' where id = $1 returning id`,
           optionId,
         ),
         await db.attempt(
@@ -253,8 +253,8 @@ describe('the directory of characteristics', () => {
         await run('attribute_options', optionId, `"attributeId" = ${other.id}`),
         await run('attribute_options', optionId, `"createdAt" = now() - interval '1 year'`),
         // what may change
-        await run('attribute_groups', groupId, `name = 'Other', "updatedAt" = now()`),
-        await run('attributes', attributeId, `name = 'Other', "updatedAt" = now()`),
+        await run('attribute_groups', groupId, `name = '{"en": "Other"}', "updatedAt" = now()`),
+        await run('attributes', attributeId, `name = '{"en": "Other"}', "updatedAt" = now()`),
       ];
     });
 
@@ -369,7 +369,8 @@ describe('the directory of characteristics', () => {
       const first = await anAttribute(db);
       const second = await anAttribute(db);
       return [
-        // a group name is one in the whole directory
+        // a group name is one in the whole directory, in each language (the trigger of the table,
+        // texts_unique_guard: its own refusal, no unique index)
         await insertGroup(db, `Same ${tag}`),
         await insertGroup(db, `SAME ${tag}`),
         // a characteristic name too, in whichever group
@@ -384,11 +385,11 @@ describe('the directory of characteristics', () => {
 
     expect(outcomes.map(codeOf)).toEqual([
       'done',
-      '23505',
+      'P0001',
       'done',
-      '23505',
+      'P0001',
       'done',
-      '23505',
+      'P0001',
       'done',
     ]);
   });
@@ -512,7 +513,7 @@ describe('the characteristics of a category', () => {
 
       const tag = uniqueTag();
       const [category] = await db.rows<{ id: number }>(
-        'insert into cartlify.categories (name, slug) values ($1, $2) returning id',
+        "insert into cartlify.categories (name, slug) values (jsonb_build_object('en', $1::text), $2) returning id",
         `Cat ${tag}`,
         `cat-${tag}`,
       );

@@ -37,7 +37,7 @@ Cartlify is a portfolio project: a REST API with the parts a real shop needs, fr
 | 🔐 **Accounts**            | JWT in HttpOnly cookies with refresh, OAuth (Google, GitHub, LinkedIn), a second step at the login of the staff, roles, sessions, a captcha on the public forms, data export        |
 | 📣 **Newsletters**         | a consent of its own with a double opt-in for guests, one unsubscribe, campaigns in several languages, a mail stream of its own                                                     |
 | 💬 **Support**             | real-time chat over WebSocket with an OpenAI assistant that knows the catalog and hands a talk over to an admin, a close with how it ended, the talk kept as a file                 |
-| 🌍 **Languages**           | every mail in the language of its reader (English, Ukrainian, Spanish), the data of the shop root changes without a deploy                                                          |
+| 🌍 **Languages**           | the shop set up for any country: its language and currency, the catalog and the documents in several languages, each reader in their own                                            |
 | 🧭 **Journals**            | an admin log of every change of the staff, an account log of every login and session, a system log of what the automation did, an access log of who saw whose data, a term for each |
 | 📊 **Admin**               | journals, alerts, statistics, accounting reports, the product safety data an offer needs in the EU                                                                                  |
 
@@ -85,7 +85,7 @@ Every command: [commands](docs/commands.md).
 | [Taxes](docs/taxes.md)                       | the tax of a sale, invoices and credit notes, fiscal receipts, the VAT report |
 | [Return scenarios](docs/return-scenarios.md) | each case of a withdrawal or a return, step by step, with the routes          |
 | [Shop settings](docs/shop-settings.md)       | the data of the shop root changes without a deploy, a row a setting           |
-| [Languages](docs/languages.md)               | how the server picks a language, mails, the chat bot and payment pages        |
+| [Languages](docs/languages.md)               | the language and the currency of the shop, texts of several languages         |
 | [Newsletters](docs/newsletters.md)           | subscription, the pages behind the mail links, campaigns, sending, setup      |
 | [API](docs/api.md)                           | the REST modules, Swagger / OpenAPI, the realtime chat                        |
 | [Architecture](docs/architecture.md)         | goals, stack, structure of the repository, the database, production notes     |

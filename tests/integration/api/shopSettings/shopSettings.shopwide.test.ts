@@ -332,6 +332,19 @@ describe('PUT /api/root/shop-settings', () => {
       'SHOP_LOCALE_NOT_ENABLED',
       { shopLocale: 'uk', enabledLocales: ['en'] },
     ],
+    // the language of the shop has no default, the languages it answers in come with it
+    [
+      'languages to answer in with no language of the shop',
+      { shopLocale: null, enabledLocales: ['en'] },
+      'SHOP_LOCALE_REQUIRED',
+      { enabledLocales: ['en'] },
+    ],
+    [
+      'a language of the shop that is no code',
+      { shopLocale: 'english', enabledLocales: ['en'] },
+      'VALIDATION_ERROR',
+      null,
+    ],
     ['a reply-to that is not an address', { emailReplyTo: 'support' }, 'VALIDATION_ERROR', null],
     ['an empty reply-to', { emailReplyTo: '' }, 'VALIDATION_ERROR', null],
     ['a seller email that is not an address', { sellerEmail: 'seller' }, 'VALIDATION_ERROR', null],

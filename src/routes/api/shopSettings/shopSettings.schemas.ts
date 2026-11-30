@@ -58,7 +58,7 @@ const getShopSettingsMissingFieldsSchema = {
   summary: 'Get the fields of the data of the shop root has not set yet',
   description:
     'The fields with no default of the server (deliveryZones, sellerCountry, vatPayer, ' +
-    'invoiceMode, the seller, ' +
+    'invoiceMode, documentLocale once invoiceMode is set, the seller, ' +
     'the logo) still empty, emailReplyTo while it is blank (no mail goes out without it), and ' +
     'deliverySender while the method carrier is on without it; the same list the ' +
     'shop_settings_incomplete alert counts.',
@@ -106,7 +106,11 @@ const WRITE_REFUSALS =
   'pickupHours not in its format (see the field). `RESERVATION_MINUTES_TOO_LONG`: ' +
   'reservationMinutes and paymentPageMinutes together over what every payment provider keeps a page ' +
   `(\`details.max\`, ${paymentPageBounds().mostWithReservation}). ` +
-  '`SHOP_LOCALE_NOT_ENABLED`: shopLocale not among enabledLocales. ' +
+  '`SHOP_LOCALE_TEXTS_MISSING`: a new shopLocale that a text of the catalog or of the shop, a ' +
+  'legal version in force or a scheduled campaign has no text in yet (`details`: `locale`, `total`, `missing` with the first 100 as `{ entity, id }`): ' +
+  'translate them first. `SHOP_LOCALE_NOT_ENABLED`: shopLocale not among enabledLocales. `SHOP_LOCALE_REQUIRED`: ' +
+  'enabledLocales with no shopLocale (it has no default), or a shopLocale taken away once it was ' +
+  'set (`details.enabledLocales`). ' +
   '`DELIVERY_COUNTRY_NOT_SUPPORTED`: a country of deliveryZones the app does not know ' +
   'how to take a postal code of (`details.countries` the ones refused, `details.supported` ' +
   'the full list). `LOCALE_NOT_SUPPORTED`: a language of enabledLocales with no dictionary ' +

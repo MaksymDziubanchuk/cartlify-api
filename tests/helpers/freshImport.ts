@@ -14,6 +14,9 @@ export async function importWithEnv<T>(
   values: Record<string, string>,
   opts: { shopSettings?: Partial<ShopSettingsValues> } = {},
 ): Promise<T> {
+  // the currency of the shop is required outside the tests: a test of another mode is given one
+  // unless it names its own (tests/unit/config/env.test.ts is about it)
+  values = { SHOP_CURRENCY: process.env.SHOP_CURRENCY || 'eur', ...values };
   const saved = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
 
   Object.assign(process.env, values);

@@ -99,7 +99,7 @@ export async function sendReturnByShopEmail(
     // the rows with units, the same item named by its parts once
     const units = new Map<string, number>();
     for (const item of row.items) {
-      const name = itemNameOf(item.orderItem);
+      const name = itemNameOf(item.orderItem, mailLocaleOf(row.buyer?.locale));
       units.set(name, (units.get(name) ?? 0) + item.quantity);
     }
 

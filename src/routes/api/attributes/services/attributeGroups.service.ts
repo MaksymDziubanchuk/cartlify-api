@@ -1,14 +1,13 @@
-import { Prisma } from '@prisma/client';
-
-import { prisma } from '@db/client.js';
-import { checkOrderIds, normalizeDirectoryName } from '@helpers/attributeFields.js';
+import { getPgMessage } from '@db/client.js';
+import { checkOrderIds, directoryNameOf, directoryNamePatchOf } from '@helpers/attributeFields.js';
+import { asTexts, givenTextsOf, mergeTexts, sameTexts, type Texts } from '@helpers/texts.js';
 import { BadRequestError, ConflictError, NotFoundError } from '@utils/errors.js';
 
 import {
   NAMED_MAX,
   inAdminTx,
   isForeignKeyViolation,
-  isUniqueViolationOn,
+  rowNamed,
   logDirectory,
   writeListOrder,
   type Tx,
@@ -24,22 +23,12 @@ import type { MessageResponseDto } from 'types/common.js';
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-// the group that holds a name already (letter case ignored), another than skipId
-async function groupNamed(name: string, skipId?: number): Promise<number | null> {
-  const rows = await prisma.$queryRaw<{ id: number }[]>(Prisma.sql`
-    SELECT id FROM cartlify.attribute_groups
-    WHERE lower(name) = lower(${name})
-      ${skipId === undefined ? Prisma.empty : Prisma.sql`AND id <> ${skipId}`}
-    LIMIT 1
-  `);
+// the group that holds one of the names given in its language, the trigger of the table refused the
+// write for it
+const nameTaken = (names: Texts, skipId?: number) => async (err: unknown) => {
+  if (getPgMessage(err) !== 'ATTRIBUTE_GROUP_NAME_TAKEN') return null;
 
-  return rows[0]?.id ?? null;
-}
-
-const nameTaken = (name: string, skipId?: number) => async (err: unknown) => {
-  if (!isUniqueViolationOn(err, 'attribute_groups_name_uidx')) return null;
-
-  const groupId = await groupNamed(name, skipId);
+  const groupId = await rowNamed('attribute_groups', names, skipId);
   return groupId === null ? null : new ConflictError('ATTRIBUTE_GROUP_NAME_TAKEN', { groupId });
 };
 
@@ -58,11 +47,11 @@ const countsOf = async (tx: Tx, groupIds: number[]) => {
 };
 
 const toDto = (
-  row: { id: number; name: string; position: number },
+  row: { id: number; name: unknown; position: number },
   attributesCount: number,
 ): AttributeGroupDto => ({
   id: row.id,
-  name: row.name,
+  name: asTexts(row.name) ?? {},
   position: row.position,
   attributesCount,
 });
@@ -84,7 +73,7 @@ const readGroups = async (tx: Tx): Promise<AttributeGroupDto[]> => {
 export async function createAttributeGroup(
   actor: AttributeActorDto & { body: unknown },
 ): Promise<AttributeGroupDto> {
-  const name = normalizeDirectoryName(
+  const name = directoryNameOf(
     isRecord(actor.body) ? actor.body.name : undefined,
     'ATTRIBUTE_GROUP',
   );
@@ -129,7 +118,7 @@ export async function updateAttributeGroup(
 ): Promise<AttributeGroupDto> {
   const named = isRecord(actor.body) ? actor.body.name : undefined;
   if (named === undefined) throw new BadRequestError('NO_FIELDS_TO_UPDATE');
-  const name = normalizeDirectoryName(named, 'ATTRIBUTE_GROUP');
+  const patch = directoryNamePatchOf(named, 'ATTRIBUTE_GROUP');
 
   return inAdminTx(
     actor,
@@ -142,7 +131,8 @@ export async function updateAttributeGroup(
       if (!before) throw new NotFoundError('ATTRIBUTE_GROUP_NOT_FOUND');
 
       const counts = await countsOf(tx, [before.id]);
-      if (before.name === name) return toDto(before, counts.get(before.id) ?? 0);
+      const name = mergeTexts(asTexts(before.name), patch);
+      if (sameTexts(asTexts(before.name), name)) return toDto(before, counts.get(before.id) ?? 0);
 
       const updated = await tx.attributeGroup.update({
         where: { id: before.id },
@@ -157,7 +147,7 @@ export async function updateAttributeGroup(
 
       return toDto(updated, counts.get(before.id) ?? 0);
     },
-    nameTaken(name, actor.groupId),
+    nameTaken(givenTextsOf(patch), actor.groupId),
   );
 }
 

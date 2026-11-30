@@ -34,12 +34,14 @@ export async function openChatSocket(
   app: FastifyInstance,
   headers: Record<string, string>,
   address = '127.0.0.1',
+  // the address GET /api/chat/thread/current gave, with the language of the page in it
+  path = '/api/chat/ws',
 ): Promise<ChatSocket> {
   const events: ChatEvent[] = [];
   const taken = new Set<number>();
   const waiters = new Set<() => void>();
 
-  const socket = await app.injectWS('/api/chat/ws', upgradeRequest(headers, address), {
+  const socket = await app.injectWS(path, upgradeRequest(headers, address), {
     onInit: (ws: WebSocket) => {
       ws.on('message', (raw) => {
         events.push(JSON.parse(String(raw)) as ChatEvent);

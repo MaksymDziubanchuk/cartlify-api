@@ -1,5 +1,6 @@
 import { t } from '@config/i18n.js';
 import { shopSettings } from '@config/shopSettings.js';
+import { moneyFormat } from '@helpers/money.js';
 import { greetingOf } from '@services/email/greeting.js';
 import { renderTemplate } from '@services/email/renderTemplate.js';
 import { sellerLineOf } from '@services/email/seller.js';
@@ -69,7 +70,8 @@ export type ReturnClosedTemplateArgs = {
   userName?: string;
   appName?: string;
   logoUrl?: string | null;
-  locale?: string;
+  // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
+  locale: string;
 };
 
 // the mail itself is returnClosed.html and returnClosed.txt next to this file
@@ -80,17 +82,14 @@ export function buildReturnClosedTemplate(args: ReturnClosedTemplateArgs): {
 } {
   const appName = args.appName?.trim() || shopSettings().shopName;
   const orderUrl = args.orderUrl?.trim() || '';
-  const locale = args.locale || 'en';
+  const locale = args.locale;
 
   if (!orderUrl) throw new Error('ORDER_URL_REQUIRED');
   if (!args.refunded.length && !args.declined.length) throw new Error('ORDER_ITEMS_REQUIRED');
 
   const hide = args.hideItems === true;
 
-  const money = new Intl.NumberFormat(locale, {
-    style: 'currency',
-    currency: args.currency.trim().toUpperCase(),
-  });
+  const money = moneyFormat(locale, args.currency);
   const dateLocale = locale === 'en' ? 'en-GB' : locale;
   const orderId = String(args.orderId);
   const code = args.code?.trim() || '';
@@ -130,6 +129,7 @@ export function buildReturnClosedTemplate(args: ReturnClosedTemplateArgs): {
   }
 
   const values = {
+    lang: locale,
     appName,
     orderId,
     code,

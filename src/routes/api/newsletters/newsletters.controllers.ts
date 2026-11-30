@@ -51,6 +51,7 @@ import type {
   UpdateCampaignBodyDto,
   UpdateCampaignDto,
 } from 'types/dto/newsletters.dto.js';
+import { requestLocaleOf } from '@helpers/locale.js';
 import { newsletterUnsubscribePageUrl } from '@helpers/newsletterLinks.js';
 import pickDefined from '@helpers/parameterNormalize.js';
 import { requestContextOf } from '@helpers/requestContext.js';
@@ -77,7 +78,15 @@ const postSubscription: ControllerRouter<
   const { email, locale, captchaToken } = req.body ?? {};
 
   const result = await newslettersServices.subscribe(
-    pickDefined({ actorId, actorRole, ...infoOf(req) }, { email, locale, captchaToken }),
+    pickDefined(
+      { actorId, actorRole, ...infoOf(req) },
+      {
+        email,
+        locale,
+        captchaToken,
+        requestLocale: requestLocaleOf(req.headers['accept-language']) ?? undefined,
+      },
+    ),
     req.log,
     // the requests about one email are counted after the captcha, only for an address a mail may go to
     { afterCaptcha: () => requestLimits.newsletterRequestEmail(req, reply) },

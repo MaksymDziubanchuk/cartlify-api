@@ -9,6 +9,7 @@ const supportEmail = 'support@shop.example.com';
 // their own, the new code names them, and the buyer tells of that parcel for it
 
 const base = {
+  locale: 'en',
   orderId: 42,
   orderUrl,
   code: 'W42-2',

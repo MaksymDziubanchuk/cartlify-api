@@ -6,7 +6,7 @@ describe('itemNameOf', () => {
   it('gives the copy of the name the confirmation kept', () => {
     expect(
       itemNameOf({
-        productName: 'Desk lamp, black',
+        productName: { en: 'Desk lamp, black' },
         variantId: 21,
         product: { name: 'Desk lamp' },
       }),
@@ -16,7 +16,7 @@ describe('itemNameOf', () => {
   // the copy is what was bought: the name of the product now is no matter to it
   it('keeps the copy after the product is renamed', () => {
     expect(
-      itemNameOf({ productName: 'Mug', variantId: 4, product: { name: 'Mug, renamed' } }),
+      itemNameOf({ productName: { en: 'Mug' }, variantId: 4, product: { name: 'Mug, renamed' } }),
     ).toBe('Mug');
   });
 

@@ -104,8 +104,9 @@ describe('env', () => {
     },
   );
 
+  // the currency of the shop has no default outside the tests (a test of its own, below)
   it('uses the defaults for every setting that is not set', async () => {
-    expect(await loadEnv(UNSET)).toMatchObject({
+    expect(await loadEnv({ ...UNSET, SHOP_CURRENCY: 'eur' })).toMatchObject({
       NODE_ENV: 'development',
       PORT: 3000,
       HOST: '0.0.0.0',
@@ -213,22 +214,42 @@ describe('env', () => {
     ).toBe(5000);
   });
 
-  // stripe and the prices of the catalog count money in cents; a currency of the shop without
-  // cents (jpy) or with three digits (kwd) would be charged a hundred times off
-  it('reads the currency of the shop in lower case', async () => {
-    expect((await loadEnv({ SHOP_CURRENCY: ' EUR ' })).SHOP_CURRENCY).toBe('eur');
+  // a currency with cents or with none (src/config/currency.ts); one of three digits after the point
+  // is refused, the columns of money hold two
+  it.each([
+    [' EUR ', 'eur'],
+    ['jpy', 'jpy'],
+    ['KRW', 'krw'],
+  ])('reads the currency of the shop %p in lower case', async (value, expected) => {
+    expect((await loadEnv({ SHOP_CURRENCY: value })).SHOP_CURRENCY).toBe(expected);
   });
 
-  it.each(['jpy', 'KRW', 'kwd', 'bhd', 'euro', 'e1'])(
-    'stops the start when SHOP_CURRENCY is %p, not a currency with cents',
+  it.each(['kwd', 'BHD', 'lyd', 'iqd', 'euro', 'e1'])(
+    'stops the start when SHOP_CURRENCY is %p, not a currency of two digits or none',
     async (value) => {
       const err = await rejectedBy(() => loadEnv({ SHOP_CURRENCY: value }));
 
       expect((err as Error).message).toBe(
-        'Invalid env variable: SHOP_CURRENCY must be a three letter code of a currency with cents',
+        'Invalid env variable: SHOP_CURRENCY must be a three letter code of a currency with two digits after the point or none',
       );
     },
   );
+
+  // no default: the shop names its currency, the tests alone run in euros
+  it.each(['development', 'production'])(
+    'stops the start of %s with no SHOP_CURRENCY',
+    async (nodeEnv) => {
+      const err = await rejectedBy(() =>
+        loadEnv({ ...UNSET, NODE_ENV: nodeEnv, SHOP_CURRENCY: '' }),
+      );
+
+      expect((err as Error).message).toBe('Missing required env variable: SHOP_CURRENCY');
+    },
+  );
+
+  it('runs the tests in euros with no SHOP_CURRENCY', async () => {
+    expect((await loadEnv({ NODE_ENV: 'test', SHOP_CURRENCY: '' })).SHOP_CURRENCY).toBe('eur');
+  });
 
   it.each(['development', 'test', 'production'])('takes NODE_ENV %p as it is', async (value) => {
     expect((await loadEnv({ NODE_ENV: value })).NODE_ENV).toBe(value);

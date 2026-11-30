@@ -137,8 +137,10 @@ END $$;
 ----------------------------------------
 -- CHARACTERISTICS: names, units, numbers, places
 ----------------------------------------
--- A group, a characteristic and a value have a name kept as the service trims it (nothing empty,
--- no space at an end, up to 100 signs), one name once in its scope, letter case ignored. A place is
+-- A group, a characteristic and a value have a name of several languages (cartlify.texts_valid: in
+-- each language trimmed, not empty, up to 100 signs), one name once in its scope in each language,
+-- letter case ignored (the trigger cartlify.texts_unique_guard, db/05: an index cannot see inside
+-- the languages of a jsonb). A place is
 -- 1 or more and once in its scope; the unique keys of the places are checked at the end of a
 -- transaction (DEFERRABLE INITIALLY DEFERRED), so that a new order can be written row by row.
 DO $$
@@ -146,10 +148,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'attribute_groups_values_chk') THEN
     ALTER TABLE cartlify.attribute_groups
       ADD CONSTRAINT attribute_groups_values_chk
-      CHECK (
-        name = btrim(name) AND name <> '' AND char_length(name) <= 100
-        AND position >= 1
-      );
+      CHECK (cartlify.texts_valid(name, 100) AND position >= 1);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'attribute_groups_position_key') THEN
@@ -161,7 +160,7 @@ BEGIN
     ALTER TABLE cartlify.attributes
       ADD CONSTRAINT attributes_values_chk
       CHECK (
-        name = btrim(name) AND name <> '' AND char_length(name) <= 100
+        cartlify.texts_valid(name, 100)
         AND (unit IS NULL OR (unit = btrim(unit) AND unit <> '' AND char_length(unit) <= 20))
         AND position >= 1
         -- the settings of a number: its digits after the point and its bounds, and only a number has them
@@ -183,7 +182,7 @@ BEGIN
     ALTER TABLE cartlify.attribute_options
       ADD CONSTRAINT attribute_options_values_chk
       CHECK (
-        name = btrim(name) AND name <> '' AND char_length(name) <= 100
+        cartlify.texts_valid(name, 100)
         AND position >= 1
         AND ("colorCode" IS NULL OR "colorCode" ~ '^#[0-9A-Fa-f]{6}$')
       );
@@ -195,20 +194,30 @@ BEGIN
   END IF;
 END $$;
 
-CREATE UNIQUE INDEX IF NOT EXISTS attribute_groups_name_uidx
-  ON cartlify.attribute_groups (lower(name));
+-- The texts of a category (its name, its description) and the description of a product are of
+-- several languages too, with no limit of their length.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'categories_texts_chk') THEN
+    ALTER TABLE cartlify.categories
+      ADD CONSTRAINT categories_texts_chk
+      CHECK (
+        cartlify.texts_valid(name) AND (description IS NULL OR cartlify.texts_valid(description))
+      );
+  END IF;
 
-CREATE UNIQUE INDEX IF NOT EXISTS attributes_name_uidx
-  ON cartlify.attributes (lower(name));
-
-CREATE UNIQUE INDEX IF NOT EXISTS attribute_options_name_uidx
-  ON cartlify.attribute_options ("attributeId", lower(name));
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'products_description_chk') THEN
+    ALTER TABLE cartlify.products
+      ADD CONSTRAINT products_description_chk
+      CHECK (description IS NULL OR cartlify.texts_valid(description));
+  END IF;
+END $$;
 
 ----------------------------------------
 -- VALUES OF CHARACTERISTICS OF VARIANTS
 ----------------------------------------
 -- A row holds one value in exactly one of the four columns (the type of the characteristic decides
--- which one: db/05), a text is trimmed, not empty and up to 500 signs. A variant has one row for a
+-- which one: db/05), a text is of several languages, in each trimmed, not empty and up to 500 signs. A variant has one row for a
 -- characteristic, or one row for each value it has of a set: the unique index treats the empty
 -- value of a list as a value (NULLS NOT DISTINCT), so a text, a number and yes/no are held once,
 -- and a set holds each of its values once (a choice of one value is held by the trigger of db/05).
@@ -219,10 +228,7 @@ BEGIN
       ADD CONSTRAINT variant_attribute_values_value_chk
       CHECK (
         num_nonnulls("textValue", "numberValue", "boolValue", "optionId") = 1
-        AND (
-          "textValue" IS NULL
-          OR ("textValue" = btrim("textValue") AND "textValue" <> '' AND char_length("textValue") <= 500)
-        )
+        AND ("textValue" IS NULL OR cartlify.texts_valid("textValue", 500))
       );
   END IF;
 END $$;
@@ -1401,9 +1407,10 @@ END $$;
 ----------------------------------------
 -- LEGAL_DOCUMENTS: the title, the text, the number and the sha256 of a version
 ----------------------------------------
--- The title is trimmed, 1-200 characters. The text is 1-200 000 characters. The number starts
--- at 1. The sha256 is 64 hex characters in lower case. The database sets the number and the
--- sha256 itself (legal_documents_before_insert, db/05).
+-- The title and the text are of several languages (docs/languages.md): in each language the title is
+-- trimmed, 1-200 characters, the text 1-200 000 characters, and both have the same languages. The
+-- number starts at 1. The sha256 is one of 64 hex characters in lower case for each language of the
+-- text. The database sets the number and the sha256 itself (legal_documents_before_insert, db/05).
 DO $$
 BEGIN
   IF EXISTS (
@@ -1415,11 +1422,7 @@ BEGIN
 
   ALTER TABLE cartlify.legal_documents
     ADD CONSTRAINT legal_documents_title_chk
-    CHECK (
-      title = btrim(title)
-      AND char_length(title) >= 1
-      AND char_length(title) <= 200
-    );
+    CHECK (cartlify.texts_valid(title, 200));
 
   IF EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'legal_documents_content_chk'
@@ -1430,7 +1433,7 @@ BEGIN
 
   ALTER TABLE cartlify.legal_documents
     ADD CONSTRAINT legal_documents_content_chk
-    CHECK (char_length(content) >= 1 AND char_length(content) <= 200000);
+    CHECK (cartlify.texts_as_sent_valid(content, 200000));
 
   IF EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'legal_documents_version_chk'
@@ -1441,7 +1444,7 @@ BEGIN
 
   ALTER TABLE cartlify.legal_documents
     ADD CONSTRAINT legal_documents_version_chk
-    CHECK (version >= 1 AND sha256 ~ '^[0-9a-f]{64}$');
+    CHECK (version >= 1 AND cartlify.legal_hashes_valid(content, sha256));
 END $$;
 
 ----------------------------------------
@@ -2033,6 +2036,16 @@ CREATE INDEX IF NOT EXISTS admin_audit_log_ip_idx
 CREATE INDEX IF NOT EXISTS legal_acceptances_ip_idx
   ON cartlify.legal_acceptances (ip, "createdAt");
 
+-- the language a consent was given in (a version has several, docs/languages.md)
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'legal_acceptances_locale_chk') THEN
+    ALTER TABLE cartlify.legal_acceptances
+      ADD CONSTRAINT legal_acceptances_locale_chk
+      CHECK (locale IS NULL OR cartlify.locale_code_valid(locale));
+  END IF;
+END $$;
+
 ----------------------------------------
 -- PAYMENT_DISPUTES: the counts that stay within sense, the open ones
 ----------------------------------------
@@ -2080,14 +2093,24 @@ END $$;
 ----------------------------------------
 -- USERS: the form of a language code
 ----------------------------------------
--- A language is two lower-case letters (en, uk, es, ...); the ones the app answers in are decided
--- by the dictionaries that exist (src/locales), not by this form check.
+-- A language is a code (en, uk, pt-BR, zh-Hant; cartlify.locale_code_valid, db/05); the ones the app
+-- answers in are decided by the dictionaries that exist (src/locales), not by this form check.
 DO $$
 BEGIN
+  -- TEMPORARY: the check of two small letters, which the one of a code of a language replaced;
+  -- remove once dev and prod match the reference
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'users_locale_chk'
+      AND pg_get_constraintdef(oid) NOT LIKE '%locale_code_valid%'
+  ) THEN
+    ALTER TABLE cartlify.users DROP CONSTRAINT users_locale_chk;
+  END IF;
+
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_locale_chk') THEN
     ALTER TABLE cartlify.users
       ADD CONSTRAINT users_locale_chk
-      CHECK (locale IS NULL OR locale ~ '^[a-z]{2}$');
+      CHECK (locale IS NULL OR cartlify.locale_code_valid(locale));
   END IF;
 END $$;
 
@@ -2134,7 +2157,7 @@ END $$;
 ----------------------------------------
 -- newsletter_subscriptions_email_chk: an address as the server writes it (lower case, no spaces
 --   around it, one at sign, up to 254 characters); the format of an address is the API's to judge.
--- newsletter_subscriptions_locale_chk: a language is two lower-case letters or none ("no language",
+-- newsletter_subscriptions_locale_chk: a language is a code or none ("no language",
 --   the language of the shop is used).
 -- newsletter_subscriptions_source_chk: a subscription of an account names its account and has no
 --   HMAC; a subscription of the form has no account, and the HMAC of its address (the key of the
@@ -2164,10 +2187,20 @@ BEGIN
       );
   END IF;
 
+  -- TEMPORARY: the check of two small letters, which the one of a code of a language replaced;
+  -- remove once dev and prod match the reference
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'newsletter_subscriptions_locale_chk'
+      AND pg_get_constraintdef(oid) NOT LIKE '%locale_code_valid%'
+  ) THEN
+    ALTER TABLE cartlify.newsletter_subscriptions DROP CONSTRAINT newsletter_subscriptions_locale_chk;
+  END IF;
+
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'newsletter_subscriptions_locale_chk') THEN
     ALTER TABLE cartlify.newsletter_subscriptions
       ADD CONSTRAINT newsletter_subscriptions_locale_chk
-      CHECK (locale IS NULL OR locale ~ '^[a-z]{2}$');
+      CHECK (locale IS NULL OR cartlify.locale_code_valid(locale));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'newsletter_subscriptions_source_chk') THEN
@@ -2293,10 +2326,20 @@ CREATE INDEX IF NOT EXISTS newsletter_subscriptions_ended_idx
 ----------------------------------------
 DO $$
 BEGIN
+  -- TEMPORARY: the check of two small letters, which the one of a code of a language replaced;
+  -- remove once dev and prod match the reference
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'newsletter_subscription_events_locale_chk'
+      AND pg_get_constraintdef(oid) NOT LIKE '%locale_code_valid%'
+  ) THEN
+    ALTER TABLE cartlify.newsletter_subscription_events DROP CONSTRAINT newsletter_subscription_events_locale_chk;
+  END IF;
+
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'newsletter_subscription_events_locale_chk') THEN
     ALTER TABLE cartlify.newsletter_subscription_events
       ADD CONSTRAINT newsletter_subscription_events_locale_chk
-      CHECK (locale IS NULL OR locale ~ '^[a-z]{2}$');
+      CHECK (locale IS NULL OR cartlify.locale_code_valid(locale));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'newsletter_subscription_events_privacy_chk') THEN
@@ -2409,10 +2452,20 @@ END $$;
 --   counts them).
 DO $$
 BEGIN
+  -- TEMPORARY: the check of two small letters, which the one of a code of a language replaced;
+  -- remove once dev and prod match the reference
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'newsletter_recipients_locale_chk'
+      AND pg_get_constraintdef(oid) NOT LIKE '%locale_code_valid%'
+  ) THEN
+    ALTER TABLE cartlify.newsletter_recipients DROP CONSTRAINT newsletter_recipients_locale_chk;
+  END IF;
+
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'newsletter_recipients_locale_chk') THEN
     ALTER TABLE cartlify.newsletter_recipients
       ADD CONSTRAINT newsletter_recipients_locale_chk
-      CHECK (locale ~ '^[a-z]{2}$');
+      CHECK (cartlify.locale_code_valid(locale));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'newsletter_recipients_attempts_chk') THEN
@@ -2494,9 +2547,9 @@ BEGIN
       ADD CONSTRAINT shop_countries_texts_chk
       CHECK (
         ("taxNumber" IS NULL OR ("taxNumber" = btrim("taxNumber") AND "taxNumber" <> ''))
-        AND ("taxNumberLabel" IS NULL OR ("taxNumberLabel" = btrim("taxNumberLabel") AND "taxNumberLabel" <> ''))
+        AND ("taxNumberLabel" IS NULL OR cartlify.texts_valid("taxNumberLabel", 30))
         AND ("thresholdGroup" IS NULL OR ("thresholdGroup" = btrim("thresholdGroup") AND "thresholdGroup" <> ''))
-        AND ("exemptionText" IS NULL OR ("exemptionText" = btrim("exemptionText") AND "exemptionText" <> ''))
+        AND ("exemptionText" IS NULL OR cartlify.texts_valid("exemptionText", 500))
       );
   END IF;
 
@@ -2635,6 +2688,16 @@ BEGIN
       );
   END IF;
 
+  -- TEMPORARY: the check of two small letters, which the one of a code of a language replaced;
+  -- remove once dev and prod match the reference
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'tax_documents_shape_chk'
+      AND pg_get_constraintdef(oid) NOT LIKE '%locale_code_valid%'
+  ) THEN
+    ALTER TABLE cartlify.tax_documents DROP CONSTRAINT tax_documents_shape_chk;
+  END IF;
+
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'tax_documents_shape_chk') THEN
     ALTER TABLE cartlify.tax_documents
       ADD CONSTRAINT tax_documents_shape_chk
@@ -2642,7 +2705,7 @@ BEGIN
         jsonb_typeof(seller) = 'object' AND jsonb_typeof(buyer) = 'object'
         AND jsonb_typeof(lines) = 'array' AND jsonb_typeof(totals) = 'array'
         AND jsonb_typeof(details) = 'object'
-        AND locale ~ '^[a-z]{2}$' AND currency ~ '^[A-Z]{3}$'
+        AND cartlify.locale_code_valid(locale) AND currency ~ '^[A-Z]{3}$'
         AND ("taxCountry" IS NULL OR "taxCountry" ~ '^[A-Z]{2}$')
       );
   END IF;

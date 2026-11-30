@@ -13,6 +13,7 @@ const orderUrl = 'https://shop.example.com/orders/42';
 const order = (
   overrides: Partial<OrderDeliveredTemplateArgs> = {},
 ): OrderDeliveredTemplateArgs => ({
+  locale: 'en',
   orderId: 42,
   orderUrl,
   items: [

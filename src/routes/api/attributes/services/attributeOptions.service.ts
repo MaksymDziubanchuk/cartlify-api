@@ -1,13 +1,15 @@
 import { Prisma } from '@prisma/client';
 
-import { prisma } from '@db/client.js';
+import { getPgMessage } from '@db/client.js';
 import { MAX_ATTRIBUTE_OPTIONS } from '@config/limits.js';
 import {
   CHOICE_ATTRIBUTE_TYPES,
   checkOrderIds,
   normalizeColor,
-  normalizeDirectoryName,
+  directoryNameOf,
+  directoryNamePatchOf,
 } from '@helpers/attributeFields.js';
+import { asTexts, givenTextsOf, mergeTexts, sameTexts, type Texts } from '@helpers/texts.js';
 import { BadRequestError, ConflictError, NotFoundError } from '@utils/errors.js';
 
 import { assertValuesAccepted } from '@routes/api/products/services/helpers/variantValues.helper.js';
@@ -15,7 +17,7 @@ import { assertValuesAccepted } from '@routes/api/products/services/helpers/vari
 import {
   inAdminTx,
   isForeignKeyViolation,
-  isUniqueViolationOn,
+  rowNamed,
   lockRow,
   logDirectory,
   mapOptionRow,
@@ -36,27 +38,13 @@ import type { MessageResponseDto } from 'types/common.js';
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-// the value of a characteristic that holds a name already (letter case ignored), another than skipId
-async function optionNamed(
-  attributeId: number,
-  name: string,
-  skipId?: number,
-): Promise<number | null> {
-  const rows = await prisma.$queryRaw<{ id: number }[]>(Prisma.sql`
-    SELECT id FROM cartlify.attribute_options
-    WHERE "attributeId" = ${attributeId} AND lower(name) = lower(${name})
-      ${skipId === undefined ? Prisma.empty : Prisma.sql`AND id <> ${skipId}`}
-    LIMIT 1
-  `);
-
-  return rows[0]?.id ?? null;
-}
-
+// the value of the characteristic that holds one of the names given in its language, the trigger of
+// the table refused the write for it
 const nameTaken =
-  (attributeId: number, name: string | undefined, skipId?: number) => async (err: unknown) => {
-    if (name === undefined || !isUniqueViolationOn(err, 'attribute_options_name_uidx')) return null;
+  (attributeId: number, names: Texts | undefined, skipId?: number) => async (err: unknown) => {
+    if (names === undefined || getPgMessage(err) !== 'ATTRIBUTE_OPTION_NAME_TAKEN') return null;
 
-    const optionId = await optionNamed(attributeId, name, skipId);
+    const optionId = await rowNamed('attribute_options', names, skipId, attributeId);
     return optionId === null
       ? null
       : new ConflictError('ATTRIBUTE_OPTION_NAME_TAKEN', { optionId });
@@ -97,7 +85,7 @@ export async function createAttributeOption(
   actor: AttributeActorDto & { attributeId: number; body: unknown },
 ): Promise<AttributeOptionDto> {
   const b = isRecord(actor.body) ? actor.body : {};
-  const name = normalizeDirectoryName(b.name, 'ATTRIBUTE_OPTION');
+  const name = directoryNameOf(b.name, 'ATTRIBUTE_OPTION');
   const colorCode = b.colorCode === undefined ? null : normalizeColor(b.colorCode);
 
   return inAdminTx(
@@ -166,8 +154,7 @@ export async function updateAttributeOption(
   if (b.name === undefined && b.colorCode === undefined) {
     throw new BadRequestError('NO_FIELDS_TO_UPDATE');
   }
-  const name =
-    b.name !== undefined ? normalizeDirectoryName(b.name, 'ATTRIBUTE_OPTION') : undefined;
+  const patch = b.name !== undefined ? directoryNamePatchOf(b.name, 'ATTRIBUTE_OPTION') : undefined;
   const colorCode = b.colorCode !== undefined ? normalizeColor(b.colorCode) : undefined;
 
   return inAdminTx(
@@ -179,9 +166,10 @@ export async function updateAttributeOption(
         select: optionSelect,
       });
       if (!before) throw new NotFoundError('ATTRIBUTE_OPTION_NOT_FOUND');
+      const name = patch === undefined ? undefined : mergeTexts(asTexts(before.name), patch);
 
       const changes = [
-        ...(name !== undefined && name !== before.name
+        ...(name !== undefined && !sameTexts(name, asTexts(before.name))
           ? [{ field: 'name', old: before.name, new: name }]
           : []),
         ...(colorCode !== undefined && colorCode !== before.colorCode
@@ -206,7 +194,11 @@ export async function updateAttributeOption(
 
       return mapOptionRow(updated);
     },
-    nameTaken(actor.attributeId, name, actor.optionId),
+    nameTaken(
+      actor.attributeId,
+      patch === undefined ? undefined : givenTextsOf(patch),
+      actor.optionId,
+    ),
   );
 }
 

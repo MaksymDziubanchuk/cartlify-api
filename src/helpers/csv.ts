@@ -1,3 +1,5 @@
+import { moneyText } from '@helpers/money.js';
+
 // a csv file for the accountant (rfc 4180): a header line and a line for each row, fields
 // separated by commas, quoted where they need it, every line ended with crlf. The byte order mark
 // lets a spreadsheet read the text as utf-8. Money goes to the cent with a point
@@ -22,7 +24,7 @@ function field<T>(column: CsvColumn<T>, row: T): string {
   if (value === null || value === undefined) return '';
 
   if (column.kind === 'text') return textField(String(value));
-  if (column.kind === 'money') return Number(value).toFixed(2);
+  if (column.kind === 'money') return moneyText(Number(value));
   return String(value);
 }
 

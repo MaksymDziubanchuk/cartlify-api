@@ -110,6 +110,7 @@ describe('stripeProvider', () => {
       shipping: null,
       customerEmail: 'anna@example.com',
       locale: 'en',
+      texts: { delivery: 'Delivery', description: 'Cartlify order #12' },
     };
 
     it('opens a session with one key per order and reservation and names the provider', async () => {

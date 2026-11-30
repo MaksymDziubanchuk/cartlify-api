@@ -38,7 +38,8 @@ export type ReturnReceivedTemplateArgs = {
   userName?: string;
   appName?: string;
   logoUrl?: string | null;
-  locale?: string;
+  // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
+  locale: string;
 };
 
 // the mail itself is returnReceived.html and returnReceived.txt next to this file. It goes at once
@@ -53,7 +54,7 @@ export function buildReturnReceivedTemplate(args: ReturnReceivedTemplateArgs): {
   const orderUrl = args.orderUrl?.trim() || '';
   const proofUrl = args.proofUrl?.trim() || '';
   const manual = args.manualCheck === true;
-  const locale = args.locale || 'en';
+  const locale = args.locale;
   const dateLocale = locale === 'en' ? 'en-GB' : locale;
   // the goods are on their way back: they were sent, and an admin is not checking the statement yet
   const sentBack = !args.beforeShipment && !manual;
@@ -76,6 +77,7 @@ export function buildReturnReceivedTemplate(args: ReturnReceivedTemplateArgs): {
   const code = args.code?.trim() || '';
 
   const values = {
+    lang: locale,
     appName,
     orderId,
     code,

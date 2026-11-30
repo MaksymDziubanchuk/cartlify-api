@@ -7,7 +7,7 @@ const MINUTE_MS = 60_000;
 // Never promises more than there is: a bigger unit only when the time divides by it,
 // so 61 minutes stay "61 minutes" instead of "2 hours". The time is rounded to a minute,
 // the mail goes out a few milliseconds after the token got its expiry
-export function formatExpiresIn(expiresAt: Date, locale = 'en', now: number = Date.now()): string {
+export function formatExpiresIn(expiresAt: Date, locale: string, now: number = Date.now()): string {
   const minutes = Math.max(0, Math.round((expiresAt.getTime() - now) / MINUTE_MS));
 
   if (minutes < 60 || minutes % 60 !== 0) {

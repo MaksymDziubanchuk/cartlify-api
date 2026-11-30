@@ -9,10 +9,12 @@ import {
   renderMarkupText,
 } from '@helpers/newsletterMarkup.js';
 import { isLinkAllowed, markedLink, shopLinkOf, trustedLinkOf } from '@helpers/shopLink.js';
+import { moneyFormat } from '@helpers/money.js';
 import { webOrigin } from '@helpers/webOrigin.js';
 import { renderTemplate } from '@services/email/renderTemplate.js';
 import { sellerLineOf } from '@services/email/seller.js';
 import { InternalError } from '@utils/errors.js';
+import { textIn as catalogTextIn } from '@helpers/texts.js';
 import type {
   NewsletterBlockDto,
   NewsletterButtonBlockDto,
@@ -300,16 +302,18 @@ function categoryBlock(
   const title = titleOf(block, index, ctx);
   const url = pageLink(categoryPagePath(category.id), ctx);
   const label = t('campaignMail.buttonCategory', ctx.locale);
+  // the name in the language of the reader, else of the shop
+  const name = catalogTextIn(category.name, ctx.locale) ?? '';
 
   return {
     html: renderTemplate('newsletters/campaignCategory.html', {
       title,
       url,
-      name: category.name,
+      name,
       imageUrl: pictureOf(category.imageUrl),
       label,
     }),
-    text: [title, category.name, url].filter(Boolean).join('\n'),
+    text: [title, name, url].filter(Boolean).join('\n'),
   };
 }
 
@@ -391,7 +395,7 @@ export function renderCampaignMail(args: CampaignMailArgs): CampaignMail {
     trusted: args.trustedDomains ?? shopSettings().newsletterTrustedDomains,
     campaignId: args.campaignId,
     appName,
-    money: new Intl.NumberFormat(locale, { style: 'currency', currency: args.snapshot.currency }),
+    money: moneyFormat(locale, args.snapshot.currency),
     // "en" writes a date the way the mails of the shop always did (1 May 2026, not May 1, 2026)
     day: new Intl.DateTimeFormat(locale === 'en' ? 'en-GB' : locale, {
       dateStyle: 'long',

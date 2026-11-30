@@ -112,11 +112,11 @@ describe('POST /api/admin/attributes', () => {
 
     expect(res.statusCode).toBe(201);
     expect(res.json()).toMatchObject({
-      name,
+      name: { en: name },
       type: 'number',
       unit: 'GB',
       groupId: group.id,
-      group: { id: group.id, name: group.name },
+      group: { id: group.id, name: { en: group.name } },
       position: first.position + 1,
       isMain: false,
       inFilters: true,
@@ -153,7 +153,7 @@ describe('POST /api/admin/attributes', () => {
         actorId: admin.id,
         action: 'OTHER',
         meta: [
-          { field: 'name', old: null, new: name },
+          { field: 'name', old: null, new: { en: name } },
           { field: 'type', old: null, new: 'option' },
           { field: 'unit', old: null, new: null },
           { field: 'groupId', old: null, new: group.id },
@@ -281,9 +281,9 @@ describe('GET /api/admin/attributes', () => {
         .slice(0, 2),
     ).toEqual([a.id, b.id]);
     expect(byType.json().items.map((item: { id: number }) => item.id)).toEqual([b.id]);
-    expect(percent.json().items.every((item: { name: string }) => item.name.includes('r%c'))).toBe(
-      true,
-    );
+    expect(
+      percent.json().items.every((item: { name: { en: string } }) => item.name.en.includes('r%c')),
+    ).toBe(true);
   });
 
   it('refuses a user, a search over 200 signs and a type that is not one', async () => {
@@ -317,8 +317,8 @@ describe('GET /api/admin/attributes/:attributeId', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ id: attribute.id, usage: { categories: 1 } });
     expect(res.json().options).toMatchObject([
-      { id: black.id, name: 'black', position: 1, colorCode: '#000000' },
-      { id: white.id, name: 'white', position: 2, colorCode: null },
+      { id: black.id, name: { en: 'black' }, position: 1, colorCode: '#000000' },
+      { id: white.id, name: { en: 'white' }, position: 2, colorCode: null },
     ]);
   });
 
@@ -351,7 +351,7 @@ describe('PATCH /api/admin/attributes/:attributeId', () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({
-      name: 'Renamed',
+      name: { en: 'Renamed' },
       unit: null,
       inFilters: false,
       isMain: true,
@@ -361,7 +361,7 @@ describe('PATCH /api/admin/attributes/:attributeId', () => {
         actorId: admin.id,
         action: 'OTHER',
         meta: [
-          { field: 'name', old: attribute.name, new: 'Renamed' },
+          { field: 'name', old: { en: attribute.name }, new: { en: 'Renamed' } },
           { field: 'unit', old: 'mm', new: null },
           { field: 'isMain', old: false, new: true },
           { field: 'inFilters', old: true, new: false },
@@ -578,7 +578,7 @@ describe('DELETE /api/admin/attributes/:attributeId', () => {
         actorId: admin.id,
         action: 'OTHER',
         meta: [
-          { field: 'name', old: attribute.name, new: null },
+          { field: 'name', old: { en: attribute.name }, new: null },
           { field: 'type', old: 'option', new: null },
         ],
       },

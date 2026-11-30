@@ -42,7 +42,7 @@ describe('a transaction of the app', () => {
       async (db) => {
         await setAdminContext(db);
         return db.category.create({
-          data: { name: `Tx time ${tag} in time`, slug },
+          data: { name: { en: `Tx time ${tag} in time` }, slug },
           select: { slug: true },
         });
       },
@@ -60,7 +60,7 @@ describe('a transaction of the app', () => {
       prisma.$transaction(
         async (db) => {
           await setAdminContext(db);
-          await db.category.create({ data: { name: `Tx time ${tag} late`, slug } });
+          await db.category.create({ data: { name: { en: `Tx time ${tag} late` }, slug } });
           await sleep(400);
           await db.category.count();
         },
@@ -85,7 +85,7 @@ describe('a transaction of the app', () => {
           async (db) => {
             await setAdminContext(db);
             const category = await db.category.create({
-              data: { name: `Tx time ${tag} nested ${i}`, slug: `${prefix}${i}` },
+              data: { name: { en: `Tx time ${tag} nested ${i}` }, slug: `${prefix}${i}` },
             });
             return db.product.create({
               data: {
@@ -153,13 +153,15 @@ describe('a transaction of the app', () => {
 
   it('keeps a refusal of the database that comes in time', async () => {
     const slug = slugOf('taken');
-    await asAdmin((db) => db.category.create({ data: { name: `Tx time ${tag} taken`, slug } }));
+    await asAdmin((db) =>
+      db.category.create({ data: { name: { en: `Tx time ${tag} taken` }, slug } }),
+    );
 
     const err = await rejectedBy(() =>
       prisma.$transaction(
         async (db) => {
           await setAdminContext(db);
-          await db.category.create({ data: { name: `Tx time ${tag} taken again`, slug } });
+          await db.category.create({ data: { name: { en: `Tx time ${tag} taken again` }, slug } });
         },
         { timeout: 10_000 },
       ),

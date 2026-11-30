@@ -1,4 +1,6 @@
 import { idPathParam, MAX_ID } from '@schemas/idPathParam.js';
+import { shownTextSchema, textsInputSchema } from '@schemas/textsFields.js';
+import { LOCALE_CODE_PATTERN } from '@config/locales.js';
 
 // LEGAL: the versions of the terms, of the contract and of the privacy policy of the shop, and the
 // consents to the terms and to the contract
@@ -158,12 +160,23 @@ const legalDocumentSchema = {
     id: { type: 'integer' },
     kind: kindSchema,
     version: { type: 'integer', minimum: 1, description: 'The number of the version of its kind.' },
-    title: { type: 'string' },
-    content: { type: 'string', description: 'The text of the version, as root published it.' },
-    sha256: {
+    locale: {
       type: 'string',
-      pattern: '^[0-9a-f]{64}$',
-      description: 'The sha256 of the text in hex: what the customer accepted, to the letter.',
+      description:
+        'The language the title and the text are in, for a person: the one of the request ' +
+        '(Accept-Language) the version has, else the language of the shop. Root reads every ' +
+        'language and gets no locale.',
+    },
+    title: shownTextSchema('The title.'),
+    content: shownTextSchema('The text of the version, as root published it.'),
+    sha256: {
+      anyOf: [
+        { type: 'string', pattern: '^[0-9a-f]{64}$' },
+        { type: 'object', additionalProperties: { type: 'string', pattern: '^[0-9a-f]{64}$' } },
+      ],
+      description:
+        'The sha256 of the text in hex, of the language shown (of each language for root): what ' +
+        'the customer accepted, to the letter.',
     },
     publishedAt: dateTimeSchema,
     contract: {
@@ -225,21 +238,18 @@ const legalDocumentPublishBodySchema = {
   additionalProperties: false,
   properties: {
     kind: kindSchema,
-    title: {
-      type: 'string',
-      minLength: 1,
+    title: textsInputSchema({
       maxLength: LEGAL_DOCUMENT_MAX_TITLE,
-      description: `Up to ${LEGAL_DOCUMENT_MAX_TITLE} characters, without the spaces at its edges.`,
-    },
-    content: {
-      type: 'string',
-      minLength: 1,
+      description: `The title, up to ${LEGAL_DOCUMENT_MAX_TITLE} characters, without the spaces at its edges.`,
+    }),
+    content: textsInputSchema({
       maxLength: LEGAL_DOCUMENT_MAX_CONTENT,
       description:
-        `The text, plain or markdown, up to ${LEGAL_DOCUMENT_MAX_CONTENT} characters; it is kept ` +
-        'as it is sent. The details of the seller (name, address) belong in the text of the ' +
-        'contract: the mail of the contract carries it.',
-    },
+        `The text, plain or markdown, up to ${LEGAL_DOCUMENT_MAX_CONTENT} characters, without the ` +
+        'spaces at its edges, in the same languages as the title (LEGAL_DOCUMENT_LOCALES_MISMATCH). ' +
+        'The details of the seller (name, address) belong in the text of the contract: the mail of ' +
+        'the contract carries it, in the language of the mail.',
+    }),
     contract: {
       type: 'object',
       additionalProperties: false,
@@ -301,8 +311,8 @@ const legalDocumentsHistoryResponseSchema = {
           id: { type: 'integer' },
           kind: kindSchema,
           version: { type: 'integer' },
-          title: { type: 'string' },
-          sha256: { type: 'string' },
+          title: { type: 'object', additionalProperties: { type: 'string' } },
+          sha256: { type: 'object', additionalProperties: { type: 'string' } },
           publishedAt: dateTimeSchema,
           publishedBy: {
             type: 'object',
@@ -386,11 +396,30 @@ const legalAcceptBodySchema = {
   required: ['documentIds'],
 } as const;
 
+// a language more for a version: its title and its text
+const legalDocumentLocaleBodySchema = {
+  $id: 'legalDocumentLocaleBodySchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    locale: {
+      type: 'string',
+      pattern: LOCALE_CODE_PATTERN,
+      description:
+        'The code of the language (uk, pt-BR); one the version has already is LEGAL_DOCUMENT_LOCALE_TAKEN.',
+    },
+    title: { type: 'string', minLength: 1, maxLength: LEGAL_DOCUMENT_MAX_TITLE },
+    content: { type: 'string', minLength: 1, maxLength: LEGAL_DOCUMENT_MAX_CONTENT },
+  },
+  required: ['locale', 'title', 'content'],
+} as const;
+
 export const legalDtoSchemas = [
   legalDocumentSchema,
   legalDocumentsCurrentResponseSchema,
   legalDocumentParamsSchema,
   legalDocumentPublishBodySchema,
+  legalDocumentLocaleBodySchema,
   legalDocumentsHistoryQuerySchema,
   legalDocumentsHistoryResponseSchema,
   legalAcceptanceStatusSchema,

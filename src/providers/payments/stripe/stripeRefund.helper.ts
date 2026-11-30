@@ -3,6 +3,7 @@ import { InternalError, ServiceUnavailableError } from '@utils/errors.js';
 
 import {
   amountOfCents,
+  STRIPE_SCALE,
   isStripeResourceMissing,
   isStripeUnavailable,
 } from './stripeCheckout.helper.js';
@@ -49,11 +50,14 @@ const REFUNDS_PAGE = 100;
 const bankReferenceOf = (refund: Stripe.Refund): string | null =>
   refund.destination_details?.card?.reference || null;
 
-// the amount in cents without float math; anything but digits with up to two decimals, or a sum
-// of nothing, is the mistake of the app and never reaches stripe
+// the amount in the units of stripe (cents, or whole units for a currency it counts whole,
+// stripeCheckout.helper.ts) without float math; anything but digits with up to two decimals, a
+// fraction of a currency with no cents, or a sum of nothing, is the mistake of the app and never
+// reaches stripe
 function centsOf(amount: string, orderId: number): number {
   const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(amount);
-  const cents = match ? Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0')) : 0;
+  const hundredths = match ? Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0')) : 0;
+  const cents = STRIPE_SCALE === 100 ? hundredths : hundredths % 100 === 0 ? hundredths / 100 : 0;
 
   if (!Number.isSafeInteger(cents) || cents <= 0) {
     throw new InternalError({ reason: 'STRIPE_REFUND_AMOUNT_INVALID', orderId, amount });

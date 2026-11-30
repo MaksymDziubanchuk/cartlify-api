@@ -2,6 +2,7 @@ import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
 import { AppError } from '@utils/errors.js';
 import { formatExpiresIn } from '@helpers/formatExpiresIn.js';
+import { mailLocaleOf } from '@helpers/locale.js';
 import { webPageUrl } from '@helpers/webOrigin.js';
 
 import { sendEmail } from './sendEmail.helper.js';
@@ -21,14 +22,14 @@ export type SendResetPasswordEmailArgs = {
 // send branded email
 export async function sendResetPasswordEmail(args: SendResetPasswordEmailArgs): Promise<void> {
   const resetUrl = buildWebResetUrl(args.resetToken);
-  const expiresInText = formatExpiresIn(args.expiresAt, args.locale);
+  const expiresInText = formatExpiresIn(args.expiresAt, mailLocaleOf(args.locale));
 
   const { subject, text, html } = buildResetPasswordTemplate({
     resetUrl,
     userName: args.userName || '',
     appName: shopSettings().shopName,
     logoUrl: shopSettings().logoUrl,
-    ...(args.locale ? { locale: args.locale } : {}),
+    locale: mailLocaleOf(args.locale),
     expiresInText,
   });
 
