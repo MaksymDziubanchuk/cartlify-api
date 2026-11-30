@@ -487,6 +487,7 @@
     "senderSupport": "Підтримка"
   },
   "taxDocument": {
+    "font": "NotoSans",
     "invoice": "Рахунок-фактура",
     "credit_note": "Коригувальний рахунок",
     "number": "Номер",
@@ -510,5 +511,9 @@
     "totalTax": "Разом податку",
     "totalGross": "Разом з податком",
     "corrects": "Коригує рахунок"
+  },
+  "paymentPage": {
+    "delivery": "Доставка",
+    "description": "{{shopName}}, замовлення №{{orderId}}"
   }
 }

@@ -477,6 +477,7 @@
     "senderSupport": "Support"
   },
   "taxDocument": {
+    "font": "NotoSans",
     "invoice": "Invoice",
     "credit_note": "Credit note",
     "number": "Number",
@@ -500,5 +501,9 @@
     "totalTax": "Total tax",
     "totalGross": "Total incl. tax",
     "corrects": "Corrects invoice"
+  },
+  "paymentPage": {
+    "delivery": "Delivery",
+    "description": "{{shopName}} order #{{orderId}}"
   }
 }

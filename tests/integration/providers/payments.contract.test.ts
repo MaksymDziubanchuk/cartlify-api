@@ -31,6 +31,7 @@ const orderOf = (orderId: number): PaymentPageOrder => ({
   shipping: null,
   customerEmail: 'buyer@example.com',
   locale: 'en',
+  texts: { delivery: 'Delivery', description: 'Cartlify order #12' },
 });
 
 // a page carries the name of the shop and keeps the minutes of the shop: the settings the server

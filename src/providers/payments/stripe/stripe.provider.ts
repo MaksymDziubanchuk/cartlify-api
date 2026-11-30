@@ -62,6 +62,7 @@ export const stripeProvider: PaymentProvider = {
     shipping,
     customerEmail,
     locale,
+    texts,
   }) {
     // a repeated request for the same order and reservation gets the same session, not a second payment
     let session: Stripe.Checkout.Session;
@@ -78,6 +79,7 @@ export const stripeProvider: PaymentProvider = {
           shipping,
           customerEmail,
           locale,
+          texts,
         }),
         {
           idempotencyKey: buildCheckoutIdempotencyKey(orderId, reservationExpiresAt, pageClosedAt),

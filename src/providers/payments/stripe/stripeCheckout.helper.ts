@@ -1,4 +1,5 @@
 import env from '@config/env.js';
+import { CURRENCIES_WITHOUT_CENTS } from '@config/currency.js';
 import { shopSettings } from '@config/shopSettings.js';
 import { InternalError, isAppError, ServiceUnavailableError } from '@utils/errors.js';
 import stripe from './stripeClient.js';
@@ -34,6 +35,8 @@ type BuildCheckoutSessionPayloadArgs = {
   customerEmail: string | null;
   // the language of the buyer (mailLocaleOf); the page opens in it when Stripe has it
   locale: string;
+  // the words of the page in that language, from the app (PaymentPageOrder.texts)
+  texts: { delivery: string; description: string };
 };
 
 // the languages Checkout itself can open in (Stripe.Checkout.SessionCreateParams.Locale, minus
@@ -89,15 +92,24 @@ const stripeLocaleOf = (locale: string): Stripe.Checkout.SessionCreateParams.Loc
     ? (locale as Stripe.Checkout.SessionCreateParams.Locale)
     : 'auto';
 
-// money in cents without float math: 10.15 * 100 is 1014.9999999999999
-const centsOf = (value: number) => Math.round(Math.round(value * 1000) / 10);
+// stripe writes an amount in the smallest unit of its currency (docs.stripe.com/currencies): cents,
+// the units themselves for a currency with no cents, but the krona of Iceland and the shilling of
+// Uganda still with two zero digits for the old integrations (5 ISK is 500)
+const WHOLE_AT_STRIPE: ReadonlySet<string> = new Set(
+  [...CURRENCIES_WITHOUT_CENTS].filter((code) => code !== 'isk' && code !== 'ugx'),
+);
+const STRIPE_SCALE = WHOLE_AT_STRIPE.has(env.SHOP_CURRENCY) ? 1 : 100;
 
-// a sum of stripe in cents as the app writes money, digits with two decimals, signed below 0
-// ("-10.00" for what a dispute takes), without float math
+// an amount of the shop in the units of stripe, without float math: 10.15 * 100 is 1014.9999999999999
+const centsOf = (value: number) => Math.round(Math.round(value * STRIPE_SCALE * 10) / 10);
+
+// a sum of stripe as the app writes money, signed below 0 ("-10.00" for what a dispute takes),
+// without float math: digits with two decimals, or whole digits for a currency stripe counts whole
 function amountOfCents(cents: number): string {
   if (!Number.isSafeInteger(cents)) {
     throw new InternalError({ reason: 'STRIPE_AMOUNT_INVALID', cents });
   }
+  if (STRIPE_SCALE === 1) return String(cents);
 
   const whole = Math.abs(cents);
   return `${cents < 0 ? '-' : ''}${Math.trunc(whole / 100)}.${String(whole % 100).padStart(2, '0')}`;
@@ -146,6 +158,7 @@ function buildCheckoutSessionPayload({
   shipping = null,
   customerEmail,
   locale,
+  texts,
 }: BuildCheckoutSessionPayloadArgs): Stripe.Checkout.SessionCreateParams {
   // a line for each item and one for the delivery when it costs something; the webhook takes the
   // paid amount for the total of the order, so the lines add up to it to the cent, or the page is
@@ -166,7 +179,7 @@ function buildCheckoutSessionPayload({
             price_data: {
               currency: env.SHOP_CURRENCY,
               unit_amount: centsOf(deliveryPrice),
-              product_data: { name: 'Delivery' },
+              product_data: { name: texts.delivery },
             },
           },
         ]
@@ -207,7 +220,7 @@ function buildCheckoutSessionPayload({
     line_items: lines,
     // the payment names the shop and the order, the bank statement and the dashboard show it
     payment_intent_data: {
-      description: `${shopSettings().shopName} order #${orderId}`,
+      description: texts.description,
       ...(shipping
         ? {
             shipping: {
@@ -541,6 +554,7 @@ async function readCheckoutSessionStatus(
 }
 
 export {
+  STRIPE_SCALE,
   amountOfCents,
   isOrderCheckoutSession,
   isStripeIdempotencyConflict,

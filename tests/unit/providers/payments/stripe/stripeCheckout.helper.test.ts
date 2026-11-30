@@ -93,6 +93,7 @@ describe('buildCheckoutSessionPayload', () => {
     items,
     customerEmail: 'anna@example.com',
     locale: 'en',
+    texts: { delivery: 'Delivery', description: 'Cartlify order #12' },
   });
   const payload = () => helper.buildCheckoutSessionPayload(order(19.99));
 
@@ -178,18 +179,18 @@ describe('buildCheckoutSessionPayload', () => {
     );
   });
 
-  // the payment carries the name of the shop, the bank statement and the stripe dashboard show it
-  it('names the order with the name of the shop', async () => {
-    expect(payload().payment_intent_data).toEqual({ description: 'Cartlify order #12' });
-
-    const other = await importWithEnv<Helper>(
-      '@providers/payments/stripe/stripeCheckout.helper.js',
-      CONFIG,
-      { shopSettings: { shopName: 'Lamp shop' } },
-    );
-    expect(other.buildCheckoutSessionPayload(order(19.99)).payment_intent_data).toEqual({
-      description: 'Lamp shop order #12',
+  // the words of the page come from the app in the language of the buyer (src/locales,
+  // paymentPage): the payment carries what it is for, the bank statement and the stripe dashboard
+  // show it
+  it('puts the words the app gives on the page', () => {
+    const page = helper.buildCheckoutSessionPayload({
+      ...order(24.98, [{ name: 'Desk lamp', unitPrice: 19.99, quantity: 1 }]),
+      deliveryPrice: 4.99,
+      texts: { delivery: 'Envío', description: 'Lamp shop, pedido n.º 12' },
     });
+
+    expect(page.payment_intent_data).toEqual({ description: 'Lamp shop, pedido n.º 12' });
+    expect(page.line_items?.at(-1)?.price_data?.product_data?.name).toBe('Envío');
   });
 
   it('keeps the order and its owner in the metadata the webhook reads', () => {

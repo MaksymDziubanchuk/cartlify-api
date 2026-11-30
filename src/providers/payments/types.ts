@@ -154,6 +154,9 @@ export type PaymentPageOrder = {
   // the language of the buyer (mailLocaleOf, as for a mail); a provider uses it when it can, else
   // its own way of guessing one (for example the browser's)
   locale: string;
+  // the words of the page the app gives in that language (src/locales, paymentPage): the name of the
+  // line of the delivery and what the payment is for
+  texts: { delivery: string; description: string };
 };
 
 export type PaymentPageShipping = {

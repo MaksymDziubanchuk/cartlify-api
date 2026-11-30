@@ -477,6 +477,7 @@
     "senderSupport": "Soporte"
   },
   "taxDocument": {
+    "font": "NotoSans",
     "invoice": "Factura",
     "credit_note": "Factura rectificativa",
     "number": "Número",
@@ -500,5 +501,9 @@
     "totalTax": "Total impuesto",
     "totalGross": "Total con impuesto",
     "corrects": "Rectifica la factura"
+  },
+  "paymentPage": {
+    "delivery": "Envío",
+    "description": "{{shopName}}, pedido n.º {{orderId}}"
   }
 }

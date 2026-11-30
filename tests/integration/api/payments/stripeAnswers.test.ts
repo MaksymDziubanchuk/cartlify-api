@@ -86,6 +86,7 @@ function appPage(opts: { items?: { name: string; unitPrice: number; quantity: nu
       items,
       customerEmail: 'buyer@example.com',
       locale: 'en',
+      texts: { delivery: 'Delivery', description: 'Cartlify order #12' },
     }),
     idempotencyKey: buildCheckoutIdempotencyKey(orderId, reservationExpiresAt),
   };
