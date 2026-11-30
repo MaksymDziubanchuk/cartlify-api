@@ -27,11 +27,15 @@ let csrf: Csrf;
 const emails: string[] = [];
 const products: TestProduct[] = [];
 
-const register = (body: Record<string, unknown>, cookie = '') =>
+const register = (
+  body: Record<string, unknown>,
+  cookie = '',
+  headers: Record<string, string> = {},
+) =>
   app.inject({
     method: 'POST',
     url: '/api/auth/register',
-    headers: withCsrf(csrf, cookie),
+    headers: { ...withCsrf(csrf, cookie), ...headers },
     payload: withCaptcha(body),
   });
 
@@ -134,6 +138,23 @@ describe('POST /api/auth/register', () => {
       tx.user.findUniqueOrThrow({ where: { email }, select: { locale: true } }),
     );
     expect(row.locale).toBeNull();
+  });
+
+  // the language of the page the person registers on (Accept-Language) when the body gives none
+  // the shop answers in; the one of the body before it
+  it.each([
+    ['no language', {}, 'es'],
+    ['a language the shop does not answer in', { locale: 'xx' }, 'es'],
+    ['a language of its own', { locale: 'uk' }, 'uk'],
+  ])('with %s, saves the language it should', async (_case, extra, expected) => {
+    const email = newEmail();
+
+    const res = await register({ email, password: 'password123', ...extra }, '', {
+      'accept-language': 'de;q=0.9, es-MX;q=0.8',
+    });
+
+    expect(res.statusCode).toBe(201);
+    expect(res.json().locale).toBe(expected);
   });
 
   it('lets the link from the mail verify the email, after which the user logs in', async () => {

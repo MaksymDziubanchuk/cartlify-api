@@ -65,6 +65,7 @@ export async function oauthCallback(
     userAgent,
     log,
     trustedDevice,
+    requestLocale,
   }: OAuthCallbackDto & {
     trustedDevice?: string | undefined;
   },
@@ -99,8 +100,8 @@ export async function oauthCallback(
   // unverified local account of the same address
   if (!person.emailVerified) throw new ForbiddenError('OAUTH_EMAIL_NOT_VERIFIED');
 
-  // a language the shop does not answer in, or the wrong shape, is dropped
-  const locale = enabledLocaleOf(person.locale);
+  // the language the provider gives, if the shop answers in it, else the one of the request
+  const locale = enabledLocaleOf(person.locale) ?? requestLocale ?? null;
 
   let login: OAuthLoginOutcome | { secondStep: SecondStep };
 

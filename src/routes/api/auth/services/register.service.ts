@@ -45,11 +45,13 @@ export async function register({
   userId: guestId,
   acceptedDocumentIds = [],
   newsletter,
+  requestLocale,
 }: RegisterDto): Promise<RegisterResponseDto> {
   const cleanEmail = email.trim().toLowerCase();
   const cleanName = name?.trim() || undefined;
-  // a language the shop does not answer in, or the wrong shape, is dropped, not refused
-  const cleanLocale = enabledLocaleOf(locale) ?? undefined;
+  // a language the shop does not answer in, or the wrong shape, is dropped, not refused; the
+  // language of the request takes its place (src/helpers/locale.ts, requestLocaleOf)
+  const cleanLocale = enabledLocaleOf(locale) ?? requestLocale ?? undefined;
 
   if (!cleanEmail) throw new BadRequestError('EMAIL_REQUIRED');
 

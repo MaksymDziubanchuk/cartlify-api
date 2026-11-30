@@ -71,6 +71,9 @@ export interface OAuthCallbackDto {
   userAgent?: string;
   // the copy of the picture of a new account logs what it could not take
   log: ProviderAvatarLogger;
+  // the language of the request (Accept-Language, src/helpers/locale.ts): a new account takes it
+  // when the provider gives none the shop answers in
+  requestLocale?: string;
 }
 
 export interface RegisterBodyDto {
@@ -80,7 +83,8 @@ export interface RegisterBodyDto {
   role: Role;
   name?: string;
   // a language the shop does not answer in, or the wrong shape, is dropped, not refused: the
-  // confirmation mail still goes, in the language of the shop (src/helpers/locale.js)
+  // account takes the language of the request instead, and with none the confirmation mail goes in
+  // the language of the shop (src/helpers/locale.js)
   locale?: string;
   // the versions of the terms and of the contract in force the person accepts
   acceptedDocumentIds?: number[];
@@ -90,7 +94,10 @@ export interface RegisterBodyDto {
   // the answer of the captcha, checked before the route runs (src/middlewares/requireCaptcha.ts)
   captchaToken: string;
 }
-export type RegisterDto = Omit<RegisterBodyDto, 'captchaToken'>;
+export type RegisterDto = Omit<RegisterBodyDto, 'captchaToken'> & {
+  // the language of the request (Accept-Language), for an account the body gives no language of
+  requestLocale?: string;
+};
 
 export type RegisterResponseDto = UserResponseDto;
 

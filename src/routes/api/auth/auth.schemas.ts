@@ -126,7 +126,8 @@ const setRegisterSchema = {
     'The password is 6 to 64 characters: Latin letters, digits, spaces and ASCII symbols. ' +
     'The name is optional, up to 100 characters. `locale` is optional too, and never refused: a ' +
     'language the shop answers in is saved and the confirmation mail goes in it, anything else ' +
-    "is only dropped and the mail goes in the shop's own language. While a version of the terms " +
+    'is only dropped and the language of the request (`Accept-Language`) is saved instead; with ' +
+    "neither, the mail goes in the shop's own language. While a version of the terms " +
     'or of the contract is in force (GET /api/legal/documents/current), the person accepts ' +
     'every one of them with the registration: `acceptedDocumentIds` names them. `newsletter: true` ' +
     '(the box "Subscribe to the newsletter") is not stored: it only puts `newsletter=1` in the link ' +

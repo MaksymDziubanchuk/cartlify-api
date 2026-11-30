@@ -208,8 +208,9 @@ describe('the request of a context', () => {
   it('carries the address and the browser of the request it is set in', async () => {
     const { tx, queries } = fakeTx();
 
-    await requestContext.run({ ip: '203.0.113.7', userAgent: 'Test browser' }, () =>
-      setUserContext(tx, { userId: 7, role: 'ADMIN' }),
+    await requestContext.run(
+      { ip: '203.0.113.7', userAgent: 'Test browser', acceptLanguage: null },
+      () => setUserContext(tx, { userId: 7, role: 'ADMIN' }),
     );
 
     expect(queries[0]?.sql).toContain("set_config('cartlify.request_ip', ?, true)");

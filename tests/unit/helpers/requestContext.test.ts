@@ -8,7 +8,7 @@ describe('requestContextOf', () => {
   it('takes the address and the browser of a request', () => {
     expect(
       requestContextOf({ ip: '203.0.113.7', headers: { 'user-agent': '  Test browser  ' } }),
-    ).toEqual({ ip: '203.0.113.7', userAgent: 'Test browser' });
+    ).toEqual({ ip: '203.0.113.7', userAgent: 'Test browser', acceptLanguage: null });
   });
 
   it('keeps no empty browser, and 500 signs of a long one', () => {
@@ -26,11 +26,14 @@ describe('currentRequest', () => {
   it('is the request the work runs for, and none outside one', async () => {
     expect(currentRequest()).toBeNull();
 
-    const inside = await requestContext.run({ ip: '198.51.100.1', userAgent: null }, async () => {
-      await Promise.resolve();
-      return currentRequest();
-    });
+    const inside = await requestContext.run(
+      { ip: '198.51.100.1', userAgent: null, acceptLanguage: 'uk' },
+      async () => {
+        await Promise.resolve();
+        return currentRequest();
+      },
+    );
 
-    expect(inside).toEqual({ ip: '198.51.100.1', userAgent: null });
+    expect(inside).toEqual({ ip: '198.51.100.1', userAgent: null, acceptLanguage: 'uk' });
   });
 });
