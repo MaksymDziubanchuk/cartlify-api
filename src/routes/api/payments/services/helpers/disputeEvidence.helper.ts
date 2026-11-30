@@ -4,6 +4,7 @@ import { returnCodeOf } from '@helpers/returns.js';
 import { itemNameOf } from '@routes/api/orders/services/helpers/itemName.helper.js';
 
 import type { DisputeEvidence } from '@providers/payments/types.js';
+import { moneyText } from '@helpers/money.js';
 
 // The draft of the evidence the app puts on a dispute of a payment: what was bought, the delivery (the carrier, the
 // number, when it was sent and delivered), the refunds of the payment (the day, the sum, the number of
@@ -228,16 +229,16 @@ export async function disputeFactsOf(
     orderId: order?.id ?? dispute.orderId,
     late: dispute.late,
     paidAt: dispute.late ? null : (order?.paidAt ?? null),
-    total: !dispute.late && order ? order.total.toFixed(2) : null,
+    total: !dispute.late && order ? moneyText(Number(order.total)) : null,
     currency: dispute.currency,
     items: dispute.late
       ? []
       : (order?.items ?? []).map((item) => ({
           name: itemNameOf(item),
           quantity: item.quantity,
-          unitPrice: item.unitPrice.toFixed(2),
+          unitPrice: moneyText(Number(item.unitPrice)),
         })),
-    deliveryPrice: !dispute.late && delivery ? delivery.price.toFixed(2) : null,
+    deliveryPrice: !dispute.late && delivery ? moneyText(Number(delivery.price)) : null,
     customer: { name: order?.user?.name ?? null, email: order?.user?.email ?? null },
     shipments,
     refunds,

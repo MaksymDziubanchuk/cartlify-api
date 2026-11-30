@@ -1,4 +1,5 @@
 import { rateOf, type ShopCountry, type TaxRuleName } from '@config/shopCountries.js';
+import { amountOfMinor, minorOf } from '@helpers/money.js';
 
 import {
   TAX_PARCEL_LIMIT,
@@ -13,14 +14,15 @@ import {
 
 // The tax of a cart by our own logic, no outside service (docs/taxes.md): one function for every
 // rule a country can have, the numbers and the choices being what root wrote for the countries.
-// Money is counted in cents; the tax is taken out of a line (the price of the line holds it), half
-// up to the cent: tax = price of the line * rate / (100 + rate). A rule without the tax of the
+// Money is counted in its smallest units (cents, or the units of a currency with no cents,
+// src/helpers/money.ts); the tax is taken out of a line (the price of the line holds it), half up to
+// the smallest unit: tax = price of the line * rate / (100 + rate). A rule without the tax of the
 // seller takes it out of the unit price instead (the price is lower, it is no tax), when root asked
 // for that (exportPrice without_seller_vat). The database checks the same arithmetic when the order
 // is confirmed (db/05, order_items_before_ins_upd).
 
-export const centsOf = (amount: number) => Math.round(amount * 100);
-const amountOf = (cents: number) => cents / 100;
+export const centsOf = minorOf;
+const amountOf = amountOfMinor;
 // a rate in hundredths of a percent, a whole number
 const basisOf = (rate: number) => Math.round(rate * 100);
 

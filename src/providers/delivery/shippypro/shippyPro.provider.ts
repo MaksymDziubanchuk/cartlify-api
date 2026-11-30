@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 
 import env from '@config/env.js';
+import { roundMoney } from '@helpers/money.js';
 import { ConflictError, ServiceUnavailableError } from '@utils/errors.js';
 
 import {
@@ -52,8 +53,6 @@ const https = (value: unknown): string | null => {
   return url && /^https:\/\//i.test(url) ? url : null;
 };
 
-const money = (value: number): number => Math.round(value * 100) / 100;
-
 // the words ShippyPro answers a commercial invoice with when the carrier did not take it
 // electronically ("Upload Paperless Failed with error: ...", checked with the test key)
 const PAPERLESS_REFUSED = /^Upload Paperless Failed/i;
@@ -95,7 +94,7 @@ function optionOf(rate: Rate, log: DeliveryLog): DeliveryOption | null {
     carrierName,
     carrierService,
     connection,
-    price: money(price),
+    price: roundMoney(price),
     days: text(rate.delivery_days),
     label: text(rate.carrier_label) ?? carrierName,
   };
@@ -282,7 +281,7 @@ export const shippyProProvider: DeliveryProvider = {
       labelUrl: firstLabel(body.LabelURL) ?? https(found.order.label_pdf_url),
       boxes: boxesOf(null, Math.max(boxes, 1)),
       weightGrams,
-      cost: Number.isFinite(cost) && cost >= 0 ? money(cost) : 0,
+      cost: Number.isFinite(cost) && cost >= 0 ? roundMoney(cost) : 0,
     };
   },
 

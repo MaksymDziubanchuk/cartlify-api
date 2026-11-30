@@ -1,4 +1,5 @@
 import env from '@config/env.js';
+import { moneyText as amountText, roundMoney } from '@helpers/money.js';
 
 import type {
   DeliveryAddress,
@@ -46,8 +47,9 @@ export function parcelsOf(boxes: readonly DeliveryBox[]): Record<string, number>
   }));
 }
 
-// a sum of money in the way TotalValue takes it: digits, a point and the currency ("12.50 EUR")
-const moneyText = (amount: number): string => `${amount.toFixed(2)} ${currency()}`;
+// a sum of money in the way TotalValue takes it: the digits of the currency and its code
+// ("12.50 EUR", "1500 JPY")
+const moneyText = (amount: number): string => `${amountText(amount)} ${currency()}`;
 
 const crossesBorder = (request: DeliveryQuoteRequest): boolean =>
   request.from.country.toUpperCase() !== request.to.country.toUpperCase();
@@ -76,16 +78,13 @@ export function customsOf(lines: readonly DeliveryCustomsLine[]): Record<string,
     Description: line.description.replaceAll('\\', '/').slice(0, 255),
     Weight: kilograms(line.weightGrams),
     Quantity: line.quantity,
-    UnitValue:
-      Math.round(((line.unitValue * line.quantity - line.tax) / line.quantity) * 100) / 100,
+    UnitValue: roundMoney((line.unitValue * line.quantity - line.tax) / line.quantity),
     OriginCountry: line.originCountry.toUpperCase(),
     Currency: currency(),
     HSCode: line.hsCode,
     ...(line.sku ? { SKU: line.sku } : {}),
   }));
 }
-
-const cents = (amount: number): number => Math.round(amount * 100) / 100;
 
 // a day the way the invoice takes it (YYYY-MM-DD)
 const dayOf = (at: Date): string => at.toISOString().slice(0, 10);
@@ -113,7 +112,7 @@ export function crossBorderInvoiceOf(
 ): Record<string, unknown> {
   const lines = request.customs ?? [];
   const goods = lines.map((line) => {
-    const net = cents(line.unitValue * line.quantity - line.tax);
+    const net = roundMoney(line.unitValue * line.quantity - line.tax);
     return {
       ParcelCount: request.boxes.length,
       Description: line.description.replaceAll('\\', '/').slice(0, 255),
@@ -121,8 +120,8 @@ export function crossBorderInvoiceOf(
       CountryOfOrigin: line.originCountry.toUpperCase(),
       Quantity: line.quantity,
       Weight: kilograms(line.weightGrams * line.quantity),
-      UnitValue: cents(net / line.quantity),
-      GstPaid: cents(line.tax),
+      UnitValue: roundMoney(net / line.quantity),
+      GstPaid: roundMoney(line.tax),
       SubTotalValue: net,
     };
   });
@@ -137,8 +136,8 @@ export function crossBorderInvoiceOf(
     OrderReference: request.reference,
     TotalLineItems: goods.length,
     TotalWeight: kilograms(request.boxes.reduce((sum, box) => sum + box.weightGrams, 0)),
-    TotalAmount: cents(goods.reduce((sum, line) => sum + line.SubTotalValue, 0)),
-    TotalGst: cents(goods.reduce((sum, line) => sum + line.GstPaid, 0)),
+    TotalAmount: roundMoney(goods.reduce((sum, line) => sum + line.SubTotalValue, 0)),
+    TotalGst: roundMoney(goods.reduce((sum, line) => sum + line.GstPaid, 0)),
     InvoiceType: 'Commercial',
     InvoiceNumber: request.invoice.number,
     CountryOfExportDestination: request.to.country.toUpperCase(),
