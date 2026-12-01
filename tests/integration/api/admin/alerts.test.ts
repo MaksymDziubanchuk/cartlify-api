@@ -374,6 +374,7 @@ describe('GET /api/admin/alerts', () => {
   it('counts nothing of a kind with numbers until the actor writes them: the server gives none', async () => {
     const fresh = await createUser({ role: 'ADMIN' });
     userIds.push(fresh.id);
+    await createProduct({ price: 10, stock: 5 });
 
     const before = await alertOf(fresh, 'low_stock');
     await setThreshold(fresh, 'low_stock', 100_000);
