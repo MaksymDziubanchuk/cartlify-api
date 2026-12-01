@@ -50,7 +50,7 @@
     "@fastify/rate-limit": "^11.2.1",
     "@fastify/swagger": "^9.9.2",
     "@fastify/swagger-ui": "^6.1.2",
-    "@fastify/websocket": "^11.3.4",
+    "@fastify/websocket": "^11.3.8",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "ajv": "^8.20.0",
