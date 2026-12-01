@@ -137,8 +137,8 @@ export interface ReturnDto {
       note: string | null;
     } | null;
   };
-  // what was done with the statement, the lines of the journal of the admins that name it, oldest
-  // first
+  // the steps of the statement, whoever took them (the journal of the statements), oldest first; the
+  // system has no actor and no role
   history: Array<{
     id: number;
     createdAt: string;

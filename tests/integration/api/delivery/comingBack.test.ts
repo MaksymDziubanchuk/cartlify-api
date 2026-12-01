@@ -21,6 +21,7 @@ import { deliveryHarness } from '../../../helpers/providers.js';
 import { resetShopSettings, setShopSettings } from '../../../helpers/shopSettings.js';
 
 import type { DeliveryEventKind } from '@providers/delivery/index.js';
+import { journalsOf, stepOf } from '../../../helpers/returnLog.js';
 
 // the parcels that do not reach the buyer (decisions 16, 17 and 21 of the delivery, scenarios 31 to
 // 35): one going back without a reason, back at the shop or lost waits for the admin, who tells the
@@ -326,21 +327,14 @@ describe('a parcel that goes back to the shop', () => {
     ]);
     expect(mails.filter((mail) => mail.to.includes(buyer.email))).toHaveLength(1);
     // the statement is the work of the system: a line of the system log, beside the one of the parcel
-    const made = await asAdmin((tx) =>
-      tx.systemLog.findMany({
-        where: { entityType: 'order', entityId: orderId, event: 'return.system_create' },
-        select: { source: true, meta: true },
-      }),
-    );
-    expect(made).toEqual([
-      {
-        source: 'delivery.webhook',
-        meta: [
-          { field: 'returnId', old: null, new: expect.any(Number) },
-          { field: 'reason', old: null, new: 'refused' },
-        ],
-      },
+    const journals = await journalsOf(orderId);
+    expect(journals.system).toEqual([
+      ['return.system_create', 'delivery.webhook', ['return.create']],
     ]);
+    expect(stepOf(journals.steps, 'return.create')).toMatchObject({
+      actorId: null,
+      said: { source: 'system', reason: 'refused' },
+    });
 
     // the same event again: nothing more
     await refusedBy(parcels[0]!, paidAt);
@@ -404,19 +398,14 @@ describe('an order whose parcels end differently', () => {
 
     expect(res.statusCode).toBe(201);
     expect(await statusOf(orderId)).toBe('delivered');
-    // the delivery is the step of the admin: the line of the statement says so, no other line
-    const lines = await asAdmin((tx) =>
-      tx.adminAuditLog.findMany({
-        where: { entityType: 'order', entityId: orderId, event: 'return.create' },
-        select: { actorId: true, meta: true },
-      }),
-    );
-    expect(lines).toEqual([
-      expect.objectContaining({
-        actorId: admin.id,
-        meta: expect.arrayContaining([{ field: 'status', old: 'shipped', new: 'delivered' }]),
-      }),
+    // the delivery is a step of the statement the admin made, in the one line of it
+    const journals = await journalsOf(orderId);
+    expect(journals.admin).toEqual([
+      ['return.create', admin.id, ['return.create', 'return.order_status']],
     ]);
+    expect(stepOf(journals.steps, 'return.order_status').said).toEqual({
+      status: ['shipped', 'delivered'],
+    });
 
     // the buyer reads that the money of the lost mug comes back, and that the lamp is delivered,
     // the mug in the return, never why

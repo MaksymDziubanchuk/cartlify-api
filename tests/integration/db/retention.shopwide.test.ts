@@ -21,6 +21,7 @@ import {
   type TestProduct,
   type TestUser,
 } from '../../helpers/factories.js';
+import { stepsIn } from '../../helpers/returnLog.js';
 import { cancelAndRefundIn, publishContractIn, refundReturnIn } from '../../helpers/returns.js';
 import { invoicedOrderOf, invoiceShopOf, receiptMomentOf } from '../../helpers/dbTaxDocuments.js';
 import { asDbSession, inSuperuserTx } from '../../helpers/ownerDb.js';
@@ -1054,13 +1055,8 @@ describe('cartlify.cleanup_return_addresses', () => {
   // the journals are never cleaned as a whole: what they keep of the request of the buyer (or of
   // the form) for a statement goes with the address of the statement; the lines of the admins stay
   it('empties the address and the browser the journals keep of what the buyer did, the lines of the admins stay', async () => {
-    const logLine = async (
-      db: DbSession,
-      orderId: number,
-      returnId: number,
-      who: { role: 'USER' | 'ADMIN'; id: number },
-    ) => {
-      await db.as(who.role === 'USER' ? { role: 'ADMIN' } : adminActor());
+    const logLine = async (db: DbSession, orderId: number, returnId: number) => {
+      await db.as(adminActor());
       await db.rows(
         `select set_config('cartlify.request_ip', $1, true), set_config('cartlify.request_user_agent', $2, true)`,
         REQUEST_IP,
@@ -1068,11 +1064,10 @@ describe('cartlify.cleanup_return_addresses', () => {
       );
       await db.rows(
         `select 1 as done from cartlify.log_admin_action(
-           $1::int, $2::cartlify."Role", 'order'::cartlify."AuditEntityType", $3::int,
-           'OTHER'::cartlify."AuditAction", 'return.create', $4::jsonb
+           $1::int, 'ADMIN'::cartlify."Role", 'order'::cartlify."AuditEntityType", $2::int,
+           'OTHER'::cartlify."AuditAction", 'return.create', $3::jsonb
          )`,
-        who.id,
-        who.role,
+        admin.id,
         orderId,
         JSON.stringify([{ field: 'returnId', old: null, new: returnId }]),
       );
@@ -1087,6 +1082,11 @@ describe('cartlify.cleanup_return_addresses', () => {
         );
       return {
         audit: await lines('admin_audit_log', `"entityType" = 'order' and "entityId" = $1`),
+        steps: await lines(
+          'return_log',
+          `"returnId" in (select id from cartlify.returns where "orderId" = $1)
+           and event in ('return.create', 'return.refund')`,
+        ),
         stock: await lines('stock_log', `"orderId" = $1 and event = 'stock.return'`),
         money: await lines('money_log', `"orderId" = $1 and "returnId" is not null`),
       };
@@ -1102,8 +1102,7 @@ describe('cartlify.cleanup_return_addresses', () => {
         basis: 'withdrawal',
         reason: null,
       });
-      await logLine(db, orderId, returnId, { role: 'USER', id: buyer.id });
-      await logLine(db, orderId, returnId, { role: 'ADMIN', id: admin.id });
+      await logLine(db, orderId, returnId);
       // the money starts in the request of the buyer (the system, for the withdrawal) and fails;
       // an admin sends it again and it goes
       await db.as(asSystem());
@@ -1126,11 +1125,14 @@ describe('cartlify.cleanup_return_addresses', () => {
 
     const kept = { ip: REQUEST_IP, userAgent: REQUEST_AGENT };
     const emptied = { ip: null, userAgent: null };
+    // the statement of the buyer, then the transfer of the system and the one of the admin
+    const others = [
+      { role: null, ...emptied },
+      { role: 'ADMIN', ...emptied },
+    ];
     expect(result.before).toEqual({
-      audit: [
-        { role: 'USER', ...kept },
-        { role: 'ADMIN', ...kept },
-      ],
+      audit: [{ role: 'ADMIN', ...kept }],
+      steps: [{ role: 'USER', ...kept }, ...others],
       stock: [{ role: 'USER', ...kept }],
       // the transfer of the system and its failure, then the transfer of the admin
       money: [
@@ -1140,10 +1142,8 @@ describe('cartlify.cleanup_return_addresses', () => {
       ],
     });
     expect(result.after).toEqual({
-      audit: [
-        { role: 'USER', ...emptied },
-        { role: 'ADMIN', ...kept },
-      ],
+      audit: [{ role: 'ADMIN', ...kept }],
+      steps: [{ role: 'USER', ...emptied }, ...others],
       stock: [{ role: 'USER', ...emptied }],
       money: [
         { role: null, ...emptied },
@@ -1408,6 +1408,28 @@ describe('cartlify.cleanup_return_personal', () => {
         { field: 'description', old: null, new: 'Another statement' },
       ],
     ]);
+  });
+
+  it('makes the notes in the journal of the statement anonymous, the steps and the other statements stay', async () => {
+    const result = await inRoundedTx(async (db) => {
+      await publishPolicy(db, { returnPersonal: 1 });
+      const full = await fullStatement(db);
+      const open = await openStatement(db);
+      const read = async () => ({ full: await stepsIn(db, full), open: await stepsIn(db, open) });
+      const before = await read();
+
+      await cleanup(db, 'cleanup_return_personal');
+      return { before, after: await read() };
+    });
+
+    const noted = result.before.full.filter((step) => 'note' in step.said);
+    expect(noted.map((step) => step.event)).toEqual(['return.amount_lower', 'return.close']);
+    expect(result.after).toEqual({
+      open: result.before.open,
+      full: result.before.full.map((step) =>
+        'note' in step.said ? { ...step, said: { ...step.said, note: 'anonymized' } } : step,
+      ),
+    });
   });
 
   it('makes up only the notes that are there: a parcel without a number and a statement without a note get none', async () => {

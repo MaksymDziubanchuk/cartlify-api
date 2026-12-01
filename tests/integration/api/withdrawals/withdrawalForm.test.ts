@@ -23,6 +23,7 @@ import { watchMail } from '../../../helpers/mail.js';
 import { placeOrderOf } from '../../../helpers/orders.js';
 import { moveClock, placePaidOrderOf } from '../../../helpers/payments.js';
 import { refundsOf, withStripeOutOfReach } from '../../../helpers/stripe.js';
+import { journalsOf, stepOf } from '../../../helpers/returnLog.js';
 
 // the public form of withdrawal, for a buyer with no account to sign in to or without the mail at
 // hand: POST /api/withdrawals/route says where the link of a mail leads, POST /api/withdrawals makes
@@ -264,18 +265,26 @@ describe('POST /api/withdrawals with the code of the order', () => {
     expect(notice.text).not.toContain('See your order');
     expect(own.some((mail) => mail.subject.includes('is closed'))).toBe(true);
 
-    // the log names the buyer of the order for the statement and for the money it sent at once:
-    // nobody was signed in, the request was the buyer's
-    const events = await asAdmin((tx) =>
-      tx.adminAuditLog.findMany({
-        where: { entityType: 'order', entityId: orderId },
-        select: { event: true, actorId: true, actorRole: true },
-      }),
-    );
-    expect(events).toEqual([
-      { event: 'return.create', actorId: buyer.id, actorRole: 'USER' },
-      { event: 'return.refund', actorId: buyer.id, actorRole: 'USER' },
+    // every step is of the buyer of the order, the money it sent at once too: nobody was signed in,
+    // the request was the buyer's
+    const journals = await journalsOf(orderId);
+    expect(journals).toMatchObject({ admin: [], system: [] });
+    expect(journals.steps.map((step) => step.event)).toEqual([
+      'return.create',
+      'return.receive',
+      'return.order_status',
+      'return.refund',
+      'return.refund_settled',
+      'return.finish',
     ]);
+    for (const step of journals.steps) {
+      expect(step).toMatchObject({
+        actorId: buyer.id,
+        actorRole: 'USER',
+        ip: expect.any(String),
+        userAgent: expect.any(String),
+      });
+    }
     const money = await asAdmin((tx) =>
       tx.moneyLog.findMany({
         where: { orderId, event: 'money.refund' },
@@ -600,18 +609,23 @@ describe('a statement of the buyer takes over the units of one without the code'
       expect(changed[0]!.html).not.toContain(part);
     }
 
-    // the line of the new statement names the statement it took the units from
-    const [line] = await asAdmin((tx) =>
-      tx.adminAuditLog.findMany({
-        where: { entityType: 'order', entityId: orderId, event: 'return.create' },
-        orderBy: { id: 'desc' },
-        take: 1,
-        select: { meta: true },
-      }),
-    );
-    expect(line!.meta).toEqual(
-      expect.arrayContaining([{ field: 'takenFrom', old: null, new: [manual!.id] }]),
-    );
+    // both statements tell of the units, the one that gave them up is over
+    const admin = await createUser({ role: 'ADMIN' });
+    userIds.push(admin.id);
+    const manualCard = await app.inject({
+      method: 'GET',
+      url: `/api/returns/${manual!.id}`,
+      headers: { cookie: accessCookie(admin) },
+    });
+    expect(manualCard.json().history.map((line: { event: string }) => line.event)).toEqual([
+      'return.create',
+      'return.units_taken',
+      'return.finish',
+    ]);
+    const { steps } = await journalsOf(orderId);
+    expect(stepOf(steps, 'return.units_added').said).toMatchObject({
+      items: [{ fromReturnId: manual!.id }],
+    });
   });
 
   it('takes the units the account names and leaves the rest open; the buyer sees them free', async () => {
@@ -918,7 +932,7 @@ describe('POST /api/withdrawals/proof', () => {
     return { orderId, returnId: statement!.id };
   }
 
-  it('keeps the words of the form and the number of the parcel out of the journal of the admins', async () => {
+  it('keeps the words of the form and the number of the parcel out of the journals', async () => {
     const { orderId } = await order(1, 'shipped');
     await form(
       filled(orderId, { code: withdrawalCodeOf(orderId), description: 'Bought it twice.' }),
@@ -926,16 +940,11 @@ describe('POST /api/withdrawals/proof', () => {
     const [statement] = await statementsOf(orderId);
     await proof(parcel(orderId, statement!.id, { trackingNumber: 'JD0146000777' }));
 
-    const lines = await asAdmin((tx) =>
-      tx.adminAuditLog.findMany({
-        where: { entityType: 'order', entityId: orderId },
-        select: { event: true, meta: true },
-        orderBy: { id: 'asc' },
-      }),
-    );
+    const { steps, admin: adminLines } = await journalsOf(orderId);
 
-    expect(lines.map((line) => line.event)).toEqual(['return.create', 'return.proof_provide']);
-    const text = JSON.stringify(lines);
+    expect(adminLines).toEqual([]);
+    expect(steps.map((step) => step.event)).toEqual(['return.create', 'return.proof_provide']);
+    const text = JSON.stringify(steps);
     expect(text).not.toContain('Bought it twice.');
     expect(text).not.toContain('JD0146000777');
     expect(text).not.toContain('track.example.com');
@@ -953,13 +962,12 @@ describe('POST /api/withdrawals/proof', () => {
       proofTrackingNumber: 'JD0146000123',
       proofTrackingUrl: 'https://track.example.com/JD0146000123',
     });
-    const events = await asAdmin((tx) =>
-      tx.adminAuditLog.findMany({
-        where: { entityType: 'order', entityId: orderId, event: 'return.proof_provide' },
-        select: { actorId: true, actorRole: true },
-      }),
-    );
-    expect(events).toEqual([{ actorId: buyer.id, actorRole: 'USER' }]);
+    const { steps } = await journalsOf(orderId);
+    expect(stepOf(steps, 'return.proof_provide')).toMatchObject({
+      actorId: buyer.id,
+      actorRole: 'USER',
+      ip: expect.any(String),
+    });
   });
 
   it('writes the parcel again until the shop confirms it', async () => {

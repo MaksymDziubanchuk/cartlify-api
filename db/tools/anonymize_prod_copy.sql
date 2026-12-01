@@ -128,6 +128,11 @@ BEGIN
       ('system_log', 'entityId'), ('system_log', 'action'), ('system_log', 'event'),
       ('system_log', 'meta'), ('system_log', 'outcome'), ('system_log', 'errorCode'),
       ('system_log', 'count'), ('system_log', 'createdAt'),
+      -- the journal of the statements: the address and the browser of the buyer and the notes of
+      -- root go below; the rest is ids, codes and states
+      ('return_log', 'id'), ('return_log', 'returnId'), ('return_log', 'actorId'),
+      ('return_log', 'actorRole'), ('return_log', 'event'), ('return_log', 'meta'),
+      ('return_log', 'ip'), ('return_log', 'userAgent'), ('return_log', 'createdAt'),
       -- the stock log is the admin log of the stock: the address and the browser of the request go
       ('stock_log', 'id'), ('stock_log', 'actorId'), ('stock_log', 'actorRole'),
       ('stock_log', 'productId'), ('stock_log', 'variantId'), ('stock_log', 'event'),
@@ -476,6 +481,17 @@ SET
 WHERE ip IS NOT NULL
   OR "userAgent" IS NOT NULL;
 
+-- the journal of the statements: the address and the browser of the buyer go, the notes of root
+-- become the word anonymized, as the terms of the privacy policy make them
+UPDATE cartlify.return_log
+SET
+  ip = NULL,
+  "userAgent" = NULL,
+  meta = cartlify.audit_meta_anonymized(meta)
+WHERE ip IS NOT NULL
+  OR "userAgent" IS NOT NULL
+  OR meta IS DISTINCT FROM cartlify.audit_meta_anonymized(meta);
+
 ------------------------------------------------------------
 -- 6. CHECK
 ------------------------------------------------------------
@@ -622,6 +638,15 @@ BEGIN
       SELECT 1
       FROM cartlify.stock_log
       WHERE ip IS NOT NULL OR "userAgent" IS NOT NULL
+    )
+    UNION ALL
+    SELECT 'return_log'
+    WHERE EXISTS (
+      SELECT 1
+      FROM cartlify.return_log
+      WHERE ip IS NOT NULL
+        OR "userAgent" IS NOT NULL
+        OR meta IS DISTINCT FROM cartlify.audit_meta_anonymized(meta)
     )
     UNION ALL
     SELECT 'admin_audit_log changes of orders'

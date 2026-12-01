@@ -1,6 +1,6 @@
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
-import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
+import { writeReturnAuditLog } from '@db/returnLog.helper.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import { InternalError } from '@utils/errors.js';
 
@@ -32,28 +32,15 @@ export async function confirmReturnProof({
       const card = await readReturnCard(db, returnId, actorRole);
       if (!card) throw new InternalError({ reason: 'RETURN_NOT_FOUND_AFTER_PROOF' });
 
-      await writeAdminAuditLog(db, {
+      await writeReturnAuditLog(db, {
         actorId,
         actorRole,
-        entityType: 'order',
-        entityId: card.orderId,
-        action: 'OTHER',
+        orderId: card.orderId,
+        returnId,
         event: 'return.proof_confirm',
-        changes: [
-          { field: 'returnId', old: null, new: returnId },
-          {
-            field: 'proofConfirmedAt',
-            old: null,
-            new: card.parcels.find((parcel) => parcel.direction === 'to_shop')?.confirmedAt ?? null,
-          },
-          // who paid the carrier, as the admin said it
-          ...(buyerPaid !== undefined ? [{ field: 'buyerPaid', old: null, new: buyerPaid }] : []),
-          ...(cost !== undefined ? [{ field: 'cost', old: null, new: cost }] : []),
-        ],
       });
 
-      // the card again: its history ends with the line just written
-      return (await readReturnCard(db, returnId, actorRole))!;
+      return card;
     });
   } catch (err) {
     throw returnErrorOf(err);

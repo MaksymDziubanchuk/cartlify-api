@@ -56,7 +56,12 @@ const returnExample = {
       event: 'return.create',
       actorRole: 'ADMIN',
       actor: person,
-      changes: [{ field: 'returnId', old: null, new: 12 }],
+      changes: [
+        { field: 'source', old: null, new: 'admin' },
+        { field: 'basis', old: null, new: 'other' },
+        { field: 'reason', old: null, new: 'defect' },
+        { field: 'items', old: null, new: [{ itemId: 21, orderItemId: 71, quantity: 2 }] },
+      ],
     },
   ],
   parcels: [],
@@ -372,8 +377,8 @@ const postRefundSchema = {
     '`pending`: the provider tells the end by its event, and a worker asks again with the same ' +
     'key. A refund the provider refuses leaves the rows `failed` with `refundFailure`, and the ' +
     'request still answers 200: the card says what to do. When the money is sent the buyer is ' +
-    'mailed. The journal of the admins gets `return.refund` with the lines of the money ' +
-    'journal (`moneyLogIds`). The answer is the card of the statement.',
+    'mailed. The steps go to the log of the statements with the lines of the money journal ' +
+    '(`moneyLogIds`), and the admin log gets `return.refund`, which names them. The answer is the card of the statement.',
 
   params: { $ref: 'returnsParamsSchema#', examples: [paramsExample] },
   body: { $ref: 'returnsRefundBodySchema#', examples: [refundBodyExample] },
@@ -501,8 +506,8 @@ const postRefundOutsideSchema = {
     'delivery) covers its part first: only the rest went outside the app. The money is ' +
     'written into the money journal in parts (the goods, the delivery that goes with the rows, ' +
     'the deduction: what failed transfers meant to take and `returnShippingDeduction`, the way ' +
-    'back, what is covered), the journal of the admins gets `return.refund_outside` with the lines ' +
-    '(`moneyLogIds`). The buyer is mailed. The answer is the card of the statement.',
+    'back, what is covered), the step goes to the log of the statements with the lines ' +
+    '(`moneyLogIds`), and the admin log gets `return.refund_outside`, which names it. The buyer is mailed. The answer is the card of the statement.',
 
   params: { $ref: 'returnsParamsSchema#', examples: [paramsExample] },
   body: { $ref: 'returnsRefundOutsideBodySchema#', examples: [refundOutsideBodyExample] },

@@ -17,6 +17,7 @@ import {
   type PaymentRefundMailLogger,
 } from './paymentRefundMails.helper.js';
 import { mailLateRefundSent, settleMoneyRefund } from './settleMoneyRefund.helper.js';
+import { writeSystemStatementLog } from '@routes/api/returns/services/helpers/systemStatementLog.helper.js';
 import { cancelBySystem } from './systemCancel.helper.js';
 
 import type {
@@ -25,6 +26,7 @@ import type {
   RefundFailure,
 } from '@providers/payments/types.js';
 import type { StartedRefund } from '@routes/api/returns/services/helpers/returnRefund.helper.js';
+import { returnLogIds, takeReturnSteps } from '@db/returnLog.helper.js';
 import { writeSystemLog } from '@db/systemLog.helper.js';
 
 // The refunds made by hand in the dashboard of the provider. The provider tells of one with the
@@ -267,8 +269,22 @@ async function shareWhole(lineId: number, log: PaymentRefundMailLogger): Promise
       await setAdminContext(db);
       await db.$executeRawUnsafe(`SET LOCAL lock_timeout = '1500ms'`);
       const [row] = await db.$queryRaw<
-        { shared: { covered: { returnId: number; itemIds: number[] }[] } | null }[]
+        {
+          shared: { orderId: number; covered: { returnId: number; itemIds: number[] }[] } | null;
+        }[]
       >(Prisma.sql`select cartlify.share_money_line(${lineId}::int) as shared`);
+
+      // the line of the refund is written before, in its own step: it cannot name these
+      const steps = await takeReturnSteps(db);
+      if (row?.shared && steps.length > 0) {
+        await writeSystemLog(db, {
+          entityType: 'order',
+          entityId: row.shared.orderId,
+          action: 'PAYMENT_CHANGE',
+          event: 'payment.hand_refund_shared',
+          changes: [{ field: 'moneyLogIds', old: null, new: [lineId] }, ...returnLogIds(steps)],
+        });
+      }
       return row?.shared?.covered ?? [];
     }, TX_OPTIONS);
   } catch (err) {
@@ -321,14 +337,13 @@ async function cancelIfAllBack(
       });
       const owed = rows.some((row) => row.money === 'not_refunded' || row.money === 'failed');
 
-      return {
-        returnId,
-        itemIds: rows.map((row) => row.id),
-        // the line of the cancel of the system names the statement; its transfer is the same step
-        started: owed
-          ? await beginReturnTransfer(db, { returnId, actor: null, inLineOfCaller: true })
-          : null,
-      };
+      // its transfer is a part of the cancel: one line of the system log names all their steps
+      const started = owed
+        ? await beginReturnTransfer(db, { returnId, actor: null, inLineOfCaller: true })
+        : null;
+      await writeSystemStatementLog(db, orderId, returnId);
+
+      return { returnId, itemIds: rows.map((row) => row.id), started };
     }, TX_OPTIONS);
   } catch (err) {
     // the refunds stay as they are, the order held: root decides on it

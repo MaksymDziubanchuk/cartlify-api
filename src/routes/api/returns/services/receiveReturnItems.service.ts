@@ -1,6 +1,6 @@
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
-import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
+import { writeReturnAuditLog } from '@db/returnLog.helper.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import { InternalError } from '@utils/errors.js';
 
@@ -39,36 +39,15 @@ export async function receiveReturnItems({
       const card = await readReturnCard(db, returnId, actorRole);
       if (!card) throw new InternalError({ reason: 'RETURN_NOT_FOUND_AFTER_RECEIVE' });
 
-      await writeAdminAuditLog(db, {
+      await writeReturnAuditLog(db, {
         actorId,
         actorRole,
-        entityType: 'order',
-        entityId: card.orderId,
-        action: 'OTHER',
+        orderId: card.orderId,
+        returnId,
         event: 'return.receive',
-        changes: [
-          { field: 'returnId', old: null, new: returnId },
-          { field: 'results', old: null, new: results },
-          // the parcel confirmed in the same step: who paid the carrier, and the carrier of a parcel
-          // written now; never its number or link (they lead to the person)
-          ...(parcel
-            ? [
-                {
-                  field: 'parcel',
-                  old: null,
-                  new: {
-                    buyerPaid: parcel.buyerPaid ?? null,
-                    cost: parcel.cost ?? null,
-                    carrier: parcel.carrier ?? null,
-                  },
-                },
-              ]
-            : []),
-        ],
       });
 
-      // the card again: its history ends with the line just written
-      return (await readReturnCard(db, returnId, actorRole))!;
+      return card;
     });
   } catch (err) {
     throw returnErrorOf(err);

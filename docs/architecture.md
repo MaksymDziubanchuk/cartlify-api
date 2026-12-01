@@ -56,7 +56,7 @@ Cartlify/
 ├── src/
 │   ├── config/                 # env and service configs, the shop settings module, i18next (src/locales/*.json)
 │   ├── locales/                # one dictionary file per language the server answers in (en.json, uk.json, es.json)
-│   ├── db/                     # Prisma client and transactions, DB actor context, admin log and system log writers, names of variants, expired stock, cost of the last delivery
+│   ├── db/                     # Prisma client and transactions, DB actor context, admin log and system log writers, whom the system works for and the links to the return log, names of variants, expired stock, cost of the last delivery
 │   ├── helpers/                # shared helpers / normalizers (fields of variants, characteristics, parties, the filter by characteristics, locale)
 │   ├── jobs/                   # commands run on a schedule, not by a request: the pass of the newsletters (npm run newsletter:run)
 │   ├── middlewares/            # auth, RBAC, logging, error handling, id validation

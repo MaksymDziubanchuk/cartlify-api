@@ -133,6 +133,10 @@ BEGIN
   PERFORM set_config('cartlify.user_id',  '', true);
   PERFORM set_config('cartlify.guest_id', '', true);
 
+  -- whom the system works for is said after the context it is for (log_return_step)
+  PERFORM set_config('cartlify.works_for', '', true);
+  PERFORM set_config('cartlify.works_for_buyer', '', true);
+
   IF p_role = 'GUEST' THEN
     PERFORM set_config('cartlify.guest_id', COALESCE(p_guest_id::text, ''), true);
   ELSE
@@ -3846,6 +3850,112 @@ END;
 $$;
 
 ------------------------------------------------------------
+-- RETURN LOG
+------------------------------------------------------------
+
+-- The changes of a line of the journal of the statements from a list of [field, new] or
+-- [field, old, new]: a list of { field, old, new } in the same order, without the fields that say
+-- nothing (a new value that is null or an empty list). Internal step.
+CREATE OR REPLACE FUNCTION cartlify.return_step_meta (p_fields jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
+  SELECT COALESCE(
+    jsonb_agg(
+      jsonb_build_object(
+        'field', f.value -> 0,
+        'old', CASE WHEN jsonb_array_length(f.value) = 3 THEN f.value -> 1 END,
+        'new', f.value -> -1
+      )
+      ORDER BY f.n
+    ) FILTER (WHERE f.value -> -1 NOT IN ('null'::jsonb, '[]'::jsonb)),
+    '[]'::jsonb
+  )
+  FROM jsonb_array_elements(p_fields) WITH ORDINALITY AS f (value, n)
+$$;
+
+-- Writes a line of the journal of the statements of return: a step of one statement (p_event, see
+-- src/config/journalEvents.ts) and what it was (p_meta, a list of { field, old, new },
+-- RETURN_LOG_CHANGES_NOT_ARRAY otherwise); returns its id. A step of several statements is a line
+-- of each, with what happened to it. What another journal keeps is not copied: a movement of money
+-- is named by its lines of the money journal (moneyLogIds), the goods that moved by the row of the
+-- statement the stock journal names; the words of the buyer and the number of a parcel stay on the
+-- statement and the parcel.
+-- The author is who started the step: the actor of the context; in the context of the system, the
+-- person it works for (cartlify.works_for, the id of an account the app sets for the transaction
+-- after the context: the buyer of the order for the public form, the person whose step sends money
+-- by itself), with the role of the account, or USER when the person is there as the buyer of the
+-- order (cartlify.works_for_buyer); nobody when the system works by itself. These settings are a
+-- record only: no policy and no right reads them, and the next context empties them. The address and
+-- the browser of the request are kept in a line of the buyer only, the ones of an admin or root are
+-- in the admin log. The id, the statement and the event of the line are added to the list of the
+-- transaction (cartlify.return_steps), from which the app names the lines in the line of the action
+-- in the admin or the system log. Internal step: runs with the rights of the caller, and the policy
+-- of the journal (return_log_insert_owner, db/03) lets only the functions that run as the owner
+-- write; the app has no execute right (db/01). Every function that takes a step of a statement calls
+-- it in the same transaction.
+CREATE OR REPLACE FUNCTION cartlify.log_return_step (
+  p_return_id integer,
+  p_event text,
+  p_meta jsonb
+) RETURNS integer LANGUAGE plpgsql
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_id    integer;
+  v_actor integer := cartlify.current_actor_id();
+  v_role  cartlify."Role";
+  v_for   text := current_setting('cartlify.works_for', true);
+BEGIN
+  IF p_meta IS NULL OR jsonb_typeof(p_meta) <> 'array' THEN
+    RAISE EXCEPTION 'RETURN_LOG_CHANGES_NOT_ARRAY'
+      USING HINT = 'expected an array of {field, old, new} objects';
+  END IF;
+
+  IF v_actor IS NOT NULL THEN
+    v_role := cartlify.current_actor_role();
+  ELSIF cartlify.is_system() AND v_for ~ '^[1-9][0-9]{0,9}$' THEN
+    SELECT
+      u.id,
+      CASE
+        WHEN current_setting('cartlify.works_for_buyer', true) = 'true' THEN 'USER'::cartlify."Role"
+        ELSE u.role
+      END
+    INTO v_actor, v_role
+    FROM cartlify.users AS u
+    WHERE u.id = v_for::bigint;
+  END IF;
+
+  -- the id first: a buyer does not read the journal, so the insert cannot give it back
+  v_id := nextval(pg_get_serial_sequence('cartlify.return_log', 'id'));
+
+  INSERT INTO cartlify.return_log (
+    id, "returnId", "actorId", "actorRole", event, meta, ip, "userAgent", "createdAt"
+  )
+  VALUES (
+    v_id,
+    p_return_id,
+    v_actor,
+    v_role,
+    p_event,
+    p_meta,
+    CASE WHEN v_role = 'USER' THEN nullif(current_setting('cartlify.request_ip', true), '') END,
+    CASE WHEN v_role = 'USER' THEN nullif(current_setting('cartlify.request_user_agent', true), '') END,
+    now() AT TIME ZONE 'UTC'
+  );
+
+  PERFORM set_config(
+    'cartlify.return_steps',
+    (
+      COALESCE(nullif(current_setting('cartlify.return_steps', true), ''), '[]')::jsonb
+      || jsonb_build_array(jsonb_build_object('id', v_id, 'returnId', p_return_id, 'event', p_event))
+    )::text,
+    true
+  );
+
+  RETURN v_id;
+END;
+$$;
+
+------------------------------------------------------------
 -- SYSTEM LOG
 ------------------------------------------------------------
 
@@ -4151,6 +4261,21 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION cartlify.cleanup_return_log (p_keep_days integer) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_since timestamp := cartlify.journal_cleanup_since(p_keep_days);
+  v_count integer;
+BEGIN
+  DELETE FROM cartlify.return_log AS l WHERE l."createdAt" < v_since;
+
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION cartlify.cleanup_person_access_log (p_keep_days integer) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
 SET
   search_path = cartlify,
@@ -4441,9 +4566,10 @@ END;
 $$;
 
 -- Empties the address and the browser of the closed statements of return whose term has passed;
--- the statement stays whole. The journals go with it: the lines of the journal of the admins, of
--- the stock log and of the money journal that the buyer or the form caused for the statement (the
--- request was theirs) lose the address and the browser too, the lines of the admins keep theirs.
+-- the statement stays whole. The journals go with it: the lines of the buyer in the journal of the
+-- statements, and the lines of the stock log and of the money journal that the buyer or the form
+-- caused for the statement (the request was theirs) lose the address and the browser too, the lines
+-- of the admins keep theirs.
 -- The term counts from the closing of the statement. Returns how many statements it emptied.
 CREATE OR REPLACE FUNCTION cartlify.cleanup_return_addresses () RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
 SET
@@ -4472,19 +4598,15 @@ BEGIN
   -- the lines a journal still keeps of the request of the buyer or of the form for such a statement
   -- (a line in the name of the buyer, or of the system for the form), also of a statement emptied
   -- before
-  UPDATE cartlify.admin_audit_log AS a
+  UPDATE cartlify.return_log AS l
   SET
     ip = NULL,
     "userAgent" = NULL
   FROM cartlify.returns AS r
-  WHERE r."closedAt" IS NOT NULL
+  WHERE l."returnId" = r.id
+    AND r."closedAt" IS NOT NULL
     AND r."closedAt" <= v_now - make_interval(days => v_floor - 1)
-    AND a."entityType" = 'order'
-    AND a."entityId" = r."orderId"
-    AND a.meta @> jsonb_build_array(jsonb_build_object('field', 'returnId', 'new', r.id))
-    AND a."actorRole" IS DISTINCT FROM 'ADMIN'
-    AND a."actorRole" IS DISTINCT FROM 'ROOT'
-    AND (a.ip IS NOT NULL OR a."userAgent" IS NOT NULL)
+    AND (l.ip IS NOT NULL OR l."userAgent" IS NOT NULL)
     AND cartlify.retention_due ('retentionReturnAddressesDays', r."createdAt", r."closedAt", v_now);
 
   UPDATE cartlify.stock_log AS l
@@ -4526,7 +4648,9 @@ $$;
 -- was sent outside the app, with the way back paid back) become made up, and the words of
 -- the provider about a failed transfer go. So do, by the same term from the moment the line was
 -- written, the notes of the money outside the app tied to no statement: a refund of a late payment,
--- made by hand or a compensation that root sent another way. The money, the goods, the dates and the reasons stay:
+-- made by hand or a compensation that root sent another way. The notes in the lines of the statement
+-- in the journal of the statements, and in the lines of the admin log that name it (a decision on
+-- what held its order), become the word anonymized. The money, the goods, the dates and the reasons stay:
 -- the reports stand on them. The term counts from the closing of the statement. Returns how many
 -- statements it made anonymous.
 CREATE OR REPLACE FUNCTION cartlify.cleanup_return_personal () RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
@@ -4558,7 +4682,13 @@ BEGIN
     "closeNote" = CASE WHEN r."closeNote" IS NOT NULL THEN 'Cleared' END
   WHERE r.id = ANY (v_ids);
 
-  -- the lines of the admin log about these statements (their words, the contact, the parcel)
+  UPDATE cartlify.return_log AS l
+  SET meta = cartlify.audit_meta_anonymized(l.meta)
+  WHERE l."returnId" = ANY (v_ids)
+    AND l.meta IS DISTINCT FROM cartlify.audit_meta_anonymized(l.meta);
+
+  -- the lines of the admin log that name these statements (the note of a decision on what held the
+  -- order, the link of a chat)
   UPDATE cartlify.admin_audit_log AS a
   SET meta = cartlify.audit_meta_anonymized(a.meta)
   FROM cartlify.returns AS r
@@ -6765,20 +6895,12 @@ END;
 $$;
 
 -- Guard of the journal of the admins: a line is never changed. The policies of db/03 deny every
--- update but the owner's; the one change of the owner is the cleanup of the retention terms
--- (cleanup_return_addresses), which empties the address and the browser of a line the buyer or
--- the form caused, nothing else. A superuser is not checked. The refusal is
--- ADMIN_AUDIT_LOG_APPEND_ONLY with the code 42501.
+-- update but the owner's; the one change of the owner is the data of a person in the changes
+-- (below), nothing else. A superuser is not checked. The refusal is ADMIN_AUDIT_LOG_APPEND_ONLY with
+-- the code 42501.
 CREATE OR REPLACE FUNCTION cartlify.admin_audit_log_update_columns () RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
-    RETURN NEW;
-  END IF;
-
-  IF current_user = 'cartlify_owner'
-     AND NEW.ip IS NULL
-     AND NEW."userAgent" IS NULL
-     AND to_jsonb(NEW) - 'ip' - 'userAgent' = to_jsonb(OLD) - 'ip' - 'userAgent' THEN
     RETURN NEW;
   END IF;
 
@@ -6799,6 +6921,40 @@ DROP TRIGGER IF EXISTS trg_admin_audit_log_update_columns ON cartlify.admin_audi
 CREATE TRIGGER trg_admin_audit_log_update_columns
 BEFORE UPDATE ON cartlify.admin_audit_log FOR EACH ROW
 EXECUTE FUNCTION cartlify.admin_audit_log_update_columns ();
+
+-- Guard of the journal of the statements: a line is never changed. The policies of db/03 deny every
+-- update but the owner's; the owner empties the address and the browser of a line
+-- (cleanup_return_addresses) or makes the notes in its changes the word anonymized
+-- (cleanup_return_personal), nothing else. A superuser is not checked. The refusal is
+-- RETURN_LOG_APPEND_ONLY with the code 42501.
+CREATE OR REPLACE FUNCTION cartlify.return_log_update_columns () RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
+    RETURN NEW;
+  END IF;
+
+  IF current_user = 'cartlify_owner'
+     AND NEW.ip IS NULL
+     AND NEW."userAgent" IS NULL
+     AND to_jsonb(NEW) - 'ip' - 'userAgent' = to_jsonb(OLD) - 'ip' - 'userAgent' THEN
+    RETURN NEW;
+  END IF;
+
+  IF current_user = 'cartlify_owner'
+     AND NEW.meta IS NOT DISTINCT FROM cartlify.audit_meta_anonymized(OLD.meta)
+     AND to_jsonb(NEW) - 'meta' = to_jsonb(OLD) - 'meta' THEN
+    RETURN NEW;
+  END IF;
+
+  RAISE EXCEPTION 'RETURN_LOG_APPEND_ONLY' USING ERRCODE = '42501';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_return_log_update_columns ON cartlify.return_log;
+
+CREATE TRIGGER trg_return_log_update_columns
+BEFORE UPDATE ON cartlify.return_log FOR EACH ROW
+EXECUTE FUNCTION cartlify.return_log_update_columns ();
 
 DROP TRIGGER IF EXISTS trg_stock_log_append_only ON cartlify.stock_log;
 
@@ -9660,10 +9816,12 @@ $$;
 -- return_delivery_sent), partial when some did, declined when none did. A paid order whose every unit
 -- is back (on the shelf, written off or lost) becomes cancelled, and so does a shipped one whose
 -- statements are all closed with all the money and the delivery back (the buyer refused the parcel):
--- a cancelled order is not sent, so what held it (orders.holds) goes with the cancel. Internal step:
--- runs as the owner, the app has no execute right (db/01); the functions below call it in their own
--- transaction.
-CREATE OR REPLACE FUNCTION cartlify.refresh_return_state (p_order_id integer) RETURNS void LANGUAGE plpgsql SECURITY DEFINER
+-- a cancelled order is not sent, so what held it (orders.holds) goes with the cancel. A statement it
+-- closes gets a line of the journal of the statements (return.finish), and so does each of
+-- p_return_ids, the statements whose step it follows, when the status of the order changes
+-- (return.order_status). Internal step: runs as the owner, the app has no execute right (db/01); the
+-- functions below call it in their own transaction.
+CREATE OR REPLACE FUNCTION cartlify.refresh_return_state (p_order_id integer, p_return_ids integer[]) RETURNS void LANGUAGE plpgsql SECURITY DEFINER
 SET
   search_path = cartlify,
   pg_temp AS $$
@@ -9676,7 +9834,9 @@ DECLARE
   v_shelf  boolean;
   v_order_status text;
   v_status cartlify."ReturnStatus";
+  v_closed integer[];
 BEGIN
+  WITH closed AS (
   UPDATE cartlify.returns AS r
   SET
     "closedAt" = now() AT TIME ZONE 'UTC',
@@ -9700,7 +9860,13 @@ BEGIN
         AND NOT EXISTS (
           SELECT 1 FROM cartlify.money_log AS f WHERE f.event = 'money.refund_failed' AND f."coversId" = l.id
         )
-    );
+    )
+  RETURNING r.id
+  )
+  SELECT array_agg(c.id ORDER BY c.id) INTO v_closed FROM closed AS c;
+
+  PERFORM cartlify.log_return_step (c.id, 'return.finish', '[]'::jsonb)
+  FROM unnest(v_closed) AS c (id);
 
   SELECT
     EXISTS (SELECT 1 FROM cartlify.returns AS r WHERE r."orderId" = p_order_id),
@@ -9770,6 +9936,15 @@ BEGIN
     UPDATE cartlify.orders AS o
     SET status = 'cancelled', "cancelledAt" = now() AT TIME ZONE 'UTC', holds = '[]'::jsonb
     WHERE o.id = p_order_id;
+
+    PERFORM cartlify.log_return_step (
+      s.id,
+      'return.order_status',
+      cartlify.return_step_meta (
+        jsonb_build_array(jsonb_build_array('status', v_order_status, 'cancelled'))
+      )
+    )
+    FROM unnest(p_return_ids) AS s (id);
   END IF;
 
   UPDATE cartlify.orders AS o
@@ -9778,6 +9953,15 @@ BEGIN
     AND o."returnStatus" IS DISTINCT FROM v_status;
 END;
 $$;
+
+-- TEMPORARY: the same without the statements whose step it follows, which the one with them
+-- replaced; remove once dev and prod match the reference
+DO $$
+BEGIN
+  IF to_regprocedure('cartlify.refresh_return_state(integer)') IS NOT NULL THEN
+    DROP FUNCTION cartlify.refresh_return_state (integer);
+  END IF;
+END $$;
 
 -- Locks what every function that changes a statement of an order locks, in one order for all of them:
 -- the order, then every statement of the order in the order of their ids; the rows follow, in the
@@ -9914,6 +10098,8 @@ DECLARE
   v_on_shelf  boolean;
   v_number    integer;
   v_results   jsonb;
+  -- the units the statements of the form without the code gave up to this one
+  v_given     jsonb := '[]'::jsonb;
   -- the parcels of the delivery provider a refusal takes: a provider tells it of a parcel that goes
   -- back, so only the parcels coming back; the admin tells it from the buyer or the carrier, and the
   -- provider may skip the state going back or never send it, so every parcel not delivered
@@ -10155,7 +10341,7 @@ BEGIN
       -- a form without the code holds units until an admin checks it: the buyer who states them
       -- from the account or with the code takes them, the form gives them up (stated_again)
       IF v_item.quantity > v_oi.quantity - v_taken AND p_source IN ('account', 'form_code') THEN
-        PERFORM cartlify.take_back_manual_units (
+        v_given := v_given || cartlify.take_back_manual_units (
           p_order_id, v_item.id, v_item.quantity - (v_oi.quantity - v_taken), COALESCE(v_actor, v_owner)
         );
 
@@ -10227,6 +10413,77 @@ BEGIN
   JOIN cartlify.order_items AS oi ON oi.id = (e.value ->> 'orderItemId')::integer
   ORDER BY oi.id;
 
+  PERFORM cartlify.log_return_step (
+    v_return_id,
+    'return.create',
+    cartlify.return_step_meta (
+      jsonb_build_array(
+        jsonb_build_array('source', p_source),
+        jsonb_build_array('basis', p_basis),
+        jsonb_build_array('reason', p_reason),
+        jsonb_build_array('extendsId', p_extends_id),
+        jsonb_build_array(
+          'items',
+          (
+            SELECT jsonb_agg(
+              jsonb_build_object('itemId', i.id, 'orderItemId', i."orderItemId", 'quantity', i.quantity)
+              ORDER BY i.id
+            )
+            FROM cartlify.return_items AS i
+            WHERE i."returnId" = v_return_id
+          )
+        ),
+        -- the words stay on the statement
+        jsonb_build_array('described', CASE WHEN btrim(p_description) <> '' THEN true END)
+      )
+    )
+  );
+
+  -- the units a form without the code gave up: a line of that statement, and one of this
+  IF v_given <> '[]'::jsonb THEN
+    PERFORM cartlify.log_return_step (
+      g.id,
+      'return.units_taken',
+      cartlify.return_step_meta (
+        jsonb_build_array(
+          jsonb_build_array('items', g.items),
+          jsonb_build_array('toReturnId', v_return_id)
+        )
+      )
+    )
+    FROM (
+      SELECT
+        (e.value ->> 'returnId')::integer AS id,
+        jsonb_agg(e.value - 'returnId' ORDER BY (e.value ->> 'itemId')::integer) AS items
+      FROM jsonb_array_elements(v_given) AS e
+      GROUP BY 1
+      ORDER BY 1
+    ) AS g;
+
+    PERFORM cartlify.log_return_step (
+      v_return_id,
+      'return.units_added',
+      cartlify.return_step_meta (
+        jsonb_build_array(
+          jsonb_build_array(
+            'items',
+            (
+              SELECT jsonb_agg(
+                jsonb_build_object(
+                  'orderItemId', e.value -> 'orderItemId',
+                  'quantity', e.value -> 'quantity',
+                  'fromReturnId', e.value -> 'returnId'
+                )
+                ORDER BY (e.value ->> 'itemId')::integer
+              )
+              FROM jsonb_array_elements(v_given) AS e
+            )
+          )
+        )
+      )
+    );
+  END IF;
+
   -- a cancel by the shop, or a withdrawal of the buyer (from the account, or from the form with the
   -- code of the order) from a paid order that was not sent or a pickup not collected: the goods are
   -- on the shelf, they come back at once. A form has no actor, so the buyer of the order stands for
@@ -10242,7 +10499,8 @@ BEGIN
         FROM cartlify.return_items AS i
         WHERE i."returnId" = v_return_id
       ),
-      COALESCE(v_actor, v_owner)
+      COALESCE(v_actor, v_owner),
+      true
     );
   ELSIF p_source IN ('account', 'form_code') AND v_status = 'paid' THEN
     -- a paid order the carrier took a part of: the units on the shelf (the ones of the parcels it has
@@ -10280,8 +10538,13 @@ BEGIN
     WHERE i."returnId" = v_return_id AND u.units > 0;
 
     IF v_results IS NOT NULL THEN
-      PERFORM cartlify.apply_return_results (v_return_id, v_results, COALESCE(v_actor, v_owner));
+      PERFORM cartlify.apply_return_results (v_return_id, v_results, COALESCE(v_actor, v_owner), true);
     END IF;
+  END IF;
+
+  -- the units given up may let money already with the buyer pay a row that waited
+  IF v_given <> '[]'::jsonb THEN
+    PERFORM cartlify.return_settle_paid_rows (p_order_id, '{}'::jsonb);
   END IF;
 
   -- the parcels not taken that hold its items are not sent (a form without the code waits for the
@@ -10290,30 +10553,48 @@ BEGIN
     PERFORM cartlify.void_statement_parcels (v_return_id);
   END IF;
 
-  PERFORM cartlify.refresh_return_state (p_order_id);
+  PERFORM cartlify.refresh_return_state (p_order_id, ARRAY[v_return_id]);
 
   RETURN v_return_id;
 END;
 $$;
 
+-- TEMPORARY: take_back_manual_units that gave nothing back, which the one below replaced; remove once dev and prod
+-- match the reference
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_proc
+    WHERE oid = to_regprocedure('cartlify.take_back_manual_units(integer, integer, integer, integer)')
+      AND prorettype = 'void'::regtype
+  ) THEN
+    DROP FUNCTION cartlify.take_back_manual_units (integer, integer, integer, integer);
+  END IF;
+END $$;
+
 -- Takes units of an item from the open statements of the form without the code of an order, for a
 -- statement of the buyer from the account or with the code: the oldest rows first, each unit as not
 -- arrived with its money refused and the code stated_again (a row that gives up a part of its units
--- is split, apply_return_results). A form whose every row has its result is closed. Internal step:
--- create_return calls it under the lock of the order; the app has no execute right (db/01).
+-- is split, apply_return_results). Returns what they gave up, a list of { returnId, itemId,
+-- orderItemId, quantity } (itemId, the row of the form that holds the units now). create_return
+-- writes the lines of the journal once the new statement is there, and then closes a form whose
+-- every row has its result. Internal step: create_return calls it under the lock of the order; the
+-- app has no execute right (db/01).
 CREATE OR REPLACE FUNCTION cartlify.take_back_manual_units (
   p_order_id integer,
   p_order_item_id integer,
   p_units integer,
   p_actor integer
-) RETURNS void LANGUAGE plpgsql SECURITY DEFINER
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
 SET
   search_path = cartlify,
   pg_temp AS $$
 DECLARE
-  v_row  record;
-  v_left integer := p_units;
-  v_take integer;
+  v_row   record;
+  v_left  integer := p_units;
+  v_take  integer;
+  v_item  integer;
+  v_given jsonb := '[]'::jsonb;
 BEGIN
   FOR v_row IN
     SELECT i.id, i."returnId", i.quantity
@@ -10337,7 +10618,8 @@ BEGIN
       jsonb_build_array(
         jsonb_build_object('itemId', v_row.id, 'quantity', v_take, 'goods', 'not_arrived')
       ),
-      p_actor
+      p_actor,
+      false
     );
 
     -- the units just given up carry the reason
@@ -10348,10 +10630,19 @@ BEGIN
       AND i.goods = 'not_arrived'
       AND i.money = 'refused'
       AND i."refusedCode" IS NULL
-      AND i."goodsSetAt" = (now() AT TIME ZONE 'UTC')::timestamp(3);
+      AND i."goodsSetAt" = (now() AT TIME ZONE 'UTC')::timestamp(3)
+    RETURNING i.id INTO v_item;
+
+    v_given := v_given || jsonb_build_array(
+      jsonb_build_object(
+        'returnId', v_row."returnId", 'itemId', v_item, 'orderItemId', p_order_item_id, 'quantity', v_take
+      )
+    );
 
     v_left := v_left - v_take;
   END LOOP;
+
+  RETURN v_given;
 END;
 $$;
 
@@ -10485,8 +10776,16 @@ $$;
 -- marks have no room for to a loss of the shop (record_return_paid_units), and a row they pay all of
 -- is refunded at once (return_settle_paid_rows). The results are shaped first, then worked in the
 -- order of the variants of the rows, so two admins that take in the same variants in another order do
--- not lock them crosswise. The statement is closed when every row has its result (refresh_return_state).
-CREATE OR REPLACE FUNCTION cartlify.apply_return_results (p_return_id integer, p_results jsonb, p_actor integer) RETURNS void LANGUAGE plpgsql SECURITY DEFINER
+-- not lock them crosswise. A step of its own (p_step) writes its line of the journal
+-- (return.receive: the result of each row, the units only of goods that moved no stock), pays the
+-- rows its marks pay and closes the statement when every row has its result (refresh_return_state);
+-- a part of another step leaves all of that to it (take_back_manual_units).
+CREATE OR REPLACE FUNCTION cartlify.apply_return_results (
+  p_return_id integer,
+  p_results jsonb,
+  p_actor integer,
+  p_step boolean
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER
 SET
   search_path = cartlify,
   pg_temp AS $$
@@ -10510,6 +10809,7 @@ DECLARE
   v_auto     integer;
   v_given_marks boolean;
   v_marked   integer[] := ARRAY[]::integer[];
+  v_said     jsonb := '[]'::jsonb;
 BEGIN
   v_order_id := cartlify.lock_return_order (p_return_id);
   SELECT o.status INTO v_status FROM cartlify.orders AS o WHERE o.id = v_order_id;
@@ -10731,16 +11031,45 @@ BEGIN
     IF v_goods IN ('to_stock', 'written_off', 'lost') THEN
       PERFORM cartlify.return_units_to_batches (v_order_id, v_row."variantId", v_quantity, v_target, v_goods);
     END IF;
+    -- the units that moved are in the stock journal, on the lines that name the row
+    v_said := v_said || jsonb_build_array(
+      jsonb_strip_nulls(
+        jsonb_build_object(
+          'itemId', v_target,
+          'goods', v_goods,
+          'quantity', CASE WHEN v_goods IN ('not_accepted', 'not_arrived') THEN v_quantity END,
+          'notAcceptedReason', v_reason,
+          'paidUnits', NULLIF(v_paid, 0)
+        )
+      )
+    );
   END LOOP;
   -- the marks pay the rows: what a row paid another way already has no room for is a loss, a row
   -- they pay all of is refunded
   FOR v_n IN SELECT unnest(v_marked) LOOP
     PERFORM cartlify.record_return_paid_units (v_n);
   END LOOP;
-  PERFORM cartlify.return_settle_paid_rows (v_order_id);
-  PERFORM cartlify.refresh_return_state (v_order_id);
+
+  IF p_step THEN
+    PERFORM cartlify.log_return_step (
+      p_return_id,
+      'return.receive',
+      cartlify.return_step_meta (jsonb_build_array(jsonb_build_array('results', v_said)))
+    );
+    PERFORM cartlify.return_settle_paid_rows (v_order_id, '{}'::jsonb);
+    PERFORM cartlify.refresh_return_state (v_order_id, ARRAY[p_return_id]);
+  END IF;
 END;
 $$;
+
+-- TEMPORARY: the same that was always a step of its own, which the one above replaced; remove once
+-- dev and prod match the reference
+DO $$
+BEGIN
+  IF to_regprocedure('cartlify.apply_return_results(integer, jsonb, integer)') IS NOT NULL THEN
+    DROP FUNCTION cartlify.apply_return_results (integer, jsonb, integer);
+  END IF;
+END $$;
 
 -- Refuses a statement of the form without the code that no admin accepted yet
 -- (RETURN_NOT_ACCEPTED): its goods and its money wait for the check. Internal step: runs as the
@@ -10803,6 +11132,8 @@ BEGIN
       "acceptedById" = v_actor
   WHERE r.id = p_return_id;
 
+  PERFORM cartlify.log_return_step (p_return_id, 'return.accept', '[]'::jsonb);
+
   -- now the statement of the buyer: the parcels not taken that hold its items are not sent
   PERFORM cartlify.void_statement_parcels (p_return_id);
 END;
@@ -10864,7 +11195,7 @@ BEGIN
     );
   END IF;
 
-  PERFORM cartlify.apply_return_results (p_return_id, p_results, v_actor);
+  PERFORM cartlify.apply_return_results (p_return_id, p_results, v_actor, true);
 END;
 $$;
 
@@ -10939,7 +11270,9 @@ $$;
 -- as for a sum below 0 or with more than two decimals). When the shop pays the way back and did not
 -- pay the carrier, the sum of the buyer is required (RETURN_PARCEL_SUM_REQUIRED): the money given
 -- back for the way back is never more than it. A parcel the shop paid keeps no sum of the buyer.
--- Returns the id of the parcel. Internal step.
+-- One line of the journal of the statements (return.proof_confirm) says it all: the parcel, what the
+-- buyer paid, the line of the money journal of a cost given with it. Returns the id of the parcel.
+-- Internal step.
 CREATE OR REPLACE FUNCTION cartlify.confirm_return_parcel (
   p_return_id integer,
   p_actor integer,
@@ -10957,6 +11290,8 @@ DECLARE
   v_parcel   integer;
   v_proof    timestamp;
   v_shop     boolean;
+  v_buyer    numeric;
+  v_cost     jsonb;
   v_now      timestamp := now() AT TIME ZONE 'UTC';
 BEGIN
   SELECT r."orderId" INTO v_order_id FROM cartlify.returns AS r WHERE r.id = p_return_id;
@@ -10996,7 +11331,7 @@ BEGIN
   END IF;
 
   IF p_cost IS NOT NULL THEN
-    PERFORM cartlify.set_return_shipment_cost (v_parcel, p_cost);
+    v_cost := cartlify.write_return_parcel_cost (v_parcel, p_cost);
   END IF;
 
   -- the shop paid the carrier when the parcel has a cost
@@ -11011,7 +11346,20 @@ BEGIN
     "confirmedAt" = v_now,
     "confirmedById" = p_actor,
     "buyerPaid" = CASE WHEN v_shop THEN NULL ELSE COALESCE(p_buyer_paid, sh."buyerPaid") END
-  WHERE sh.id = v_parcel;
+  WHERE sh.id = v_parcel
+  RETURNING sh."buyerPaid" INTO v_buyer;
+
+  PERFORM cartlify.log_return_step (
+    p_return_id,
+    'return.proof_confirm',
+    cartlify.return_step_meta (
+      jsonb_build_array(
+        jsonb_build_array('shipmentId', v_parcel),
+        jsonb_build_array('buyerPaid', v_buyer),
+        jsonb_build_array('moneyLogIds', COALESCE(v_cost -> 'moneyLogIds', '[]'::jsonb))
+      )
+    )
+  );
 
   RETURN v_parcel;
 END;
@@ -11171,13 +11519,26 @@ BEGIN
     VALUES (
       v_order_id, p_return_id, 'to_shop', v_carrier, v_number, v_url, v_now,
       CASE WHEN cartlify.is_system () THEN NULL ELSE v_actor END, p_buyer_paid
-    );
+    )
+    RETURNING id INTO v_parcel;
   ELSE
     UPDATE cartlify.order_shipments AS sh
     SET carrier = v_carrier, "trackingNumber" = v_number, "trackingUrl" = v_url, "shippedAt" = v_now,
         "buyerPaid" = p_buyer_paid
     WHERE sh.id = v_parcel;
   END IF;
+
+  -- the number and the link stay on the parcel
+  PERFORM cartlify.log_return_step (
+    p_return_id,
+    'return.proof_provide',
+    cartlify.return_step_meta (
+      jsonb_build_array(
+        jsonb_build_array('shipmentId', v_parcel),
+        jsonb_build_array('carrier', v_carrier)
+      )
+    )
+  );
 
   -- the units the parcel carries, when the buyer names them: the units of the statement that wait
   -- and are not named go into a new statement of their own (split_return_rows), for a parcel of
@@ -11265,8 +11626,8 @@ END $$;
 -- money did not move, none of it (RETURN_ITEM_MONEY_SETTLED), no more units than a row holds
 -- (RETURN_QUANTITY_EXCEEDED); fewer units than a row holds split the row, the money of each by its
 -- units; a row whose units all leave moves. The statement keeps a row (RETURN_SPLIT_INVALID). The
--- caller checked the actor and locked the order. Returns the id of the new statement. Internal
--- step.
+-- caller checked the actor and locked the order. Each of the two statements gets its line of the
+-- journal (return.split, return.split_from). Returns the id of the new statement. Internal step.
 CREATE OR REPLACE FUNCTION cartlify.split_return_rows (p_return_id integer, p_items jsonb) RETURNS integer LANGUAGE plpgsql
 SET
   search_path = cartlify,
@@ -11279,6 +11640,10 @@ DECLARE
   v_row      record;
   v_quantity integer;
   v_part     numeric;
+  v_target   integer;
+  -- the rows the units left, and the rows of the new statement that have them
+  v_left     jsonb := '[]'::jsonb;
+  v_came     jsonb := '[]'::jsonb;
   v_now      timestamp := now() AT TIME ZONE 'UTC';
 BEGIN
   SELECT r."orderId" INTO v_order_id FROM cartlify.returns AS r WHERE r.id = p_return_id;
@@ -11359,19 +11724,51 @@ BEGIN
       VALUES (
         v_new, v_row."orderItemId", v_quantity, 'expected', 'not_refunded', v_part, v_row."amountNote",
         v_row."createdAt", v_now
-      );
+      )
+      RETURNING id INTO v_target;
     ELSE
       UPDATE cartlify.return_items AS i
       SET "returnId" = v_new
       WHERE i.id = v_row.id;
+
+      v_target := v_row.id;
     END IF;
+
+    v_left := v_left || jsonb_build_array(
+      jsonb_build_object('itemId', v_row.id, 'quantity', v_quantity)
+    );
+    v_came := v_came || jsonb_build_array(
+      jsonb_build_object('itemId', v_target, 'quantity', v_quantity)
+    );
   END LOOP;
 
   IF NOT EXISTS (SELECT 1 FROM cartlify.return_items AS i WHERE i."returnId" = p_return_id) THEN
     RAISE EXCEPTION 'RETURN_SPLIT_INVALID';
   END IF;
 
-  PERFORM cartlify.refresh_return_state (v_order_id);
+  PERFORM cartlify.log_return_step (
+    p_return_id,
+    'return.split',
+    cartlify.return_step_meta (
+      jsonb_build_array(
+        jsonb_build_array('items', v_left),
+        jsonb_build_array('toReturnId', v_new)
+      )
+    )
+  );
+
+  PERFORM cartlify.log_return_step (
+    v_new,
+    'return.split_from',
+    cartlify.return_step_meta (
+      jsonb_build_array(
+        jsonb_build_array('items', v_came),
+        jsonb_build_array('fromReturnId', p_return_id)
+      )
+    )
+  );
+
+  PERFORM cartlify.refresh_return_state (v_order_id, ARRAY[p_return_id]);
 
   RETURN v_new;
 END;
@@ -11836,8 +12233,12 @@ $$;
 -- lines that know their refund (a request asked again), changes nothing. p_by_dashboard marks a
 -- refund the provider made without this server (the id comes from empty). The answer is { changed,
 -- status, purpose, orderId, returnId, userId, paymentId, transferKey, amount, sentBack, itemIds,
--- lineIds }; changed is false when nothing was settled, itemIds the rows of a statement that became
--- refunded (or owe the rest, paid in part) or failed.
+-- lineIds, moneyLogIds }; changed is false when nothing was settled, itemIds the rows of a statement
+-- that became refunded (or owe the rest, paid in part) or failed, lineIds the lines of the refund,
+-- moneyLogIds the lines that tell this end of it (the ones now sent, or the new ones of its failure;
+-- none when nothing changed). A refund of a statement settled gets its line of the journal of the
+-- statements with them (return.refund_settled, return.refund_failed), and a statement it opens again
+-- its own (return.reopen).
 -- MONEY_REFUND_STATUS_INVALID for a status that is none of the three or a failure without its
 -- reason.
 CREATE OR REPLACE FUNCTION cartlify.settle_money_refund (
@@ -11859,6 +12260,8 @@ DECLARE
   v_changed   boolean := false;
   v_sent_back boolean := false;
   v_fail_id   integer;
+  -- the lines that tell this end of the refund
+  v_told      integer[] := ARRAY[]::integer[];
   v_row_ids   integer[] := ARRAY[]::integer[];
   v_reopen    boolean := false;
   v_taken     integer[];
@@ -11970,6 +12373,10 @@ BEGIN
 
       v_changed := FOUND;
 
+      IF v_changed THEN
+        v_told := v_ids;
+      END IF;
+
       -- the rows of a statement that these lines pay: sent, so refunded. A row the goods line names
       -- with a part of what it owed owes the rest (outside the app): it waits again, naming no line;
       -- a row that came of a row the line paid (its units with a result of their own) is paid with it
@@ -12046,6 +12453,7 @@ BEGIN
       );
 
       v_changed := true;
+      v_told := v_told || v_fail_id;
       v_sent_back := v_sent_back OR v_line.state = 'sent';
 
       -- no money went: what a refund made by hand held of its order goes, root has nothing to decide
@@ -12102,13 +12510,23 @@ BEGIN
   END IF;
 
   IF v_first.purpose = 'return' AND v_changed THEN
+    PERFORM cartlify.log_return_step (
+      v_first."returnId",
+      CASE WHEN p_status = 'succeeded' THEN 'return.refund_settled' ELSE 'return.refund_failed' END,
+      cartlify.return_step_meta (jsonb_build_array(jsonb_build_array('moneyLogIds', to_jsonb(v_told))))
+    );
+
     IF v_reopen THEN
       UPDATE cartlify.returns AS r
       SET "closedAt" = NULL, "closedById" = NULL
       WHERE r.id = v_first."returnId" AND r."closedAt" IS NOT NULL;
+
+      IF FOUND THEN
+        PERFORM cartlify.log_return_step (v_first."returnId", 'return.reopen', '[]'::jsonb);
+      END IF;
     END IF;
 
-    PERFORM cartlify.refresh_return_state (v_first."orderId");
+    PERFORM cartlify.refresh_return_state (v_first."orderId", ARRAY[v_first."returnId"]);
   END IF;
 
   RETURN jsonb_build_object(
@@ -12123,7 +12541,8 @@ BEGIN
     'amount', to_char(v_amount, 'FM99999999990.00'),
     'sentBack', v_sent_back,
     'itemIds', to_jsonb(v_row_ids),
-    'lineIds', to_jsonb(v_ids)
+    'lineIds', to_jsonb(v_ids),
+    'moneyLogIds', to_jsonb(v_told)
   );
 END;
 $$;
@@ -12974,7 +13393,8 @@ $$;
 -- as the shares of the item have units left, money_item_units_left), and a row it pays all of is
 -- refunded at once with the delivery that goes with them when its shares cover it
 -- (return_settle_paid_rows). A row whose goods are still on
--- their way is marked at the reception. Nothing is asked of the provider. The answer is a list of
+-- their way is marked at the reception. Nothing is asked of the provider. Each statement marked or
+-- paid gets one line of the journal (return.money_covered). The answer is a list of
 -- { returnId, itemIds }: the rows refunded. Internal step.
 CREATE OR REPLACE FUNCTION cartlify.cover_open_statements (p_order_id integer) RETURNS jsonb LANGUAGE plpgsql
 SET
@@ -12986,6 +13406,7 @@ DECLARE
   v_settled   integer[];
   v_statement record;
   v_covered   jsonb := '[]'::jsonb;
+  v_marked    jsonb := '{}'::jsonb;
 BEGIN
   FOR v_row IN
     SELECT i.id, i."orderItemId", i.quantity, i."paidUnits"
@@ -13004,8 +13425,9 @@ BEGIN
     UPDATE cartlify.return_items AS i
     SET "paidUnits" = i."paidUnits" + v_units
     WHERE i.id = v_row.id;
+    v_marked := v_marked || jsonb_build_object(v_row.id::text, v_units);
   END LOOP;
-  v_settled := cartlify.return_settle_paid_rows (p_order_id);
+  v_settled := cartlify.return_settle_paid_rows (p_order_id, v_marked);
   FOR v_statement IN
     SELECT i."returnId" AS id, array_agg(i.id ORDER BY i.id) AS ids
     FROM cartlify.return_items AS i
@@ -13217,7 +13639,10 @@ BEGIN
 
   v_covered := cartlify.cover_open_statements (v_line."orderId");
 
-  PERFORM cartlify.refresh_return_state (v_line."orderId");
+  PERFORM cartlify.refresh_return_state (
+    v_line."orderId",
+    ARRAY(SELECT (c.value ->> 'returnId')::integer FROM jsonb_array_elements(v_covered) AS c ORDER BY 1)
+  );
 
   RETURN jsonb_build_object(
     'moneyLogId', v_line.id,
@@ -14078,6 +14503,14 @@ BEGIN
     )
   );
 
+  PERFORM cartlify.log_return_step (
+    p_return_id,
+    'return.money_received',
+    cartlify.return_step_meta (
+      jsonb_build_array(jsonb_build_array('moneyLogIds', jsonb_build_array(v_id)))
+    )
+  );
+
   RETURN jsonb_build_object(
     'id', v_id,
     'returnId', p_return_id,
@@ -14225,8 +14658,11 @@ $$;
 -- refunded now, with no line (the money moved once), a statement at a time, with the delivery that
 -- goes back with them when the shares of the delivery cover it (write_return_cover); a delivery no
 -- share covers goes by a transfer, and the rows with it (nothing owed of them, they wait). The
--- statements count their sums again. The answer is the rows refunded. Internal step.
-CREATE OR REPLACE FUNCTION cartlify.return_settle_paid_rows (p_order_id integer) RETURNS integer[] LANGUAGE plpgsql
+-- statements count their sums again. Each statement with a row paid here, or marked by the caller
+-- in the same step (p_marked, { id of the row: units }), gets one line of the journal
+-- (return.money_covered: the rows paid all of, the units marked, the delivery; the sums are the
+-- shares of the money journal). The answer is the rows refunded. Internal step.
+CREATE OR REPLACE FUNCTION cartlify.return_settle_paid_rows (p_order_id integer, p_marked jsonb) RETURNS integer[] LANGUAGE plpgsql
 SET
   search_path = cartlify,
   pg_temp AS $$
@@ -14234,6 +14670,8 @@ DECLARE
   v_statement record;
   v_due       numeric;
   v_ids       integer[] := ARRAY[]::integer[];
+  -- the statements whose delivery was paid with the rows
+  v_delivered integer[] := ARRAY[]::integer[];
 BEGIN
   FOR v_statement IN
     SELECT i."returnId" AS id, array_agg(i.id ORDER BY i.id) AS ids
@@ -14255,15 +14693,51 @@ BEGIN
     WHERE i.id = ANY (v_statement.ids);
     IF v_due > 0 THEN
       PERFORM cartlify.write_return_cover (v_statement.id, v_statement.ids, v_due, v_due);
+      v_delivered := v_delivered || v_statement.id;
     END IF;
     v_ids := v_ids || v_statement.ids;
   END LOOP;
   UPDATE cartlify.returns AS r
   SET "refundedTotal" = cartlify.return_refunded_total (r.id)
   WHERE r."orderId" = p_order_id;
+
+  PERFORM cartlify.log_return_step (
+    c.id,
+    'return.money_covered',
+    cartlify.return_step_meta (
+      jsonb_build_array(
+        jsonb_build_array('itemIds', c.paid),
+        jsonb_build_array('paidUnits', c.marked),
+        jsonb_build_array('delivery', CASE WHEN c.id = ANY (v_delivered) THEN true END)
+      )
+    )
+  )
+  FROM (
+    SELECT
+      i."returnId" AS id,
+      jsonb_agg(i.id ORDER BY i.id) FILTER (WHERE i.id = ANY (v_ids)) AS paid,
+      jsonb_agg(
+        jsonb_build_object('itemId', i.id, 'units', p_marked -> i.id::text) ORDER BY i.id
+      ) FILTER (WHERE p_marked ? i.id::text) AS marked
+    FROM cartlify.return_items AS i
+    JOIN cartlify.returns AS r ON r.id = i."returnId"
+    WHERE r."orderId" = p_order_id AND (i.id = ANY (v_ids) OR p_marked ? i.id::text)
+    GROUP BY 1
+    ORDER BY 1
+  ) AS c;
+
   RETURN v_ids;
 END;
 $$;
+
+-- TEMPORARY: the same without the marks of the step, which the one with them replaced; remove once
+-- dev and prod match the reference
+DO $$
+BEGIN
+  IF to_regprocedure('cartlify.return_settle_paid_rows(integer)') IS NOT NULL THEN
+    DROP FUNCTION cartlify.return_settle_paid_rows (integer);
+  END IF;
+END $$;
 
 -- What the reception finds when it marks units money already with the buyer pays on a row the shop had
 -- already paid another way (a transfer ahead of the goods, the proof of the parcel): the shares of the
@@ -14840,7 +15314,9 @@ EXECUTE FUNCTION cartlify.money_log_count_return ();
 -- become pending (or refunded); the goods line names them. The answer says what to ask the
 -- provider for: { key, returnId, orderId, provider, paymentId, amount, itemIds, lowered, deduction,
 -- wayBack, covered, settled }, lowered: the rows root lowered in this call, { itemId, from, to,
--- note }, for the journal of the admins.
+-- note }. The journal of the statements gets a line for each row lowered (return.amount_lower), one
+-- for the rows and the delivery money already with the buyer paid (return.money_covered, no sums),
+-- and one for the transfer with its lines of the money journal (return.refund).
 CREATE OR REPLACE FUNCTION cartlify.begin_return_refund (
   p_return_id integer,
   p_item_ids integer[],
@@ -14877,7 +15353,7 @@ DECLARE
   v_cover      numeric := 0;
   v_net        numeric;
   v_last       integer;
-  v_goods_id   integer;
+  v_money_ids  integer[] := ARRAY[]::integer[];
   v_rest       numeric;
   v_part       record;
   v_base       jsonb;
@@ -15001,7 +15477,7 @@ BEGIN
 
     SELECT max(i.id) INTO v_last FROM cartlify.return_items AS i WHERE i."returnId" = p_return_id;
 
-    PERFORM cartlify.log_money_change (
+    v_money_ids := v_money_ids || cartlify.log_money_change (
       jsonb_build_object(
         'event', 'money.refund',
         'purpose', 'return',
@@ -15018,7 +15494,15 @@ BEGIN
       )
     );
 
-    PERFORM cartlify.refresh_return_state (v_order_id);
+    PERFORM cartlify.log_return_step (
+      p_return_id,
+      'return.refund',
+      cartlify.return_step_meta (
+        jsonb_build_array(jsonb_build_array('moneyLogIds', to_jsonb(v_money_ids)))
+      )
+    );
+
+    PERFORM cartlify.refresh_return_state (v_order_id, ARRAY[p_return_id]);
 
     RETURN jsonb_build_object(
       'key', v_key,
@@ -15136,6 +15620,19 @@ BEGIN
             'note', CASE WHEN v_amount < v_price THEN btrim(v_red ->> 'note') END
           )
         );
+
+        -- the note is a field of its own: audit_meta_anonymized knows it by its name
+        PERFORM cartlify.log_return_step (
+          p_return_id,
+          'return.amount_lower',
+          cartlify.return_step_meta (
+            jsonb_build_array(
+              jsonb_build_array('itemId', (v_red ->> 'itemId')::integer),
+              jsonb_build_array('amount', v_old, v_amount),
+              jsonb_build_array('note', CASE WHEN v_amount < v_price THEN btrim(v_red ->> 'note') END)
+            )
+          )
+        );
       END IF;
     END LOOP;
   END IF;
@@ -15214,7 +15711,12 @@ BEGIN
     UPDATE cartlify.returns AS r
     SET "refundedTotal" = cartlify.return_refunded_total (r.id)
     WHERE r.id = p_return_id;
-    PERFORM cartlify.refresh_return_state (v_order_id);
+    PERFORM cartlify.log_return_step (
+      p_return_id,
+      'return.money_covered',
+      cartlify.return_step_meta (jsonb_build_array(jsonb_build_array('itemIds', to_jsonb(v_ids))))
+    );
+    PERFORM cartlify.refresh_return_state (v_order_id, ARRAY[p_return_id]);
     RETURN jsonb_build_object(
       'key', NULL, 'returnId', p_return_id, 'orderId', v_order_id, 'provider', v_provider::text,
       'paymentId', v_payment_id, 'amount', '0.00', 'itemIds', to_jsonb(v_ids), 'lowered', v_lowered,
@@ -15375,15 +15877,11 @@ BEGIN
     );
   END IF;
   IF jsonb_array_length(v_lines) > 0 THEN
-    v_goods_id := (cartlify.log_money_changes (v_lines))[1];
-    -- the delivery alone: no line of the goods
-    IF v_own = '{}'::jsonb THEN
-      v_goods_id := NULL;
-    END IF;
+    v_money_ids := cartlify.log_money_changes (v_lines);
   END IF;
 
   IF v_deduction > 0 THEN
-    PERFORM cartlify.log_money_change (
+    v_money_ids := v_money_ids || cartlify.log_money_change (
       v_base || jsonb_build_object(
         'part', 'deduction',
         'amount', v_deduction,
@@ -15393,7 +15891,7 @@ BEGIN
   END IF;
 
   IF v_way > 0 THEN
-    PERFORM cartlify.log_money_change (
+    v_money_ids := v_money_ids || cartlify.log_money_change (
       v_base || jsonb_build_object(
         'part', 'way_back',
         'amount', -v_way,
@@ -15411,7 +15909,35 @@ BEGIN
       END
   WHERE i.id = ANY (v_ids);
 
-  PERFORM cartlify.refresh_return_state (v_order_id);
+  -- the rows money already with the buyer paid all of, and the delivery it paid
+  IF (v_paid ->> 'delivery')::numeric > 0
+     OR EXISTS (SELECT 1 FROM unnest(v_ids) AS x WHERE v_own -> x::text IS NULL) THEN
+    PERFORM cartlify.log_return_step (
+      p_return_id,
+      'return.money_covered',
+      cartlify.return_step_meta (
+        jsonb_build_array(
+          jsonb_build_array(
+            'itemIds',
+            (SELECT jsonb_agg(x ORDER BY x) FROM unnest(v_ids) AS x WHERE v_own -> x::text IS NULL)
+          ),
+          jsonb_build_array('delivery', CASE WHEN (v_paid ->> 'delivery')::numeric > 0 THEN true END)
+        )
+      )
+    );
+  END IF;
+
+  IF cardinality(v_money_ids) > 0 THEN
+    PERFORM cartlify.log_return_step (
+      p_return_id,
+      'return.refund',
+      cartlify.return_step_meta (
+        jsonb_build_array(jsonb_build_array('moneyLogIds', to_jsonb(v_money_ids)))
+      )
+    );
+  END IF;
+
+  PERFORM cartlify.refresh_return_state (v_order_id, ARRAY[p_return_id]);
 
   RETURN jsonb_build_object(
     'key', v_key,
@@ -15490,7 +16016,7 @@ DECLARE
   v_rest       numeric;
   v_part       record;
   v_last       integer;
-  v_goods_id   integer;
+  v_money_ids  integer[] := ARRAY[]::integer[];
   v_needs      jsonb;
   v_base       jsonb;
   v_lines      jsonb := '[]'::jsonb;
@@ -15747,15 +16273,11 @@ BEGIN
     );
   END IF;
   IF jsonb_array_length(v_lines) > 0 THEN
-    v_goods_id := (cartlify.log_money_changes (v_lines))[1];
-    -- the delivery alone: no line of the goods
-    IF v_own = '{}'::jsonb THEN
-      v_goods_id := NULL;
-    END IF;
+    v_money_ids := cartlify.log_money_changes (v_lines);
   END IF;
 
   IF v_deduction > 0 THEN
-    PERFORM cartlify.log_money_change (
+    v_money_ids := v_money_ids || cartlify.log_money_change (
       v_base || jsonb_build_object(
         'part', 'deduction',
         'amount', v_deduction,
@@ -15765,7 +16287,7 @@ BEGIN
   END IF;
 
   IF v_way > 0 THEN
-    PERFORM cartlify.log_money_change (
+    v_money_ids := v_money_ids || cartlify.log_money_change (
       v_base || jsonb_build_object(
         'part', 'way_back',
         'amount', -v_way,
@@ -15780,7 +16302,35 @@ BEGIN
     WHERE i.id = ANY (v_ids);
   END IF;
 
-  PERFORM cartlify.refresh_return_state (v_order_id);
+  -- the rows money already with the buyer paid all of, and the delivery it paid
+  IF (v_paid ->> 'delivery')::numeric > 0
+     OR EXISTS (SELECT 1 FROM unnest(v_ids) AS x WHERE v_own -> x::text IS NULL) THEN
+    PERFORM cartlify.log_return_step (
+      p_return_id,
+      'return.money_covered',
+      cartlify.return_step_meta (
+        jsonb_build_array(
+          jsonb_build_array(
+            'itemIds',
+            (SELECT jsonb_agg(x ORDER BY x) FROM unnest(v_ids) AS x WHERE v_own -> x::text IS NULL)
+          ),
+          jsonb_build_array('delivery', CASE WHEN (v_paid ->> 'delivery')::numeric > 0 THEN true END)
+        )
+      )
+    );
+  END IF;
+
+  IF cardinality(v_money_ids) > 0 THEN
+    PERFORM cartlify.log_return_step (
+      p_return_id,
+      'return.refund_outside',
+      cartlify.return_step_meta (
+        jsonb_build_array(jsonb_build_array('moneyLogIds', to_jsonb(v_money_ids)))
+      )
+    );
+  END IF;
+
+  PERFORM cartlify.refresh_return_state (v_order_id, ARRAY[p_return_id]);
 
   RETURN jsonb_build_object(
     'returnId', p_return_id,
@@ -15888,7 +16438,20 @@ BEGIN
   SET "closeCode" = p_code, "closeNote" = v_note
   WHERE r.id = p_return_id;
 
-  PERFORM cartlify.refresh_return_state (v_order_id);
+  -- the note is a field of its own: audit_meta_anonymized knows it by its name
+  PERFORM cartlify.log_return_step (
+    p_return_id,
+    'return.close',
+    cartlify.return_step_meta (
+      jsonb_build_array(
+        jsonb_build_array('code', p_code),
+        jsonb_build_array('itemIds', to_jsonb(v_ids)),
+        jsonb_build_array('note', v_note)
+      )
+    )
+  );
+
+  PERFORM cartlify.refresh_return_state (v_order_id, ARRAY[p_return_id]);
 
   SELECT r."closedAt" INTO v_closed FROM cartlify.returns AS r WHERE r.id = p_return_id;
 
@@ -15961,6 +16524,7 @@ DECLARE
   v_paid_at  timestamp;
   v_now      timestamp := (now() AT TIME ZONE 'UTC')::timestamp(3);
   v_id       integer;
+  v_money    integer;
 BEGIN
   v_actor := cartlify.current_actor_id ();
 
@@ -16024,7 +16588,7 @@ BEGIN
   RETURNING id INTO v_id;
 
   IF p_cost > 0 THEN
-    PERFORM cartlify.log_money_change (
+    v_money := cartlify.log_money_change (
       jsonb_build_object(
         'event', 'money.return_parcel_cost',
         'purpose', 'shipping',
@@ -16037,6 +16601,18 @@ BEGIN
       )
     );
   END IF;
+
+  PERFORM cartlify.log_return_step (
+    p_return_id,
+    'return.shipment_record',
+    cartlify.return_step_meta (
+      jsonb_build_array(
+        jsonb_build_array('direction', 'to_shop'),
+        jsonb_build_array('shipmentId', v_id),
+        jsonb_build_array('moneyLogIds', CASE WHEN v_money IS NOT NULL THEN jsonb_build_array(v_money) END)
+      )
+    )
+  );
 
   RETURN v_id;
 END;
@@ -16070,10 +16646,13 @@ DECLARE
   v_paid_at  timestamp;
   v_now      timestamp := (now() AT TIME ZONE 'UTC')::timestamp(3);
   v_id       integer;
+  v_money    integer;
   v_item     jsonb;
   v_row      record;
   v_quantity integer;
   v_part     numeric;
+  v_target   integer;
+  v_sent     jsonb := '[]'::jsonb;
 BEGIN
   v_actor := cartlify.current_actor_id ();
 
@@ -16182,16 +16761,23 @@ BEGIN
         p_return_id, v_row."orderItemId", v_quantity, v_row.goods, v_row."notAcceptedReason",
         v_row.money, v_part, v_row."amountNote", v_row."refusedCode", v_row.id, v_id,
         v_row."goodsSetAt", v_row."goodsSetById", v_row."createdAt", v_now
-      );
+      )
+      RETURNING id INTO v_target;
     ELSE
       UPDATE cartlify.return_items AS i
       SET "backShipmentId" = v_id
       WHERE i.id = v_row.id;
+
+      v_target := v_row.id;
     END IF;
+
+    v_sent := v_sent || jsonb_build_array(
+      jsonb_build_object('itemId', v_target, 'quantity', v_quantity)
+    );
   END LOOP;
 
   IF p_cost > 0 THEN
-    PERFORM cartlify.log_money_change (
+    v_money := cartlify.log_money_change (
       jsonb_build_object(
         'event', 'money.return_parcel_cost',
         'purpose', 'shipping',
@@ -16204,6 +16790,19 @@ BEGIN
       )
     );
   END IF;
+
+  PERFORM cartlify.log_return_step (
+    p_return_id,
+    'return.shipment_record',
+    cartlify.return_step_meta (
+      jsonb_build_array(
+        jsonb_build_array('direction', 'to_buyer'),
+        jsonb_build_array('shipmentId', v_id),
+        jsonb_build_array('items', v_sent),
+        jsonb_build_array('moneyLogIds', CASE WHEN v_money IS NOT NULL THEN jsonb_build_array(v_money) END)
+      )
+    )
+  );
 
   RETURN v_id;
 END;
@@ -16288,14 +16887,31 @@ BEGIN
   SET "buyerPaid" = p_buyer_paid
   WHERE s.id = p_shipment_id;
 
+  IF v_parcel."buyerPaid" IS DISTINCT FROM p_buyer_paid THEN
+    PERFORM cartlify.log_return_step (
+      v_parcel."returnId",
+      'return.buyer_paid',
+      cartlify.return_step_meta (
+        jsonb_build_array(
+          jsonb_build_array('shipmentId', p_shipment_id),
+          jsonb_build_array('buyerPaid', v_parcel."buyerPaid", p_buyer_paid)
+        )
+      )
+    );
+  END IF;
+
   -- the statement owes money again
   IF cartlify.return_way_back_owed (v_parcel."returnId") > 0 THEN
     UPDATE cartlify.returns AS r
     SET "closedAt" = NULL, "closedById" = NULL
     WHERE r.id = v_parcel."returnId" AND r."closedAt" IS NOT NULL;
+
+    IF FOUND THEN
+      PERFORM cartlify.log_return_step (v_parcel."returnId", 'return.reopen', '[]'::jsonb);
+    END IF;
   END IF;
 
-  PERFORM cartlify.refresh_return_state (v_order_id);
+  PERFORM cartlify.refresh_return_state (v_order_id, ARRAY[v_parcel."returnId"]);
 
   RETURN jsonb_build_object(
     'returnId', v_parcel."returnId",
@@ -16306,7 +16922,7 @@ END;
 $$;
 
 -- Writes what the shop paid for a parcel back (a cost not written yet, or one corrected), and
--- returns the id of the parcel with the cost it had, read under the lock of the order, for the log.
+-- returns the id of the parcel with the cost it had, read under the lock of the order.
 -- An admin or root; RETURN_SHIPMENT_NOT_FOUND for a parcel there is not; the cost is 0 or more with
 -- two decimals (RETURN_SHIPMENT_COST_INVALID). The parcel keeps its lines: the first cost is a line
 -- money.return_parcel_cost, a change a line money.correction with the difference that names the
@@ -16316,7 +16932,9 @@ $$;
 -- buyer paid that. A confirmed parcel back to the shop the buyer paid the carrier for (a sum of the
 -- receipt above 0; what the buyer told before the confirmation is a hint) takes no cost of the
 -- shop: the shop would pay the same way back twice (RETURN_PARCEL_SUM_INVALID). A parcel to the
--- buyer is not the way back.
+-- buyer is not the way back. A cost that changed is a line of the journal of the statements
+-- (return.shipment_cost) with the line of the money journal. The work is write_return_parcel_cost,
+-- which the confirmation of a parcel shares (confirm_return_parcel: one line for both).
 CREATE OR REPLACE FUNCTION cartlify.set_return_shipment_cost (
   p_shipment_id integer,
   p_cost numeric
@@ -16325,6 +16943,44 @@ SET
   search_path = cartlify,
   pg_temp AS $$
 DECLARE
+  v_done jsonb;
+BEGIN
+  IF NOT cartlify.is_admin () OR cartlify.current_actor_id () IS NULL THEN
+    RAISE EXCEPTION 'RETURN_FORBIDDEN';
+  END IF;
+
+  v_done := cartlify.write_return_parcel_cost (p_shipment_id, p_cost);
+
+  IF v_done -> 'moneyLogIds' <> '[]'::jsonb THEN
+    PERFORM cartlify.log_return_step (
+      (v_done ->> 'returnId')::integer,
+      'return.shipment_cost',
+      cartlify.return_step_meta (
+        jsonb_build_array(
+          jsonb_build_array('shipmentId', p_shipment_id),
+          jsonb_build_array('moneyLogIds', v_done -> 'moneyLogIds')
+        )
+      )
+    );
+  END IF;
+
+  RETURN jsonb_build_object('shipmentId', p_shipment_id, 'oldCost', v_done -> 'oldCost');
+END;
+$$;
+
+-- The work of set_return_shipment_cost (its rules are above) without its line of the journal of the
+-- statements, for an admin or root the caller checked. The answer is { returnId, oldCost,
+-- moneyLogIds }: the line of the money journal it wrote, none for a cost that did not change.
+-- Internal step.
+CREATE OR REPLACE FUNCTION cartlify.write_return_parcel_cost (
+  p_shipment_id integer,
+  p_cost numeric
+) RETURNS jsonb LANGUAGE plpgsql
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_money_id  integer;
   v_return_id integer;
   v_order_id  integer;
   v_old       numeric;
@@ -16334,10 +16990,6 @@ DECLARE
   v_parcels   numeric;
   v_direction cartlify."ShipmentDirection";
 BEGIN
-  IF NOT cartlify.is_admin () OR cartlify.current_actor_id () IS NULL THEN
-    RAISE EXCEPTION 'RETURN_FORBIDDEN';
-  END IF;
-
   SELECT s."returnId", s.direction INTO v_return_id, v_direction
   FROM cartlify.order_shipments AS s
   WHERE s.id = p_shipment_id AND s."returnId" IS NOT NULL;
@@ -16382,7 +17034,7 @@ BEGIN
   END IF;
 
   IF NOT v_known AND p_cost > 0 THEN
-    PERFORM cartlify.log_money_change (
+    v_money_id := cartlify.log_money_change (
       jsonb_build_object(
         'event', 'money.return_parcel_cost',
         'purpose', 'shipping',
@@ -16395,7 +17047,7 @@ BEGIN
       )
     );
   ELSIF v_known AND p_cost <> v_old THEN
-    PERFORM cartlify.log_money_change (
+    v_money_id := cartlify.log_money_change (
       jsonb_build_object(
         'event', 'money.correction',
         'purpose', 'shipping',
@@ -16411,8 +17063,50 @@ BEGIN
   END IF;
 
   RETURN jsonb_build_object(
-    'shipmentId', p_shipment_id,
-    'oldCost', CASE WHEN v_known THEN v_old END
+    'returnId', v_return_id,
+    'oldCost', CASE WHEN v_known THEN v_old END,
+    'moneyLogIds', CASE WHEN v_money_id IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(v_money_id) END
+  );
+END;
+$$;
+
+-- The line of a statement an admin or root made in this transaction that sent its order on
+-- (return.order_status): the units of a parcel that did not reach the buyer are in the statement now,
+-- so the parcels that did deliver the order, which the app moves after the statement
+-- (settleOrderByParcels). p_status is the status the order had after the statement, and it has
+-- another now. RETURN_FORBIDDEN for anyone else, for a statement of another transaction or actor
+-- and for an order that did not move on.
+CREATE OR REPLACE FUNCTION cartlify.log_return_order_moved (
+  p_return_id integer,
+  p_status cartlify."OrderStatus"
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_status cartlify."OrderStatus";
+BEGIN
+  SELECT o.status
+  INTO v_status
+  FROM cartlify.returns AS r
+  JOIN cartlify.orders AS o ON o.id = r."orderId"
+  WHERE r.id = p_return_id
+    AND r.source = 'admin'
+    AND r."createdById" = cartlify.current_actor_id ()
+    AND r."createdAt" = (now() AT TIME ZONE 'UTC')::timestamp(3);
+
+  IF NOT FOUND OR NOT cartlify.is_admin () OR p_status IS NULL
+     OR NOT (
+       (p_status = 'paid' AND v_status IN ('shipped', 'delivered'))
+       OR (p_status = 'shipped' AND v_status = 'delivered')
+     ) THEN
+    RAISE EXCEPTION 'RETURN_FORBIDDEN';
+  END IF;
+
+  PERFORM cartlify.log_return_step (
+    p_return_id,
+    'return.order_status',
+    cartlify.return_step_meta (jsonb_build_array(jsonb_build_array('status', p_status, v_status)))
   );
 END;
 $$;

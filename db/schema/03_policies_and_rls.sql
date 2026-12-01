@@ -2278,12 +2278,10 @@ CREATE POLICY legal_acceptances_delete_deny ON cartlify.legal_acceptances FOR DE
 ----------------------------------------
 -- ADMIN AUDIT LOG
 ----------------------------------------
--- The log of what the people do: admins and root, and the steps of a buyer in a statement of
--- return (written in the name of the buyer, by the buyer or by the system for the public form).
--- Read: admin/root. A line is never changed, but by the cleanup of the retention terms (the owner):
--- it empties the address and the browser of a line the buyer caused; it goes only by
--- cleanup_admin_audit_log, after the term of the journal
--- (trg_admin_audit_log_update_columns says which columns, db/05).
+-- The log of what admins and root do, and nobody else. Read: admin/root. A line is never changed,
+-- but for the data of a person in its changes, which the owner makes anonymous (the deletion of an
+-- account, the retention terms; trg_admin_audit_log_update_columns says how, db/05); it goes only by
+-- cleanup_admin_audit_log, after the term of the journal.
 ALTER TABLE cartlify.admin_audit_log ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE cartlify.admin_audit_log FORCE ROW LEVEL SECURITY;
@@ -2304,21 +2302,25 @@ CREATE POLICY aal_select ON cartlify.admin_audit_log FOR
 SELECT
   USING (cartlify.is_admin ());
 
--- INSERT: a line names who did it. A signed-in admin writes in their own name and with their own
--- role. The system (the admin context without a user id) writes what nobody signed in did, such
--- as the refund of a late payment, in the name of the one it concerns.
+-- INSERT: a line names who did it, an admin or root only: the steps of a buyer are in the journal of
+-- the statements (return_log), whoever writes. A signed-in admin writes in their own name and with
+-- their own role. The system (the admin context without a user id) writes what it does for an admin
+-- or root, in their name.
 CREATE POLICY aal_insert ON cartlify.admin_audit_log FOR INSERT
 WITH
   CHECK (
-    cartlify.is_system ()
-    OR (
-      cartlify.is_admin ()
-      AND "actorId" = cartlify.current_actor_id ()
-      AND "actorRole" = cartlify.current_actor_role ()
+    "actorRole" IN ('ADMIN', 'ROOT')
+    AND (
+      cartlify.is_system ()
+      OR (
+        cartlify.is_admin ()
+        AND "actorId" = cartlify.current_actor_id ()
+        AND "actorRole" = cartlify.current_actor_role ()
+      )
     )
   );
 
--- UPDATE: denied to every role but the owner (the cleanup of the retention terms)
+-- UPDATE: denied to every role but the owner (the data of a person made anonymous)
 CREATE POLICY aal_update_deny ON cartlify.admin_audit_log
 FOR UPDATE
   USING (false)
@@ -2389,6 +2391,65 @@ WITH
 CREATE POLICY system_log_delete_deny ON cartlify.system_log FOR DELETE USING (false);
 
 CREATE POLICY system_log_delete_owner ON cartlify.system_log FOR DELETE TO cartlify_owner USING (true);
+
+----------------------------------------
+-- RETURN LOG
+----------------------------------------
+-- The journal of the statements of return: every step of a statement, whoever took it. Read:
+-- admin/root. A line is written by the functions of the statements only (log_return_step, db/05,
+-- called from the functions that run as the owner). It is never changed, but by the retention terms
+-- of the privacy policy (trg_return_log_update_columns says how, db/05), and goes only by
+-- cleanup_return_log, after the term of the journal.
+ALTER TABLE cartlify.return_log ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE cartlify.return_log FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS return_log_select ON cartlify.return_log;
+
+DROP POLICY IF EXISTS return_log_insert_owner ON cartlify.return_log;
+
+DROP POLICY IF EXISTS return_log_update_deny ON cartlify.return_log;
+
+DROP POLICY IF EXISTS return_log_update_owner ON cartlify.return_log;
+
+DROP POLICY IF EXISTS return_log_delete_deny ON cartlify.return_log;
+
+DROP POLICY IF EXISTS return_log_delete_owner ON cartlify.return_log;
+
+CREATE POLICY return_log_select ON cartlify.return_log FOR
+SELECT
+  USING (cartlify.is_admin ());
+
+-- INSERT for the functions of the statements: an admin, root or a buyer in their own name and with
+-- their own role, the system with nobody or with the person it works for (log_return_step). The app
+-- role has no insert policy: it writes nothing here.
+CREATE POLICY return_log_insert_owner ON cartlify.return_log FOR INSERT TO cartlify_owner
+WITH
+  CHECK (
+    cartlify.is_system ()
+    OR (
+      "actorId" = cartlify.current_actor_id ()
+      AND "actorRole" = cartlify.current_actor_role ()
+    )
+  );
+
+-- UPDATE: denied to every role but the owner (the retention terms)
+CREATE POLICY return_log_update_deny ON cartlify.return_log
+FOR UPDATE
+  USING (false)
+WITH
+  CHECK (false);
+
+CREATE POLICY return_log_update_owner ON cartlify.return_log
+FOR UPDATE
+  TO cartlify_owner USING (true)
+WITH
+  CHECK (true);
+
+-- DELETE: denied to every role but the owner (cleanup_return_log, the term of the journal)
+CREATE POLICY return_log_delete_deny ON cartlify.return_log FOR DELETE USING (false);
+
+CREATE POLICY return_log_delete_owner ON cartlify.return_log FOR DELETE TO cartlify_owner USING (true);
 
 ----------------------------------------
 -- PERSON ACCESS LOG

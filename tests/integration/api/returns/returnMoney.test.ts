@@ -42,6 +42,7 @@ import {
   type Snapshot,
 } from '../../../helpers/dbMoney.js';
 import { whileLocked } from '../../../helpers/variants.js';
+import { journalsOf, saidOf, stepOf } from '../../../helpers/returnLog.js';
 
 // the money of the statements through the routes: POST /api/returns/:returnId/refund gives the money
 // of the rows back in three steps (the transfer is written into the money journal in parts, in
@@ -251,23 +252,16 @@ describe('POST /api/returns/:returnId/refund', () => {
       }),
     ]);
 
-    // the admin started it: the line names the lines of the money journal it wrote
-    expect(await logOf(orderId, 'return.refund')).toEqual([
-      {
+    // the admin started it and learned its end: the line names the step, the steps the lines of money
+    const journals = await journalsOf(orderId);
+    expect(journals.admin.at(-1)).toEqual(['return.refund', admin.id, ['return.refund']]);
+    for (const event of ['return.refund', 'return.refund_settled']) {
+      expect(stepOf(journals.steps, event)).toMatchObject({
         actorId: admin.id,
-        actorRole: 'ADMIN',
-        action: 'OTHER',
-        meta: [
-          { field: 'returnId', old: null, new: card.id },
-          { field: 'moneyLogIds', old: null, new: [goods.id] },
-          {
-            field: 'refund',
-            old: null,
-            new: { amount: '20.00', itemIds: [done.items[0]!.id] },
-          },
-        ],
-      },
-    ]);
+        said: { moneyLogIds: [goods.id] },
+      });
+    }
+    expect(journals.system).toEqual([]);
 
     const own = mailTo(mails, `Return of order #${orderId} is closed`);
     expect(own).toHaveLength(1);
@@ -425,23 +419,17 @@ describe('POST /api/returns/:returnId/refund', () => {
       money: 'refunded',
     });
     expect((await refundsOf(paymentId)).map((one) => one.amount)).toEqual([1500]);
-    // the lowered sum is a decision of root: the journal keeps the row, the sums and the reason
-    expect(await logOf(orderId, 'return.amount_lower')).toEqual([
-      {
-        actorId: root.id,
-        actorRole: 'ROOT',
-        action: 'OTHER',
-        meta: [
-          { field: 'returnId', old: null, new: card.id },
-          {
-            field: 'amount',
-            old: null,
-            new: { itemId: card.items[0]!.id, from: '20.00', to: '15.00' },
-          },
-          { field: 'note', old: null, new: 'Opened and used.' },
-        ],
-      },
+    // the lowered sum is a decision of root: a line of its own, the sums and the reason in its step
+    const journals = await journalsOf(orderId);
+    expect(journals.admin.slice(-2)).toEqual([
+      ['return.amount_lower', root.id, ['return.amount_lower']],
+      ['return.refund', root.id, ['return.refund']],
     ]);
+    expect(stepOf(journals.steps, 'return.amount_lower').said).toEqual({
+      itemId: card.items[0]!.id,
+      amount: [20, 15],
+      note: 'Opened and used.',
+    });
   });
 
   it.each([
@@ -647,8 +635,25 @@ describe('a refund that does not go through at once', () => {
       const told = mailTo(mails, 'We could not return the money');
       expect(told).toHaveLength(1);
       expect(told[0]!.text).toContain('sent back to us by the bank of the card');
-      // the work of the system is in the money journal only
-      expect(await logOf(orderId, 'return.refund_failed')).toEqual([]);
+      // the work of the system, none of the admin's: one line for the event told twice, with the
+      // line of the failure and the steps of the statement
+      const journals = await journalsOf(orderId);
+      expect(journals.system).toEqual([
+        ['payment.refund_settled', 'payment.webhook', ['return.refund_failed', 'return.reopen']],
+      ]);
+      const [line] = await asAdmin((tx) =>
+        tx.systemLog.findMany({
+          where: { entityType: 'order', entityId: orderId, event: 'payment.refund_settled' },
+          select: { meta: true },
+        }),
+      );
+      const failure = await asAdmin((tx) =>
+        tx.moneyLog.findFirstOrThrow({
+          where: { returnId: card.id, event: 'money.refund_failed' },
+          select: { id: true },
+        }),
+      );
+      expect(saidOf(line!.meta)).toMatchObject({ moneyLogIds: [failure.id] });
       expect((await refundsOf(paymentId)).map((one) => one.status)).toEqual(['failed']);
     },
     stripeWait,
@@ -796,22 +801,16 @@ describe('POST /api/returns/:returnId/refund/outside', () => {
       expect(done.order.returnStatus).toBe('full');
       // Stripe took no second refund
       expect((await refundsOf(paymentId)).filter((one) => one.status === 'succeeded')).toEqual([]);
-      expect(await logOf(orderId, 'return.refund_outside')).toEqual([
-        expect.objectContaining({
-          actorId: root.id,
-          action: 'OTHER',
-          // the note is a field of its own, not inside the refund: the dev copy blanks it by name
-          meta: expect.arrayContaining([
-            { field: 'moneyLogIds', old: null, new: [sent.id] },
-            { field: 'note', old: null, new: 'Sent to the account the buyer wrote by mail.' },
-            {
-              field: 'refund',
-              old: null,
-              new: expect.not.objectContaining({ note: expect.anything() }),
-            },
-          ]),
-        }),
+      // the sum, the day, the way and the note are in the line of money the step names
+      const journals = await journalsOf(orderId);
+      expect(journals.admin.at(-1)).toEqual([
+        'return.refund_outside',
+        root.id,
+        ['return.refund_outside', 'return.finish'],
       ]);
+      expect(stepOf(journals.steps, 'return.refund_outside').said).toEqual({
+        moneyLogIds: [sent.id],
+      });
       // the mail of the end tells how and on which day root sent it, not the way of the card
       const own = mailTo(mails, `Return of order #${orderId} is closed`);
       expect(own).toHaveLength(1);

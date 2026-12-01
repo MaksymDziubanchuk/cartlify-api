@@ -103,6 +103,7 @@ model User {
   productPriceChangeLogs  ProductPriceChangeLog[]
   adminAuditLogs          AdminAuditLog[]
   stockLogs               StockLog[]
+  returnLogs              ReturnLog[]
   // the lines of the money journal this account wrote, and the lines of its own money, and the
   // disputes of its payments
   moneyLogsDone           MoneyLog[]                    @relation("MoneyLogActor")
@@ -1488,6 +1489,8 @@ model OrderReturn {
   parcels           OrderShipment[]
   // the lines of the money journal of the statement
   moneyLogs         MoneyLog[]
+  // the steps of the statement
+  logs              ReturnLog[]
   // the chats of the support handed over with this statement
   chatThreadsClosed ChatThread[]
 
@@ -1994,6 +1997,44 @@ enum SystemOutcome {
   done
   failed
   rejected
+}
+
+// The journal of the statements of return: every step of a statement, whoever took it - the buyer
+// (also of the public form), an admin, root or the system. A step of several statements is a line of
+// each. The order is the one of the statement. What another journal keeps is not copied: the lines
+// of the money journal are named (moneyLogIds in the changes), the goods that moved are in the stock
+// journal by the row of the statement. The action of an admin or root is a line of the admin log
+// too, the one of the automation a line of the system log; both name the lines here (returnLogIds).
+// Written only by the functions of the database (db/05, log_return_step), never changed but by the
+// terms of the privacy policy, goes after the term of JOURNAL_RETURN_KEEP_DAYS.
+model ReturnLog {
+  id Int @id @default(autoincrement())
+
+  returnId Int
+  return   OrderReturn @relation(fields: [returnId], references: [id], onDelete: Restrict)
+
+  // who started the step; empty for the system. The role is empty together with the account (db/06);
+  // it is USER for the buyer, also of the public form
+  actorId   Int?
+  actor     User? @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  actorRole Role?
+
+  // the step; the list is src/config/journalEvents.ts (RETURN_LOG_EVENTS)
+  event String @db.VarChar(60)
+  // what it was, a list of { field, old, new }
+  meta  Json
+
+  // the address and the browser of the request, in a line of the buyer only (db/06)
+  ip        String?
+  userAgent String?
+
+  createdAt DateTime @default(now())
+
+  @@index([returnId, id])
+  @@index([actorId, createdAt])
+  @@index([event, createdAt])
+  @@index([createdAt, id])
+  @@map("return_log")
 }
 
 // The system log: what the automation of the app did by itself - the webhooks of the providers, the

@@ -7,8 +7,8 @@ import { closeSessions, createUser, type TestUser } from '../../helpers/factorie
 
 // the log of what admins do (admin_audit_log), written through cartlify.log_admin_action. A line
 // names who did it: a signed-in admin writes lines in their own name and with their own role. The
-// system (the admin context without an id) writes the lines of what nobody signed in did, such as
-// the refund of a late payment, in the name of the buyer it concerns. Only admins read the log
+// system (the admin context without an id) writes the line of what it does for an admin or root, in
+// their name. A line of a buyer is refused, whoever writes it. Only admins read the log
 
 let buyer: TestUser;
 let admin: TestUser;
@@ -90,20 +90,27 @@ describe('cartlify.log_admin_action', () => {
     expect(outcome.ok).toBe(false);
   });
 
-  it('lets the system write the line of a refund in the name of the buyer', async () => {
+  it.each([
+    ['an admin', () => admin.id, 'ADMIN'],
+    ['root', () => root.id, 'ROOT'],
+  ])('lets the system write the line of %s it works for', async (_who, id, role) => {
     const { written, line } = await inRolledBackTx(async (db) => {
       await db.as(asSystem());
-      const written = await logAction(
-        db,
-        buyer.id,
-        'USER',
-        JSON.stringify([{ field: 'refund', old: null, new: { initiator: 'system' } }]),
-      );
+      const written = await logAction(db, id(), role);
       return { written, line: await lastLineOf(db) };
     });
 
     expect(written.ok).toBe(true);
-    expect(line).toEqual({ actorId: buyer.id, actorRole: 'USER' });
+    expect(line).toEqual({ actorId: id(), actorRole: role });
+  });
+
+  it.each(['USER', 'GUEST'])('refuses even the system a line of the role %s', async (role) => {
+    const outcome = await inRolledBackTx(async (db) => {
+      await db.as(asSystem());
+      return logAction(db, buyer.id, role);
+    });
+
+    expect(outcome).toMatchObject({ ok: false, code: '42501' });
   });
 
   it('refuses changes that are no list of changes', async () => {

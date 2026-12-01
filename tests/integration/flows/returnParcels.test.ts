@@ -175,6 +175,51 @@ describe('the parcels of the statements', () => {
     expect(
       (await refundsOf(paymentId)).map((refund) => refund.amount).sort((a, b) => a - b),
     ).toEqual([1000, 2000]);
+
+    // the card of each statement tells its whole story, whoever took the step; the end of the money
+    // is the admin's, who asked for it
+    type Step = { event: string; actorRole: string | null };
+    const storyOf = async (code: string) => {
+      const { id } = await cardByCode(code);
+      const card = (await j.get(admin, `/api/returns/${id}`)).json();
+      return card.history.map((step: Step) => [step.event, step.actorRole]);
+    };
+    const handled = [
+      ['return.proof_confirm', 'ADMIN'],
+      ['return.receive', 'ADMIN'],
+      ['return.refund', 'ADMIN'],
+      ['return.refund_settled', 'ADMIN'],
+      ['return.refund_outside', 'ROOT'],
+      ['return.finish', 'ROOT'],
+    ];
+    const stories = [await storyOf(first.code), await storyOf(secondCode)];
+    // the statement closed last is the one whose step cancelled the order
+    const moved = (step: string[]) => step[0] === 'return.order_status';
+    expect(stories.flat().filter(moved)).toEqual([['return.order_status', 'ROOT']]);
+    expect(stories.map((story) => story.filter((step: string[]) => !moved(step)))).toEqual([
+      [
+        ['return.create', 'USER'],
+        ['return.proof_provide', 'USER'],
+        ['return.split', 'USER'],
+        ...handled,
+      ],
+      [['return.split_from', 'USER'], ['return.proof_provide', 'USER'], ...handled],
+    ]);
+
+    // the admin log has what the staff did and nothing of the buyer
+    const audit = (
+      await j.get(admin, `/api/admin/audit-log?entityType=order&entityId=${orderId}&limit=100`)
+    ).json().items as Step[];
+    expect(audit.map((line) => line.actorRole)).not.toContain('USER');
+    const did = audit.map((line) => line.event).filter((event) => event.startsWith('return.'));
+    expect(did.sort()).toEqual([
+      'return.receive',
+      'return.receive',
+      'return.refund',
+      'return.refund',
+      'return.refund_outside',
+      'return.refund_outside',
+    ]);
   });
 
   it('the parcel comes with some of the units: the admin splits the others off, each statement comes in with its money', async () => {

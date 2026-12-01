@@ -896,6 +896,7 @@ describe('GET /api/admin/log-events', () => {
       'consentLog',
       'moneyLog',
       'priceLog',
+      'returnLog',
       'stockLog',
       'systemLog',
     ]);
@@ -946,10 +947,9 @@ describe('GET /api/admin/log-events', () => {
       'money.correction',
       'money.received',
     ]);
+    const begunWithEvents = ['stockLog', 'moneyLog', 'systemLog', 'returnLog'];
     for (const [journal, events] of Object.entries(body)) {
-      if (journal !== 'stockLog' && journal !== 'moneyLog' && journal !== 'systemLog') {
-        expect(events).toContain('legacy.unknown');
-      }
+      if (!begunWithEvents.includes(journal)) expect(events).toContain('legacy.unknown');
     }
   });
 

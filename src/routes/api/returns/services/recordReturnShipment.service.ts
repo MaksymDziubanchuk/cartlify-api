@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
-import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
+import { writeReturnAuditLog } from '@db/returnLog.helper.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import { BadRequestError, InternalError } from '@utils/errors.js';
 
@@ -83,46 +83,15 @@ export async function recordReturnShipment({
       const card = await readReturnCard(db, returnId, actorRole);
       if (!card) throw new InternalError({ reason: 'RETURN_NOT_FOUND_AFTER_SHIPMENT' });
 
-      // the cost of the parcel is a line of the money journal (none for no cost or a cost of 0)
-      const costLines = await db.moneyLog.findMany({
-        where: { orderShipmentId: row.id },
-        select: { id: true },
-        orderBy: { id: 'asc' },
-      });
-      // the rows a parcel to the buyer carries, as the split left them
-      const itemIds = card.parcels.find((parcel) => parcel.id === row.id)?.itemIds ?? [];
-
-      await writeAdminAuditLog(db, {
+      await writeReturnAuditLog(db, {
         actorId,
         actorRole,
-        entityType: 'order',
-        entityId: card.orderId,
-        action: 'OTHER',
+        orderId: card.orderId,
+        returnId,
         event: 'return.shipment_record',
-        changes: [
-          { field: 'returnId', old: null, new: returnId },
-          ...(costLines.length
-            ? [{ field: 'moneyLogIds', old: null, new: costLines.map((line) => line.id) }]
-            : []),
-          {
-            field: 'shipment',
-            old: null,
-            new: {
-              shipmentId: row.id,
-              direction,
-              ...(direction === 'to_buyer' ? { itemIds } : {}),
-              carrier: carrier ?? null,
-              trackingNumber: trackingNumber ?? null,
-              trackingUrl: trackingUrl ?? null,
-              cost: cost ?? null,
-              shippedAt: at.toISOString(),
-            },
-          },
-        ],
       });
 
-      // the card again: its history ends with the line just written
-      return { card: (await readReturnCard(db, returnId, actorRole))!, shipmentId: row.id };
+      return { card, shipmentId: row.id };
     });
   } catch (err) {
     throw returnErrorOf(err);

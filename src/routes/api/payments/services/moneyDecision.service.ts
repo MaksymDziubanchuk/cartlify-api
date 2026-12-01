@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { getPgMessage, tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
+import { returnLogIds, takeReturnSteps } from '@db/returnLog.helper.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import { returnErrorOf } from '@routes/api/returns/services/helpers/returnErrors.helper.js';
 import { sendReturnMoneyEmail } from '@routes/api/returns/services/helpers/returnMoneyMail.helper.js';
@@ -107,6 +108,7 @@ export async function decideMoneyUse({
           },
           { field: 'rest', old: null, new: answer.rest },
           ...(answer.covered.length ? [{ field: 'covered', old: null, new: answer.covered }] : []),
+          ...returnLogIds(await takeReturnSteps(db)),
           // the note is a field of its own: the anonymizer of the dev copy blanks the notes by name
           { field: 'note', old: null, new: answer.note },
         ],

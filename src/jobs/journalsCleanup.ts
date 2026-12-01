@@ -16,6 +16,7 @@ async function run(): Promise<number> {
         admin: env.JOURNAL_ADMIN_KEEP_DAYS,
         account: env.JOURNAL_ACCOUNT_KEEP_DAYS,
         system: env.JOURNAL_SYSTEM_KEEP_DAYS,
+        return: env.JOURNAL_RETURN_KEEP_DAYS,
         access: env.JOURNAL_ACCESS_KEEP_DAYS,
         price: env.JOURNAL_PRICE_KEEP_DAYS,
       },

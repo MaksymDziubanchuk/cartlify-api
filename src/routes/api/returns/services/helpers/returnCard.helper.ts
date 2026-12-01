@@ -23,7 +23,7 @@ type Db = Prisma.TransactionClient;
 const iso = (date: Date | null): string | null => (date ? date.toISOString() : null);
 
 // the card of a statement for an admin (6.2): the statement, its rows, the order it stands on with
-// its buyer and recipient, the people it names, what was done with it (the journal of the admins)
+// its buyer and recipient, the people it names, its steps (the journal of the statements)
 // and what its money did (the money journal: the parts of its transfers, their failures, money sent
 // outside the app, the way back paid back, what its parcels cost). Whether a dispute of the payment
 // is open at the bank or a refund made by hand waits for root: no transfer goes then. Root, as the
@@ -122,17 +122,9 @@ export async function readReturnCard(
     },
   });
 
-  // what was done with the statement: the lines of the journal of the admins that name it
-  const history = await db.adminAuditLog.findMany({
-    where: {
-      entityType: 'order',
-      entityId: row.orderId,
-      event: { startsWith: 'return.' },
-      OR: [
-        { meta: { array_contains: [{ field: 'returnId', new: returnId }] } },
-        { meta: { array_contains: [{ field: 'splitId', new: returnId }] } },
-      ],
-    },
+  // the steps of the statement, whoever took them
+  const history = await db.returnLog.findMany({
+    where: { returnId },
     orderBy: { id: 'asc' },
     select: { id: true, createdAt: true, event: true, actorId: true, actorRole: true, meta: true },
   });

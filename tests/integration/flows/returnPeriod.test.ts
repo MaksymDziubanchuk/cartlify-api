@@ -159,5 +159,13 @@ describe('the period and the life of a statement', () => {
 
     expect(mailTo(mails, buyer.email, 'is closed').text).toContain('We sent you €10.00.');
     expect((await refundsOf(paymentId)).map((refund) => refund.amount)).toEqual([1000]);
+
+    // the log of the statements keeps the step of the buyer, without their name and email
+    const log = await j.get(admin, `/api/admin/return-log?returnId=${found.id}`);
+    const steps = log.json().items as { event: string; actor: unknown; actorRole: string }[];
+    const made = steps.find((step) => step.event === 'return.create')!;
+    expect(made).toMatchObject({ actorRole: 'USER', actor: { email: null } });
+    expect(log.body).not.toContain(buyer.email);
+    expect(log.body).not.toContain('Anna');
   });
 });

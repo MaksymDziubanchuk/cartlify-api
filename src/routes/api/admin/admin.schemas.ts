@@ -960,6 +960,44 @@ const getMoneyLogGroupsSchema = {
   response: groupsResponse('the money log', 'adminMoneyLogGroupsResponseSchema'),
 } satisfies FastifySchema;
 
+// Schema for the journal of the statements of return
+const getReturnLogSchema = {
+  operationId: 'getAdminReturnLog',
+  summary: 'Get the log of the statements of return',
+  description:
+    'Every step of every statement of return, whoever took it: the buyer (also of the public ' +
+    'form), an admin, root, or the system (no actor). A line has the statement with its code ' +
+    '(`returnId`, `code`) and its order, the step (`event`) and what it was (`changes`); a step of ' +
+    'several statements is a line of each. The movements of money are named by their lines of the ' +
+    'money log (`moneyLogIds`), the goods that moved are in the stock log by the row of the ' +
+    'statement. The line of the admin or the system log of the same action names the lines here ' +
+    '(`returnLogIds`). The address and the browser are there in the lines of a buyer only. Filters: ' +
+    '`returnId`, `orderId`, `actorId`, `actorRole`, `ip`, `userAgent`. ' +
+    JOURNAL_TEXT,
+  querystring: {
+    $ref: 'adminReturnLogQuerySchema#',
+    examples: [{ returnId: 12, events: 'return.receive,return.refund', sortBy: 'id' }],
+  },
+  response: journalResponse('the log of the statements', 'adminReturnLogResponseSchema'),
+} satisfies FastifySchema;
+
+const getReturnLogGroupsSchema = {
+  operationId: 'getAdminReturnLogGroups',
+  summary: 'Get the log of the statements taken together',
+  description:
+    'The lines of the log of the statements with the filters of GET /api/admin/return-log taken ' +
+    'together by one to three keys (`groupBy`: the event, who and with which role, the statement, ' +
+    'the order, the day, the week, the month): each group with its keys and how many lines ' +
+    '(`count`); the system is the group without an actor. Sorted by a key or the count (`count` ' +
+    'unless given), a page at a time (`limit`, `offset`, `total` of the groups); `format=csv` gives ' +
+    'every group. For an admin the account of root is one group of the id 0.',
+  querystring: {
+    $ref: 'adminReturnLogGroupsQuerySchema#',
+    examples: [{ groupBy: 'event,month', from: '2026-01-01T00:00:00.000Z', sortBy: 'month' }],
+  },
+  response: groupsResponse('the log of the statements', 'adminReturnLogGroupsResponseSchema'),
+} satisfies FastifySchema;
+
 // Schema for the system log
 const getSystemLogSchema = {
   operationId: 'getAdminSystemLog',
@@ -1466,6 +1504,8 @@ const taggedAdminSchema = withOpenApiTag(
     getPriceLogSchema,
     getAccountLogSchema,
     getSystemLogSchema,
+    getReturnLogSchema,
+    getReturnLogGroupsSchema,
     getConsentLogSchema,
     getLogEventsSchema,
     getAlertsSchema,

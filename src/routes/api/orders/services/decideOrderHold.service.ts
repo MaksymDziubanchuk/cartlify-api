@@ -5,6 +5,7 @@ import { shopSettings } from '@config/shopSettings.js';
 import { getPgMessage, tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
+import { returnLogIds, takeReturnSteps, writeReturnAuditLog } from '@db/returnLog.helper.js';
 import { failureOf } from '@helpers/failureOf.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import { returnErrorOf } from '@routes/api/returns/services/helpers/returnErrors.helper.js';
@@ -102,6 +103,9 @@ export async function decideOrderHold(
       `);
       const decided = row!.decided;
 
+      // the rows of the statements the decision paid, apart from the statement of the cancel
+      const paid = await takeReturnSteps(db);
+
       const made = decision === 'cancel' ? await cancelOrder(db, decided) : null;
 
       await writeAdminAuditLog(db, {
@@ -115,31 +119,24 @@ export async function decideOrderHold(
           { field: 'reason', old: null, new: reason },
           { field: 'decision', old: null, new: decision },
           { field: 'moneyLogIds', old: null, new: decided.moneyLogIds },
-          ...(made ? [{ field: 'returnId', old: null, new: made.returnId }] : []),
+          ...(made !== null ? [{ field: 'returnId', old: null, new: made }] : []),
+          ...returnLogIds(paid),
           // the note is a field of its own: the anonymizer of the dev copy blanks the notes by name
           { field: 'note', old: null, new: decided.note },
         ],
       });
 
-      if (made) {
-        await writeAdminAuditLog(db, {
+      if (made !== null) {
+        await writeReturnAuditLog(db, {
           actorId,
           actorRole,
-          entityType: 'order',
-          entityId: orderId,
-          action: 'OTHER',
+          orderId,
+          returnId: made,
           event: 'return.create',
-          changes: [
-            { field: 'returnId', old: null, new: made.returnId },
-            { field: 'basis', old: null, new: 'other' },
-            { field: 'reason', old: null, new: 'shop_cancel' },
-            { field: 'items', old: null, new: made.items },
-            { field: 'status', old: 'paid', new: made.status },
-          ],
         });
       }
 
-      return made?.returnId ?? null;
+      return made;
     }, TX_OPTIONS);
   } catch (err) {
     const refusal = REFUSALS[String(getPgMessage(err) ?? '')];
@@ -197,10 +194,5 @@ async function cancelOrder(db: Prisma.TransactionClient, decided: Decided) {
   `);
   if (!made) throw new InternalError({ reason: 'RETURN_NOT_MADE' });
 
-  const after = await db.order.findUniqueOrThrow({
-    where: { id: decided.orderId },
-    select: { status: true },
-  });
-
-  return { returnId: made.id, items, status: after.status };
+  return made.id;
 }

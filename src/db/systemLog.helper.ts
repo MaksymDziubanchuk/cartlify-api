@@ -11,8 +11,9 @@ type Tx = Prisma.TransactionClient;
 // The system log (db/05, log_system_action): what the automation of the app did by itself. The one
 // who starts an action owns its line: a webhook, a worker or a task runs its work inside
 // asAutomation, and the steps it takes write their lines with writeSystemLog in the transaction of
-// the change. The same steps taken for a person (a route of an admin) write nothing here, the route
-// writes the line of the admin log; nothing is written twice
+// the change. The same steps taken for a person write nothing here: the route of an admin writes the
+// line of the admin log, a step of a statement of return is in its own journal (db/05,
+// log_return_step), where the lines of both logs point; nothing is told twice
 
 const automation = new AsyncLocalStorage<SystemSource>();
 

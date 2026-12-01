@@ -17,7 +17,7 @@ Current REST modules exposed by the application:
 - `api/orders/*`
 - `api/delivery/*` (the methods and the zones of the shop; `POST /api/delivery/shippypro/webhook` is the webhook ShippyPro posts the events of the parcels to, checked by the secret of the header `X-Webhook-Secret` and outside the request rate limit; see [delivery](delivery.md))
 - `api/reviews/*`
-- `api/admin/*` (the directory of manufacturers and persons responsible in the EU is `api/admin/parties`, the directory of documents is `api/admin/documents`, the directory of characteristics is `api/admin/attribute-groups`, `api/admin/attributes` and `api/admin/attributes/:attributeId/options`; the journals are `api/admin/audit-log`, `api/admin/stock-log`, `api/admin/money-log`, `api/admin/price-log`, `api/admin/account-log` and `api/admin/consent-log`, their events `api/admin/log-events`)
+- `api/admin/*` (the directory of manufacturers and persons responsible in the EU is `api/admin/parties`, the directory of documents is `api/admin/documents`, the directory of characteristics is `api/admin/attribute-groups`, `api/admin/attributes` and `api/admin/attributes/:attributeId/options`; the journals are `api/admin/audit-log`, `api/admin/stock-log`, `api/admin/money-log`, `api/admin/return-log`, `api/admin/price-log`, `api/admin/account-log`, `api/admin/system-log` and `api/admin/consent-log`, their events `api/admin/log-events`)
 - `api/root/*`
 - `api/chat/*`
 - `api/legal/*`

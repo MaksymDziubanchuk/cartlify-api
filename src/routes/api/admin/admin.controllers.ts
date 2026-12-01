@@ -18,6 +18,8 @@ import type {
   AdminLogGroupsDto,
   AdminStockLogGroupDto,
   AdminMoneyLogGroupDto,
+  AdminReturnLogQueryDto,
+  AdminReturnLogGroupDto,
   AdminConsentLogQueryDto,
   AdminAccountLogQueryDto,
   AdminPriceLogQueryDto,
@@ -25,6 +27,7 @@ import type {
   GetAdminAuditLogResponseDto,
   GetAdminStockLogResponseDto,
   GetAdminMoneyLogResponseDto,
+  GetAdminReturnLogResponseDto,
   GetAdminConsentLogResponseDto,
   GetAdminAccountLogResponseDto,
   AdminSystemLogQueryDto,
@@ -60,6 +63,7 @@ import { stockGroupsArgsOf, stockLogArgsOf } from './services/stockLog.service.j
 import { moneyGroupsArgsOf, moneyLogArgsOf } from './services/moneyLog.service.js';
 import { priceLogArgsOf } from './services/priceLog.service.js';
 import { accountLogArgsOf } from './services/accountLog.service.js';
+import { returnGroupsArgsOf, returnLogArgsOf } from './services/returnLog.service.js';
 import { systemLogArgsOf } from './services/systemLog.service.js';
 import { consentLogArgsOf } from './services/consentLog.service.js';
 import { buildVatReport } from './services/vatReport.service.js';
@@ -383,6 +387,45 @@ const getStockLogGroups: ControllerRouter<
     );
 };
 
+// the steps of the statements of return with their filters; the csv has every line of them
+const getReturnLog: ControllerRouter<
+  {},
+  {},
+  AdminReturnLogQueryDto,
+  GetAdminReturnLogResponseDto
+> = async (req, reply) => {
+  if (!req.user) throw new UnauthorizedError('LOGIN_REQUIRED');
+
+  const args = returnLogArgsOf(req.query, req.user);
+  if (req.query.format === 'csv') return sendCsv(reply, await adminServices.returnLogCsv(args));
+
+  return reply.code(200).send(await adminServices.listReturnLog(args));
+};
+
+const getReturnLogGroups: ControllerRouter<
+  {},
+  {},
+  GroupsQuery,
+  AdminLogGroupsDto<AdminReturnLogGroupDto>
+> = async (req, reply) => {
+  if (!req.user) throw new UnauthorizedError('LOGIN_REQUIRED');
+
+  const args = returnLogArgsOf(filtersOf<AdminReturnLogQueryDto>(req.query), req.user);
+  const groups = returnGroupsArgsOf(req.query);
+  if (req.query.format === 'csv') {
+    return sendCsv(reply, await adminServices.returnGroupsCsv(args, groups));
+  }
+
+  return reply
+    .code(200)
+    .send(
+      (await adminServices.listReturnGroups(
+        args,
+        groups,
+      )) as AdminLogGroupsDto<AdminReturnLogGroupDto>,
+    );
+};
+
 const getMoneyLogGroups: ControllerRouter<
   {},
   {},
@@ -626,6 +669,8 @@ export const adminController = {
   getPriceLog,
   getAccountLog,
   getSystemLog,
+  getReturnLog,
+  getReturnLogGroups,
   getConsentLog,
   getLogEvents,
   getAlerts,

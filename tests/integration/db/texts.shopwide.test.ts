@@ -82,6 +82,7 @@ const NOT_TEXTS = [
   'person_access_log.filter',
   'person_access_log.items',
   'products.taxExceptions',
+  'return_log.meta',
   'shipment_boxes.items',
   'shop_countries.rates',
   'shop_settings.value',
@@ -228,6 +229,11 @@ describe('cartlify.texts_missing_locale', () => {
       const old = await publishedTerms(db);
       const current = await publishedTerms(db);
       await addCountry(db);
+      // a product has no text unless it has a description
+      await db.rows(
+        `update cartlify.products set description = '{"en": "A lamp"}'
+         where id = (select min(id) from cartlify.products)`,
+      );
       await db.rows(
         `insert into cartlify.shop_settings (key, value, "setById")
          values ('documentFooter', '{"en": "Registered"}', null)`,

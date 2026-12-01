@@ -37,6 +37,7 @@ import {
   stripeEvent,
   withStripeOutOfReach,
 } from '../../../helpers/stripe.js';
+import { journalsOf, stepOf } from '../../../helpers/returnLog.js';
 
 // The refunds made by hand in the dashboard of Stripe. Stripe tells
 // of them with the events of a refund without the key of the app (metadata.transfer): each is one
@@ -469,6 +470,11 @@ describe('a refund made by hand of part of an order that was not sent (V)', () =
     await tell('refund.failed', byHand.id);
 
     expect(await orderOf(order.orderId)).toMatchObject({ status: 'paid', holds: [] });
+
+    // the end of a refund of no statement: the line names its money only
+    expect((await journalsOf(order.orderId)).system).toEqual([
+      ['payment.refund_settled', 'payment.webhook', []],
+    ]);
   });
 });
 
@@ -527,9 +533,16 @@ describe('a refund made by hand while a statement of the order waits for its mon
           },
           { field: 'delivery', old: null, new: 0 },
           { field: 'rest', old: null, new: '0.00' },
+          { field: 'returnLogIds', old: null, new: [expect.any(Number)] },
           { field: 'note', old: null, new: 'The buyer was paid for one lamp' },
         ],
       },
+    ]);
+    // the decision keeps its own changes and names the step it made of the statement
+    expect((await journalsOf(order.orderId)).admin).toContainEqual([
+      'payment.money_decision',
+      root.id,
+      ['return.money_covered'],
     ]);
     expect(await refundsListOf(`state=unassigned&orderId=${order.orderId}`)).toEqual([]);
 
@@ -566,6 +579,15 @@ describe('a refund made by hand while a statement of the order waits for its mon
     const told = mailsTo(mails, order.buyer.email, 'is closed');
     expect(told).toHaveLength(1);
     expect(told[0]!.text).toContain('€20.00');
+    // the webhook did it: a line of the system log names the refund and the steps of the statement
+    const journals = await journalsOf(order.orderId);
+    expect(journals.system).toEqual([
+      [
+        'payment.hand_refund_shared',
+        'payment.webhook',
+        expect.arrayContaining(['return.money_covered', 'return.finish']),
+      ],
+    ]);
   });
 
   // a statement of a lamp and a book, both taken in; the refund was for the lamp: the decision pays
@@ -715,14 +737,19 @@ describe('a refund made by hand while a statement whose money goes by itself wai
       expect(
         (await refundsOf(order.paymentId)).map((one) => one.amount).sort((a, b) => a - b),
       ).toEqual([500, 1500]);
-      // the money went for the decision of root: the line of its start is root's
-      const started = await asAdmin((tx) =>
-        tx.adminAuditLog.findMany({
-          where: { entityType: 'order', entityId: order.orderId, event: 'return.refund' },
-          select: { actorId: true, actorRole: true },
-        }),
-      );
-      expect(started).toEqual([{ actorId: root.id, actorRole: 'ROOT' }]);
+      // the money went for the decision of root: the line of its start and its steps are root's, its
+      // end too, the provider answered their request
+      const journals = await journalsOf(order.orderId);
+      expect(journals.admin.filter(([event]) => event === 'return.refund')).toEqual([
+        ['return.refund', root.id, ['return.refund']],
+      ]);
+      for (const event of ['return.refund', 'return.refund_settled']) {
+        expect(stepOf(journals.steps, event)).toMatchObject({
+          actorId: root.id,
+          actorRole: 'ROOT',
+        });
+      }
+      expect(journals.system).toEqual([]);
     },
   );
 });

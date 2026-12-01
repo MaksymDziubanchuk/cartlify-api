@@ -15,6 +15,8 @@ import {
   sendWaitingStatements,
   waitingStatementsOf,
 } from './helpers/statementsByThemselves.helper.js';
+import { returnLogIds, takeReturnSteps } from '@db/returnLog.helper.js';
+import { writeSystemStatementLog } from '@routes/api/returns/services/helpers/systemStatementLog.helper.js';
 import { cancelBySystem } from './helpers/systemCancel.helper.js';
 
 import type { PaymentDispute, PaymentProviderName } from '@providers/payments/types.js';
@@ -134,8 +136,10 @@ export async function followDispute(
       select: { status: true },
     });
     const kept = await syncOf(db, provider, dispute);
-    // a dispute seen again with the same state changes nothing
-    if (!kept.foreign && !kept.stale && before?.status !== kept.status) {
+    // a dispute seen again with the same state changes nothing, but for the rows of statements the
+    // money the bank took since paid
+    const steps = await takeReturnSteps(db);
+    if (!kept.foreign && (steps.length > 0 || (!kept.stale && before?.status !== kept.status))) {
       await writeSystemLog(db, {
         entityType: kept.orderId ? 'order' : 'payment',
         entityId: kept.orderId,
@@ -145,6 +149,7 @@ export async function followDispute(
           { field: 'disputeId', old: null, new: dispute.id },
           { field: 'status', old: before?.status ?? null, new: kept.status },
           { field: 'reason', old: null, new: dispute.reason.slice(0, 60) },
+          ...returnLogIds(steps),
         ],
       });
     }
@@ -282,6 +287,7 @@ async function afterLost(
     await db.$executeRawUnsafe(`SET LOCAL lock_timeout = '1500ms'`);
     const returnId = await cancelBySystem(db, synced.orderId!, 'dispute_lost');
     if (returnId === null) return null;
+    await writeSystemStatementLog(db, synced.orderId!, returnId);
     // the money of the bank pays the goods of the statement as they come back (the marks of its
     // rows): the rows it paid all of are refunded already, nothing to send for them
     const rows = await db.orderReturnItem.findMany({

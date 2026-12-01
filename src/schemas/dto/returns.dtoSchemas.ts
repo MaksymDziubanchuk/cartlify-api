@@ -1199,8 +1199,11 @@ const returnsResponseSchema = {
     history: {
       type: 'array',
       description:
-        'What was done with the statement: the lines of the journal of the admins that name it, ' +
-        'the oldest first (root is hidden from an admin, as in the journals).',
+        'The steps of the statement, whoever took them (the buyer, an admin, root, or the system: no ' +
+        'actor and no role), the oldest first: the lines of its journal (GET /api/admin/return-log). ' +
+        'The movements of money are named by their lines of the money journal (`moneyLogIds`), the ' +
+        'goods that moved are in the stock journal. Root is hidden from an admin, as in the ' +
+        'journals; a line older than the term of the journal is gone.',
       items: {
         type: 'object',
         additionalProperties: false,

@@ -55,7 +55,6 @@ build/
 # Data scripts that wipe a database: they live only on a local machine and run by hand from it,
 # never through a workflow
 db/data/clear_all_tables.sql
-db/data/clear_orders_and_stock.sql
 
 # Anonymized dumps of prod for dev (db/tools/dev_restore_from_prod.mjs)
 db/restore/

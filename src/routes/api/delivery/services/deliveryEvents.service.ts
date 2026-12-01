@@ -18,6 +18,7 @@ import {
 } from '../../orders/services/helpers/parcelItems.helper.js';
 import { parcelCaseSql } from '../../orders/services/helpers/parcelCases.helper.js';
 import { sendOrderStatusEmail } from '../../orders/services/helpers/sendOrderStatusEmail.helper.js';
+import { writeSystemStatementLog } from '@routes/api/returns/services/helpers/systemStatementLog.helper.js';
 import { sendReturnByShopEmail } from '../../returns/services/helpers/sendReturnByShopEmail.helper.js';
 import {
   asAutomation,
@@ -235,8 +236,8 @@ async function followParcels(
 
 // Once a statement holds the units of a parcel that did not reach the buyer, the order may be
 // delivered by the parcels that did: looked at again in the transaction of a statement of an admin
-// (no event of the carrier comes any more), a consequence of the statement that its line in the
-// admin log names; the caller mails the buyer after the commit. The moment of the delivery is when
+// (no event of the carrier comes any more), a step of the statement in its journal
+// (log_return_order_moved, the caller); the caller mails the buyer after the commit. The moment of the delivery is when
 // the shop learned of the last parcel delivered. Nothing for an order with no parcel of the provider
 export async function settleOrderByParcels(
   db: Prisma.TransactionClient,
@@ -301,16 +302,7 @@ async function statementOfRefusal(orderId: number, at: Date, log: EventLog): Pro
       if (!made) return null;
       // the statement is the work of the system: its line of the system log (the one of the parcel
       // is in the step before)
-      await writeSystemLog(db, {
-        entityType: 'order',
-        entityId: orderId,
-        action: 'OTHER',
-        event: 'return.system_create',
-        changes: [
-          { field: 'returnId', old: null, new: made.id },
-          { field: 'reason', old: null, new: 'refused' },
-        ],
-      });
+      await writeSystemStatementLog(db, orderId, made.id);
       return made.id;
     });
   } catch (err) {

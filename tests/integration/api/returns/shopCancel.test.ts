@@ -26,6 +26,7 @@ import {
   refundsOf,
   withStripeOutOfReach,
 } from '../../../helpers/stripe.js';
+import { journalsOf, stepOf } from '../../../helpers/returnLog.js';
 
 // the cancels of an order are statements of return: shop_cancel cancels a paid order that was not
 // sent (the goods come back to the stock at once, the order is cancelled when all of it is back, the
@@ -254,19 +255,18 @@ describe('shop_cancel: the shop cancels a paid order', () => {
     const res = await post('/api/returns', cancelBody(orderId, itemId, 1), root);
 
     expect(res.statusCode).toBe(201);
-    const lines = await asAdmin((tx) =>
-      tx.adminAuditLog.findMany({
-        where: { entityType: 'order', entityId: orderId, event: 'return.create' },
-        select: { actorId: true, meta: true },
-      }),
-    );
-    expect(lines).toEqual([
-      expect.objectContaining({
-        actorId: root.id,
-        // the log says the order was cancelled by it
-        meta: expect.arrayContaining([{ field: 'status', old: 'paid', new: 'cancelled' }]),
-      }),
+    // the order cancelled by it is a step of the statement, in the name of root too
+    const journals = await journalsOf(orderId);
+    expect(journals.admin[0]).toEqual([
+      'return.create',
+      root.id,
+      ['return.create', 'return.receive', 'return.order_status'],
     ]);
+    expect(stepOf(journals.steps, 'return.order_status')).toMatchObject({
+      actorId: root.id,
+      actorRole: 'ROOT',
+      said: { status: ['paid', 'cancelled'] },
+    });
   });
 
   it('lets one of two requests at once win: the cancel or the step to shipped, never both', async () => {

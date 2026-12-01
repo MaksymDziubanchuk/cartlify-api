@@ -208,7 +208,7 @@ The worker of the money (`src/workers/moneyRefund.worker.ts`) runs every minute 
 
 The transfers of the statements and the money of a statement sent another way have their own routes under `/api/returns` ([Returns](returns.md#the-money)); they refuse a transfer while a dispute of the payment is open (`RETURN_REFUND_DISPUTED`, unless Stripe says the payment can still be refunded) and while money given back by hand or taken by a bank for a lost dispute waits for the decision of what it was for (`RETURN_HAND_REFUND_PENDING`, `RETURN_BANK_MONEY_PENDING`).
 
-The admin log keeps only what people did: `return.refund` (a transfer an admin or root started, with the lines of the journal in `meta.moneyLogIds`), `return.refund_outside`, `payment.refund_outside`, `payment.money_decision`, `payment.compensation`, `return.money_received`, `order.carrier_money`, `order.hold_decide`. The work of the system (the webhook, the worker) is in the money journal only.
+The admin log keeps only what admins and root did: `return.refund` (a transfer they started, or the one the system sent for their decision), `return.refund_outside`, `payment.refund_outside`, `payment.money_decision`, `payment.compensation`, `return.money_received`, `order.carrier_money`, `order.hold_decide`. A line about a statement names its steps in the return log (`returnLogIds`), and the steps name the lines of the money journal (`moneyLogIds`), where the sums and the state are; the steps of a buyer are in the return log only. What the webhooks and the worker do by themselves is in the system log: a refund settled (`payment.refund_settled`) names the lines of the money journal, and the steps of the statement when it is one ([Journals](journals.md)).
 
 ## The mails
 
