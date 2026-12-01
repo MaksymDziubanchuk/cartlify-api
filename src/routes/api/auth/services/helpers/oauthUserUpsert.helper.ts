@@ -1,4 +1,5 @@
-import type { AuthProvider, Prisma, Role } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import type { AuthProvider, Role } from '@prisma/client';
 import { InternalError, ForbiddenError } from '@utils/errors.js';
 import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
 import { cutProfileText } from '@helpers/profileText.js';
@@ -38,6 +39,12 @@ export interface UpsertOAuthUserArgs {
   providerSubMismatchMsg: string;
 }
 
+// the columns of OAuthUserRow
+const OAUTH_USER_COLUMNS = Prisma.sql`
+  id, email, role, "isVerified", "createdAt", "updatedAt", name, "avatarUrl", locale, phone,
+  "canManageNewsletters", "canManageMoney", "deletedAt", "authProvider", "providerSub"
+`;
+
 // created: this login made the account, the one that may take the picture of the provider
 // (providerAvatar.helper.ts); the picture is never written here, nor on a later login
 export async function upsertOAuthUserByEmail(
@@ -56,22 +63,7 @@ export async function upsertOAuthUserByEmail(
   // user is found by it and keeps the email we have (the row policies let only root change
   // an email, taking the new address would need a system function of its own)
   const known = await tx.$queryRaw<OAuthUserRow[]>`
-    select
-      id,
-      email,
-      role,
-      "isVerified",
-      "createdAt",
-      "updatedAt",
-      name,
-      "avatarUrl",
-      locale,
-      phone,
-      "canManageNewsletters",
-      "canManageMoney",
-      "deletedAt",
-      "authProvider",
-      "providerSub"
+    select ${OAUTH_USER_COLUMNS}
     from cartlify.users
     where "authProvider" = ${authProvider}::cartlify."AuthProvider"
       and "providerSub" = ${providerSub}
@@ -105,22 +97,7 @@ export async function upsertOAuthUserByEmail(
         null
       )
       on conflict (email) do nothing
-      returning
-        id,
-        email,
-        role,
-        "isVerified",
-        "createdAt",
-        "updatedAt",
-        name,
-        "avatarUrl",
-        locale,
-        phone,
-        "canManageNewsletters",
-        "canManageMoney",
-        "deletedAt",
-        "authProvider",
-        "providerSub"
+      returning ${OAUTH_USER_COLUMNS}
     `;
 
     u = inserted[0];
@@ -130,22 +107,7 @@ export async function upsertOAuthUserByEmail(
 
   if (!u) {
     const rows = await tx.$queryRaw<OAuthUserRow[]>`
-      select
-        id,
-        email,
-        role,
-        "isVerified",
-        "createdAt",
-        "updatedAt",
-        name,
-        "avatarUrl",
-        locale,
-        phone,
-        "canManageNewsletters",
-        "canManageMoney",
-        "deletedAt",
-        "authProvider",
-        "providerSub"
+      select ${OAUTH_USER_COLUMNS}
       from cartlify.users
       where email = ${email}
       limit 1
@@ -182,22 +144,7 @@ export async function upsertOAuthUserByEmail(
           "passwordHash" = null,
           "updatedAt"    = now()
         where id = ${u.id}::int
-        returning
-          id,
-          email,
-          role,
-          "isVerified",
-          "createdAt",
-          "updatedAt",
-          name,
-          "avatarUrl",
-          locale,
-          phone,
-          "canManageNewsletters",
-          "canManageMoney",
-          "deletedAt",
-          "authProvider",
-          "providerSub"
+        returning ${OAUTH_USER_COLUMNS}
       `;
 
       const uu = updated[0];
@@ -234,22 +181,7 @@ export async function upsertOAuthUserByEmail(
       locale        = coalesce(locale, ${locale}),
       "updatedAt"   = now()
     where id = ${u.id}::int
-    returning
-      id,
-      email,
-      role,
-      "isVerified",
-      "createdAt",
-      "updatedAt",
-      name,
-      "avatarUrl",
-      locale,
-      phone,
-      "canManageNewsletters",
-      "canManageMoney",
-      "deletedAt",
-      "authProvider",
-      "providerSub"
+    returning ${OAUTH_USER_COLUMNS}
   `;
 
   // refresh returned fields

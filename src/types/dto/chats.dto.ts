@@ -52,9 +52,9 @@ export interface ChatMessageItemDto {
     createdAt: Date;
 }
 
-// GET /thread/current
+// GET /thread/current, POST /thread/current
 
-export interface GetCurrentChatDto {
+export interface CurrentChatDto {
     actorId: UserId;
     actorRole: Role;
     // the language of the request (Accept-Language): the welcome of a guest or of an account with no
@@ -154,6 +154,17 @@ export interface AdminChatThreadResponseDto {
     previousThreads: AdminChatThreadItemDto[];
 }
 
+// POST /admin/threads/:threadId/read, the event thread:read of the socket
+
+export interface MarkChatThreadReadDto extends ChatThreadIdParamsDto {
+    actorId: UserId;
+    actorRole: Role;
+}
+
+export interface MarkChatThreadReadResponseDto {
+    thread: ChatThreadItemDto;
+}
+
 // PATCH /admin/threads/:threadId/close
 
 export interface CloseChatThreadBodyDto {
@@ -175,13 +186,6 @@ export interface CloseChatThreadResponseDto {
 }
 
 // WS /ws
-
-export type ChatWsClientEventType =
-    | 'thread:join'
-    | 'message:send'
-    | 'thread:read'
-    | 'typing:start'
-    | 'typing:stop';
 
 export type ChatWsServerEventType =
     | 'connection:ready'

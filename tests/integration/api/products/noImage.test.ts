@@ -5,6 +5,7 @@ import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { closeChatSockets, openChatSocket } from '../../../helpers/chatSocket.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
+import { openCurrentChat } from '../../../helpers/currentChat.js';
 import { asAdmin } from '../../../helpers/db.js';
 import {
   closeSessions,
@@ -269,11 +270,7 @@ describe('a product without an image', () => {
     const customer = await createUser({ isVerified: true });
     userIds.push(customer.id);
     const cookie = accessCookie(customer);
-    const current = await app.inject({
-      method: 'GET',
-      url: '/api/chat/thread/current',
-      headers: { cookie },
-    });
+    const current = await openCurrentChat(app, cookie, { csrf });
     const threadId = current.json().thread.id as string;
     const socket = await openChatSocket(app, { cookie });
     await socket.join(threadId);
@@ -305,7 +302,7 @@ describe('a change of a product without a picture', () => {
     [
       'a move to another category',
       async (id: number) =>
-        change('PATCH', `/api/products/${id}/category`, {
+        change('PATCH', `/api/products/${id}`, {
           categoryId: (await createCategory()).id,
         }),
     ],

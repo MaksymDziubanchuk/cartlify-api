@@ -108,12 +108,6 @@ const CALLS: Call[] = [
     method: 'POST',
     url: ({ p }) => `/api/products/${p}/restore`,
   },
-  {
-    name: 'move the product',
-    method: 'PATCH',
-    url: ({ p }) => `/api/products/${p}/category`,
-    payload: () => ({ categoryId: product.categoryId }),
-  },
 ];
 
 const send = (call: Call, ids: Ids, headers: Record<string, string>) => {

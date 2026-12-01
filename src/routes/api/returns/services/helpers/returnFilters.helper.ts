@@ -8,7 +8,8 @@ import type { ReturnBasis, ReturnReason, ReturnSource } from '@prisma/client';
 
 // The filters of the list of the statements of return (GET /api/returns) as sql on the table of the
 // statements under an alias. The alerts of the admins count their cases with the same conditions
-// (alerts.service.ts), so the count of an alert and the total of the list it names are one number.
+// (alertCases.helper.ts), so the count of an alert and the total of the list it names are one
+// number.
 
 // a line of the goods of the own money of a statement (a transfer, money sent outside the app) that
 // did not fail: what the rows it names had back by themselves

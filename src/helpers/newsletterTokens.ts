@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 
 import env from '@config/env.js';
 import { hashToken } from '@helpers/tokenHash.js';
@@ -66,14 +66,6 @@ export function unsubscribeTokenOf(salt: string): string {
 // what the database finds the subscription by (the same hash as of a confirmation token)
 export function manageHashOf(token: string): string {
   return hashToken(token);
-}
-
-// whether a token is the one of this salt, in constant time: for a check after the row is read
-export function manageTokenMatches(token: string, salt: string): boolean {
-  const given = Buffer.from(token);
-  const expected = Buffer.from(manageTokenOf(salt));
-
-  return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
 // The address as the database writes it into a subscription: lower(btrim(email)). btrim cuts spaces

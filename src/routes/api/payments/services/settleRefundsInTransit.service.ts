@@ -48,30 +48,17 @@ type InTransit = {
   ageMs: number;
 };
 
-// Settles the refunds of the app that stayed in transit (moneyRefund.worker.ts): the transfers of
-// the statements and the refunds of the late payments asked longer ago than the age. One the
-// provider made is asked where it stands; one without an id (the answer was lost) is looked for by
-// its key among the refunds of the payment, and when there is none the provider is asked again with
-// the same key and sum, which gives the one refund. That is safe after the provider forgot the key:
-// the refund is found by the key in its metadata, so a silent refund stays in transit as long as it
-// takes, never a failure the app made up (the alert of the refunds in transit tells a person). A
-// refund the provider still holds, or that it cannot be asked about now, is left for the next run.
-// Returns how many changed. returnId and paymentId limit the run (the tests)
-export async function settleRefundsInTransit(
-  log: WorkerLogger,
-  opts: {
-    limit?: number;
-    olderThanMs?: number;
-    warnAfterMs?: number;
-    returnId?: number;
-    paymentId?: string;
-  } = {},
-): Promise<number> {
-  const limit = opts.limit ?? 50;
-  const olderThanMs = opts.olderThanMs ?? IN_TRANSIT_AGE_MS;
-  const warnAfterMs = opts.warnAfterMs ?? IN_TRANSIT_WARN_MS;
+// what a run takes: how old a refund is, how many, of which statement or payment
+type Sweep = {
+  limit: number;
+  olderThanMs: number;
+  returnId: number | undefined;
+  paymentId: string | undefined;
+};
 
-  const refunds = await tx(async (db) => {
+// the refunds of the app still in transit, the oldest first
+const readRefundsInTransit = ({ limit, olderThanMs, returnId, paymentId }: Sweep) =>
+  tx(async (db) => {
     await setAdminContext(db);
 
     return db.$queryRaw<InTransit[]>(Prisma.sql`
@@ -115,79 +102,16 @@ export async function settleRefundsInTransit(
           where f.event = 'money.refund_failed' and f."coversId" = any (r."lineIds")
         )
         and r."askedAt" < (now() at time zone 'UTC') - (${olderThanMs}::int * interval '1 millisecond')
-        and (${opts.returnId ?? null}::int is null or r."returnId" = ${opts.returnId ?? null}::int)
-        and (${opts.paymentId ?? null}::text is null or r."paymentId" = ${opts.paymentId ?? null}::text)
+        and (${returnId ?? null}::int is null or r."returnId" = ${returnId ?? null}::int)
+        and (${paymentId ?? null}::text is null or r."paymentId" = ${paymentId ?? null}::text)
       order by r."askedAt"
       limit ${limit}::int
     `);
   });
 
-  let settled = 0;
-
-  for (const refund of refunds) {
-    try {
-      if (refund.ageMs >= warnAfterMs) {
-        log.warn(
-          {
-            key: refund.key,
-            orderId: refund.orderId,
-            ageMinutes: Math.round(refund.ageMs / 60_000),
-          },
-          'refund is still in transit',
-        );
-      }
-
-      const provider = getPaymentProvider(refund.provider);
-
-      let answer: RefundAnswer;
-      if (refund.refundId) {
-        answer = await provider.getRefund(refund.refundId);
-      } else {
-        // the refund may exist already, the answer to the request that made it lost
-        answer =
-          (await provider.findRefund({ paymentId: refund.paymentId, key: refund.key })) ??
-          (await provider.refundPayment({
-            orderId: refund.orderId ?? 0,
-            paymentId: refund.paymentId,
-            amount: refund.amount,
-            key: refund.key,
-          }));
-      }
-
-      // still on its way and nothing new to keep (the id the provider just gave is new)
-      if (
-        answer.status === 'pending' &&
-        (answer.refundId === null || answer.refundId === refund.refundId)
-      ) {
-        continue;
-      }
-
-      const changed =
-        refund.purpose === 'late_payment'
-          ? await answerLateRefund(
-              {
-                provider: refund.provider,
-                paymentId: refund.paymentId,
-                orderId: refund.orderId,
-                currency: refund.currency,
-                key: refund.key,
-                amount: refund.amount,
-              },
-              answer,
-              log,
-            )
-          : (await settleMoneyRefund({ key: refund.key, answer }, log)).changed;
-
-      if (changed) settled += 1;
-    } catch (err) {
-      log.error({ ...failureOf(err), key: refund.key }, 'refund check failed');
-      await refundCheckFailed(err, [{ field: 'transferKey', old: null, new: refund.key }], log);
-    }
-  }
-
-  // the refunds made by hand the provider keeps pending: the later event of one may be lost, so each
-  // is asked where it stands and its line follows as the event would make it (settleHandRefund)
-  const byHand = await tx(async (db) => {
+// the refunds made by hand the provider keeps pending
+const readHandRefundsInTransit = ({ limit, olderThanMs, returnId, paymentId }: Sweep) =>
+  tx(async (db) => {
     await setAdminContext(db);
 
     return db.$queryRaw<HandInTransit[]>(Prisma.sql`
@@ -203,12 +127,113 @@ export async function settleRefundsInTransit(
           where f.event = 'money.refund_failed' and f."coversId" = l.id
         )
         and l."createdAt" < (now() at time zone 'UTC') - (${olderThanMs}::int * interval '1 millisecond')
-        and (${opts.returnId ?? null}::int is null or l."returnId" = ${opts.returnId ?? null}::int)
-        and (${opts.paymentId ?? null}::text is null or l."paymentId" = ${opts.paymentId ?? null}::text)
+        and (${returnId ?? null}::int is null or l."returnId" = ${returnId ?? null}::int)
+        and (${paymentId ?? null}::text is null or l."paymentId" = ${paymentId ?? null}::text)
       order by l.id
       limit ${limit}::int
     `);
   });
+
+// asks the provider where a refund of the app stands, or for the refund itself, and keeps the
+// answer; tells whether something changed
+async function settleRefund(
+  refund: InTransit,
+  warnAfterMs: number,
+  log: WorkerLogger,
+): Promise<boolean> {
+  if (refund.ageMs >= warnAfterMs) {
+    log.warn(
+      {
+        key: refund.key,
+        orderId: refund.orderId,
+        ageMinutes: Math.round(refund.ageMs / 60_000),
+      },
+      'refund is still in transit',
+    );
+  }
+
+  const provider = getPaymentProvider(refund.provider);
+
+  let answer: RefundAnswer;
+  if (refund.refundId) {
+    answer = await provider.getRefund(refund.refundId);
+  } else {
+    // the refund may exist already, the answer to the request that made it lost
+    answer =
+      (await provider.findRefund({ paymentId: refund.paymentId, key: refund.key })) ??
+      (await provider.refundPayment({
+        orderId: refund.orderId ?? 0,
+        paymentId: refund.paymentId,
+        amount: refund.amount,
+        key: refund.key,
+      }));
+  }
+
+  // still on its way and nothing new to keep (the id the provider just gave is new)
+  if (
+    answer.status === 'pending' &&
+    (answer.refundId === null || answer.refundId === refund.refundId)
+  ) {
+    return false;
+  }
+
+  return refund.purpose === 'late_payment'
+    ? await answerLateRefund(
+        {
+          provider: refund.provider,
+          paymentId: refund.paymentId,
+          orderId: refund.orderId,
+          currency: refund.currency,
+          key: refund.key,
+          amount: refund.amount,
+        },
+        answer,
+        log,
+      )
+    : (await settleMoneyRefund({ key: refund.key, answer }, log)).changed;
+}
+
+// Settles the refunds of the app that stayed in transit (moneyRefund.worker.ts): the transfers of
+// the statements and the refunds of the late payments asked longer ago than the age. One the
+// provider made is asked where it stands; one without an id (the answer was lost) is looked for by
+// its key among the refunds of the payment, and when there is none the provider is asked again with
+// the same key and sum, which gives the one refund. That is safe after the provider forgot the key:
+// the refund is found by the key in its metadata, so a silent refund stays in transit as long as it
+// takes, never a failure the app made up (the alert of the refunds in transit tells a person). A
+// refund the provider still holds, or that it cannot be asked about now, is left for the next run.
+// Returns how many changed. returnId and paymentId limit the run (the tests)
+export async function settleRefundsInTransit(
+  log: WorkerLogger,
+  opts: {
+    limit?: number;
+    olderThanMs?: number;
+    warnAfterMs?: number;
+    returnId?: number;
+    paymentId?: string;
+  } = {},
+): Promise<number> {
+  const limit = opts.limit ?? 50;
+  const olderThanMs = opts.olderThanMs ?? IN_TRANSIT_AGE_MS;
+  const warnAfterMs = opts.warnAfterMs ?? IN_TRANSIT_WARN_MS;
+
+  const sweep: Sweep = { limit, olderThanMs, returnId: opts.returnId, paymentId: opts.paymentId };
+
+  const refunds = await readRefundsInTransit(sweep);
+
+  let settled = 0;
+
+  for (const refund of refunds) {
+    try {
+      if (await settleRefund(refund, warnAfterMs, log)) settled += 1;
+    } catch (err) {
+      log.error({ ...failureOf(err), key: refund.key }, 'refund check failed');
+      await refundCheckFailed(err, [{ field: 'transferKey', old: null, new: refund.key }], log);
+    }
+  }
+
+  // the refunds made by hand the provider keeps pending: the later event of one may be lost, so each
+  // is asked where it stands and its line follows as the event would make it (settleHandRefund)
+  const byHand = await readHandRefundsInTransit(sweep);
 
   for (const one of byHand) {
     try {

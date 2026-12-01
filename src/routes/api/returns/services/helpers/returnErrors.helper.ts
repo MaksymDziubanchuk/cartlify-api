@@ -1,11 +1,5 @@
 import { getPgMessage } from '@db/client.js';
-import {
-  BadRequestError,
-  ConflictError,
-  ForbiddenError,
-  NotFoundError,
-  type AppError,
-} from '@utils/errors.js';
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '@utils/errors.js';
 
 // what the database functions of the statements of return say (db/05) as the answers of the app: a
 // code of theirs is the code of the answer, the status goes by what the refusal is about. Any
@@ -89,7 +83,3 @@ export function returnErrorOf(err: unknown): unknown {
 
   return err;
 }
-
-// true for an app error the helper made
-export const isReturnError = (err: unknown): err is AppError =>
-  err instanceof Error && 'errorCode' in err;

@@ -282,25 +282,9 @@ ALTER TABLE cartlify.account_log ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE cartlify.account_log FORCE ROW LEVEL SECURITY;
 
--- the policies of the table before its rename (login_logs); drop when dev and prod have run this
--- script once
-DROP POLICY IF EXISTS login_logs_select ON cartlify.account_log;
-
-DROP POLICY IF EXISTS login_logs_insert ON cartlify.account_log;
-
-DROP POLICY IF EXISTS login_logs_update_deny ON cartlify.account_log;
-
-DROP POLICY IF EXISTS login_logs_update_owner ON cartlify.account_log;
-
-DROP POLICY IF EXISTS login_logs_update_owner_network ON cartlify.account_log;
-
-DROP POLICY IF EXISTS login_logs_delete_deny ON cartlify.account_log;
-
 DROP POLICY IF EXISTS account_log_select ON cartlify.account_log;
 
 DROP POLICY IF EXISTS account_log_select_owner ON cartlify.account_log;
-
-DROP POLICY IF EXISTS account_log_insert ON cartlify.account_log;
 
 DROP POLICY IF EXISTS account_log_insert_owner ON cartlify.account_log;
 
@@ -2193,8 +2177,6 @@ ALTER TABLE cartlify.legal_documents FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS legal_documents_select ON cartlify.legal_documents;
 
 DROP POLICY IF EXISTS legal_documents_insert ON cartlify.legal_documents;
-
-DROP POLICY IF EXISTS legal_documents_update_deny ON cartlify.legal_documents;
 
 DROP POLICY IF EXISTS legal_documents_update_root ON cartlify.legal_documents;
 

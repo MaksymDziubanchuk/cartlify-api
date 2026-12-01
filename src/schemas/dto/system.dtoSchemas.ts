@@ -132,29 +132,8 @@ export const systemReadyErrorResponseSchema = {
     required: ['status', 'checks', 'timestamp'],
 } as const;
 
-export const systemInfoResponseSchema = {
-    $id: 'SystemInfoResponse',
-    description: 'Public project information response',
-    type: 'object',
-    additionalProperties: false,
-    properties: {
-        name: {
-            type: 'string',
-        },
-        version: {
-            type: 'string',
-        },
-        env: {
-            type: 'string',
-            enum: ['development', 'production', 'test'],
-        },
-    },
-    required: ['name', 'version', 'env'],
-} as const;
-
 export const systemDtoSchemas = [
     systemHealthResponseSchema,
     systemReadyOkResponseSchema,
     systemReadyErrorResponseSchema,
-    systemInfoResponseSchema,
 ] as const;

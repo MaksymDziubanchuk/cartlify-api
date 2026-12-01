@@ -18,6 +18,7 @@ import {
   type TestProduct,
   type TestUser,
 } from '../../../helpers/factories.js';
+import { auditLinesOf } from '../../../helpers/variants.js';
 
 // PATCH /api/products/batch changes many products at once, each with fields of its own, all of
 // them or none: the change of each is the one of PATCH /api/products/:productId, with its checks
@@ -135,6 +136,10 @@ describe('PATCH /api/products/batch', () => {
     expect(firstLine!.action).toBe('PRODUCT_UPDATE');
     expect(fieldsOf(firstLine!.meta)).toEqual(['manufacturerId', 'warnings']);
     expect(fieldsOf(secondLine!.meta)).toEqual(['categoryId', 'name']);
+    // the move of a product is in the same line here: it has no line of its own
+    expect((await auditLinesOf('product', second.id)).map((line) => line.event)).toEqual([
+      'product.update_batch',
+    ]);
   });
 
   it('opens the cards on the variant a buyer would get, with every variant of the product', async () => {

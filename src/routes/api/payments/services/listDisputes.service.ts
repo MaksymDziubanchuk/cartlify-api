@@ -2,13 +2,13 @@ import { Prisma } from '@prisma/client';
 
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
-import { decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
+import { cursorIsoDate, decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
 import { holdsOf } from '@helpers/orderHolds.js';
 import { returnCodeOf } from '@helpers/returns.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import { decimalToNumber } from '@helpers/safeNormalizer.js';
 import { utcTime } from '@routes/api/admin/services/helpers/accountingSql.helper.js';
-import { BadRequestError, NotFoundError } from '@utils/errors.js';
+import { NotFoundError } from '@utils/errors.js';
 
 import { DISPUTE_ENDED_STATUSES } from './helpers/moneyHeld.helper.js';
 
@@ -98,15 +98,12 @@ const itemOf = (row: DisputeRow): DisputeItemDto => ({
   updatedAt: row.updatedAt.toISOString(),
 });
 
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-
 // the cursor comes back from the client: one of this list, with a date that fits
 function cursorWhere(cursor: string | undefined): Prisma.Sql {
   if (!cursor) return Prisma.sql`true`;
 
   const { id, v } = decodeCursor(cursor);
-  const date = typeof v === 'string' && ISO.test(v) ? new Date(v) : null;
-  if (!date || Number.isNaN(date.getTime())) throw new BadRequestError('CURSOR_INVALID');
+  const date = cursorIsoDate(v);
 
   return Prisma.sql`(${DUE}, d.id) > (${utcTime(date)}, ${id}::int)`;
 }
@@ -117,8 +114,8 @@ export type DisputeFilters = Pick<
 >;
 
 // the conditions of the filters on the disputes under the alias, all of which a dispute meets; the
-// alerts of the disputes count their cases with them (alerts.service.ts), so the count of an alert is
-// the total of this list
+// alerts of the disputes count their cases with them (alertCases.helper.ts), so the count of an
+// alert is the total of this list
 export function disputeConditions(args: DisputeFilters, alias = 'd'): Prisma.Sql {
   const d = Prisma.raw(alias);
   const where: Prisma.Sql[] = [Prisma.sql`true`];

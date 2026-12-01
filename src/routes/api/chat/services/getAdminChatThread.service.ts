@@ -14,6 +14,8 @@ import type {
     FindAdminChatThreadDto,
 } from 'types/dto/chats.dto.js';
 
+// GET /api/chat/admin/threads/:threadId: the chat as it is. It only reads: the messages become read
+// by POST .../read or by the socket (markChatThreadRead.service.ts)
 export async function getAdminChatThreadService({
     actorId,
     actorRole,
@@ -72,44 +74,7 @@ export async function getAdminChatThreadService({
                 })
                 : [];
 
-            // mark unread customer messages when admin opens active thread
-            if (thread.status === 'open') {
-                await tx.chatMessage.updateMany({
-                    where: {
-                        threadId,
-                        senderType: {
-                            in: ['user', 'guest'],
-                        },
-                        isRead: false,
-                    },
-                    data: {
-                        isRead: true,
-                    },
-                });
-
-                const updatedThread = await tx.chatThread.update({
-                    where: {
-                        id: threadId,
-                    },
-                    data: {
-                        unreadCount: 0,
-                        // an admin took the chat and read it: it waits in no queue, it is active
-                        adminRequestedAt: null,
-                        adminUnreadSince: null,
-                    },
-                });
-
-                // the newest messages, the ones before come page by page
-                const page = await readChatHistoryPage(tx, threadId);
-
-                return {
-                    thread: updatedThread,
-                    ...page,
-                    previousThreads,
-                };
-            }
-
-            // load closed thread history, the newest messages first
+            // the newest messages, the ones before come page by page
             const page = await readChatHistoryPage(tx, threadId);
 
             return {

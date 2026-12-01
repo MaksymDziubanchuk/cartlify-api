@@ -51,16 +51,6 @@ export default async function productsRouter(app: FastifyInstance) {
   );
 
   app.get(
-    '/:productId/price-history',
-    {
-      config: { personalData: { kind: 'none', why: 'the prices of a product' } },
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('productId')],
-      schema: productSchemas.getPriceHistoryRouterSchema,
-    },
-    productController.getPriceHistory,
-  );
-
-  app.get(
     '/:productId/reviews',
     {
       preHandler: [
@@ -139,15 +129,6 @@ export default async function productsRouter(app: FastifyInstance) {
       schema: productSchemas.postProductSalesRouterSchema,
     },
     productController.postProductSales,
-  );
-
-  app.patch(
-    '/:productId/category',
-    {
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('productId')],
-      schema: productSchemas.patchProductCategorySchema,
-    },
-    productController.patchProductCategory,
   );
 
   app.patch(

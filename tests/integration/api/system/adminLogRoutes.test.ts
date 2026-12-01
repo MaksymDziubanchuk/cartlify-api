@@ -46,6 +46,8 @@ const WRITES: Record<string, string> = {
   'PUT /api/categories/:categoryId/image': 'admin log',
   'DELETE /api/categories/:categoryId/image': 'admin log',
   'DELETE /api/categories/:categoryId': 'admin log',
+  'POST /api/chat/admin/threads/:threadId/read':
+    'none: what an admin read of a chat, the same as by the socket',
   'PATCH /api/chat/admin/threads/:threadId/close': 'admin log',
   'POST /api/admin/documents': 'admin log',
   'PATCH /api/admin/documents/:documentId': 'admin log',
@@ -86,7 +88,6 @@ const WRITES: Record<string, string> = {
   'PATCH /api/products/batch': 'admin log',
   'PATCH /api/products/:productId/sale': 'admin log',
   'POST /api/products/sales': 'admin log',
-  'PATCH /api/products/:productId/category': 'admin log',
   'PATCH /api/products': 'admin log',
   'PATCH /api/products/tax': 'admin log',
   'POST /api/products/stock/deliveries': 'admin log',

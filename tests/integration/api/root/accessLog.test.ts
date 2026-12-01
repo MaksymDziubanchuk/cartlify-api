@@ -85,6 +85,26 @@ describe('the access log', () => {
     ]);
   });
 
+  // the answer of the mark is the chat, its last message too
+  it('keeps a chat an admin marked as read without opening it', async () => {
+    const admin = await newUser({ role: 'ADMIN' });
+    const buyer = await newUser();
+    const chat = await createChatThread(buyer.id);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/chat/admin/threads/${chat.id}/read`,
+      headers: withCsrf(csrf, accessCookie(admin)),
+    });
+    expect(res.statusCode).toBe(200);
+
+    const lines = await accessOf(`personId=${buyer.id}&actorId=${admin.id}`);
+    expect(lines).toEqual([
+      expect.objectContaining({ kind: 'card', person: expect.objectContaining({ id: buyer.id }) }),
+    ]);
+    expect(lines[0]!.items.map((one) => one.place)).toEqual(['chat']);
+  });
+
   it('keeps a list with its filter and the text searched, and finds the person in it', async () => {
     const admin = await newUser({ role: 'ADMIN' });
     const buyer = await newUser();

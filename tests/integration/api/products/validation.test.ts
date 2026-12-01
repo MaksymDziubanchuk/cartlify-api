@@ -94,20 +94,6 @@ describe('a category that does not exist', () => {
     expect(res.statusCode).toBe(404);
     expect(res.json()).toMatchObject({ errorCode: 'CATEGORY_NOT_FOUND' });
   });
-
-  it('is 404 CATEGORY_NOT_FOUND for the move of a product to a category', async () => {
-    const product = await newProduct();
-
-    const res = await app.inject({
-      method: 'PATCH',
-      url: `/api/products/${product.id}/category`,
-      headers: withCsrf(csrf, accessCookie(admin)),
-      payload: { categoryId: MISSING },
-    });
-
-    expect(res.statusCode).toBe(404);
-    expect(res.json()).toMatchObject({ errorCode: 'CATEGORY_NOT_FOUND' });
-  });
 });
 
 // the price is the price of a variant now; a new product brings it with each of its variants

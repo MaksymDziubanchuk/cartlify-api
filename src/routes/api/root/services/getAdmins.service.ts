@@ -1,10 +1,10 @@
 import { prisma } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 
-import { decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
+import { cursorDate, decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
 import { assertLimit } from '@helpers/assertLimit.js';
 
-import { BadRequestError, InternalError, isAppError } from '@utils/errors.js';
+import { InternalError, isAppError } from '@utils/errors.js';
 
 import { adminItemOf, adminItemSelect } from './helpers/adminItem.helper.js';
 
@@ -23,18 +23,7 @@ export async function findAdmins(dto: FindAdminsDto): Promise<GetAdminsResponseD
   // decode and validate cursor payload
   const cRaw = cursor ? decodeCursor(cursor) : undefined;
 
-  const c =
-    cRaw && typeof cRaw.v === 'string' && cRaw.v.length
-      ? (() => {
-          const d = new Date(cRaw.v);
-          if (Number.isNaN(d.getTime())) throw new BadRequestError('CURSOR_INVALID');
-          return { id: cRaw.id, createdAt: d };
-        })()
-      : cRaw
-        ? (() => {
-            throw new BadRequestError('CURSOR_INVALID');
-          })()
-        : undefined;
+  const c = cRaw ? { id: cRaw.id, createdAt: cursorDate(cRaw.v) } : undefined;
 
   // build keyset cursor where (createdAt desc, id desc)
   const cursorWhere = c

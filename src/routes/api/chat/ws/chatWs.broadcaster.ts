@@ -2,7 +2,9 @@ import WebSocket from 'ws';
 
 import { chatWsConnectionManager } from './chatWs.connectionManager.js';
 
-import type { ChatWsServerEventType } from 'types/dto/chats.dto.js';
+import type { ChatThreadItemDto, ChatWsServerEventType } from 'types/dto/chats.dto.js';
+import type { UserId } from 'types/ids.js';
+import type { Role } from 'types/user.js';
 
 interface ChatWsServerEvent {
     type: ChatWsServerEventType;
@@ -39,6 +41,21 @@ function broadcastToThread(threadId: string, event: ChatWsServerEvent): void {
     }
 }
 
+// the chat hears who read it, whether by the socket or by the route
+function broadcastThreadRead(
+    thread: ChatThreadItemDto,
+    reader: { actorId: UserId; actorRole: Role },
+): void {
+    broadcastToThread(thread.id, {
+        type: 'thread:read',
+        payload: {
+            thread,
+            readerId: reader.actorId,
+            readerRole: reader.actorRole,
+        },
+    });
+}
+
 // send event to all active admins
 function broadcastToAdmins(event: ChatWsServerEvent): void {
     const sockets = chatWsConnectionManager.getAdminSockets();
@@ -59,6 +76,7 @@ function sendError(socketId: string, payload: ChatWsErrorPayload): void {
 export const chatWsBroadcaster = {
     sendToSocket,
     broadcastToThread,
+    broadcastThreadRead,
     broadcastToAdmins,
     sendError,
 };

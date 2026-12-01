@@ -1,7 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 
 import {
-  MANUAL_PRODUCTS_MAX,
   RULE_ROWS_MAX,
   cardOf,
   cardsOfRule,
@@ -9,6 +8,7 @@ import {
   periodOf,
   ruleQueryOf,
 } from '@routes/api/newsletters/services/helpers/campaignCards.helper.js';
+import { NEWSLETTER_MAX_PRODUCTS } from '@schemas/dto/newslettersCampaign.dtoSchemas.js';
 import type { ProductListRowDto } from 'types/dto/products.dto.js';
 import type {
   NewsletterProductsBestsellersBlockDto,
@@ -162,9 +162,8 @@ describe('manualQueryOf: the products a block names', () => {
 
   it('asks for as many rows as there are products', () => {
     expect(manualQueryOf([1]).limit).toBe(1);
-    expect(manualQueryOf(Array.from({ length: MANUAL_PRODUCTS_MAX }, (_v, i) => i + 1)).limit).toBe(
-      MANUAL_PRODUCTS_MAX,
-    );
+    const ids = Array.from({ length: NEWSLETTER_MAX_PRODUCTS }, (_v, i) => i + 1);
+    expect(manualQueryOf(ids).limit).toBe(NEWSLETTER_MAX_PRODUCTS);
   });
 });
 

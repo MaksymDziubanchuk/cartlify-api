@@ -76,11 +76,6 @@ export interface PublicShopSettingsDto {
   invoiceMode: InvoiceModeName | null;
 }
 
-// a field that has no default of the server and root has not set yet
-export interface ShopSettingsMissingFieldsDto {
-  fields: string[];
-}
-
 // root sets every setting at once, PUT /api/root/shop-settings: a row is added for each one whose
 // value changes; the logo is not here (POST /api/root/shop-settings/logo)
 export interface PutShopSettingsBodyDto {

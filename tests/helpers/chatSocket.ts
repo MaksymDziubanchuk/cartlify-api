@@ -34,7 +34,7 @@ export async function openChatSocket(
   app: FastifyInstance,
   headers: Record<string, string>,
   address = '127.0.0.1',
-  // the address GET /api/chat/thread/current gave, with the language of the page in it
+  // the address POST /api/chat/thread/current gave, with the language of the page in it
   path = '/api/chat/ws',
 ): Promise<ChatSocket> {
   const events: ChatEvent[] = [];

@@ -5,6 +5,7 @@ import { expect } from '@jest/globals';
 
 import { accessCookie } from './actors.js';
 import { openChatSocket, type ChatSocket } from './chatSocket.js';
+import { openCurrentChat } from './currentChat.js';
 import { asAdmin } from './db.js';
 import { createUser, type TestUser } from './factories.js';
 
@@ -46,11 +47,11 @@ export function chatBotDriver(context: { app: () => FastifyInstance; userIds: nu
       cookie = accessCookie(user);
     }
 
-    const res = await context.app().inject({
-      method: 'GET',
-      url: '/api/chat/thread/current',
-      headers: { cookie, ...(opts.page ? { 'accept-language': opts.page } : {}) },
-    });
+    const res = await openCurrentChat(
+      context.app(),
+      cookie,
+      opts.page ? { headers: { 'accept-language': opts.page } } : {},
+    );
     expect(res.statusCode).toBe(200);
     const threadId = res.json().thread.id as string;
 

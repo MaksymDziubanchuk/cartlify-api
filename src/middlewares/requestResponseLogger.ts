@@ -7,7 +7,7 @@ async function requestResponseLogger(app: FastifyInstance) {
   // track request start time
   app.addHook(
     'onRequest',
-    (req: FastifyRequest, reply: FastifyReply, done: HookHandlerDoneFunction) => {
+    (req: FastifyRequest, _reply: FastifyReply, done: HookHandlerDoneFunction) => {
       // store timestamp on request
       req.startTime = Date.now();
 

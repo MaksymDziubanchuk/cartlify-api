@@ -51,8 +51,6 @@ export const completeContentOf = (tag = 'A'): Record<string, unknown> => ({
   ],
 });
 
-export type Caller = (user: Pick<TestUser, 'id' | 'role'>) => string;
-
 // the calls of a test file: one manager (or root) per call
 export function campaignApi(app: FastifyInstance, csrf: Csrf) {
   const as = (user: Pick<TestUser, 'id' | 'role'>) => accessCookie(user);

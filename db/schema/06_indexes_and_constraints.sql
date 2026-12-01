@@ -1751,12 +1751,6 @@ CREATE INDEX IF NOT EXISTS return_items_pending_idx
 -- Lower case with one dot, for example product.update_batch or login.google. The same check is
 -- on the journals below. The events the app writes are listed in src/config/journalEvents.ts.
 
--- the names of the account log before its rename (login_logs); drop when dev and prod have run
--- this script once
-ALTER TABLE cartlify.account_log DROP CONSTRAINT IF EXISTS login_logs_event_chk;
-
-DROP INDEX IF EXISTS cartlify.login_logs_ip_idx;
-
 DO $$
 DECLARE
   v_journal record;
@@ -2130,16 +2124,6 @@ END $$;
 -- answers in are decided by the dictionaries that exist (src/locales), not by this form check.
 DO $$
 BEGIN
-  -- TEMPORARY: the check of two small letters, which the one of a code of a language replaced;
-  -- remove once dev and prod match the reference
-  IF EXISTS (
-    SELECT 1 FROM pg_constraint
-    WHERE conname = 'users_locale_chk'
-      AND pg_get_constraintdef(oid) NOT LIKE '%locale_code_valid%'
-  ) THEN
-    ALTER TABLE cartlify.users DROP CONSTRAINT users_locale_chk;
-  END IF;
-
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_locale_chk') THEN
     ALTER TABLE cartlify.users
       ADD CONSTRAINT users_locale_chk
@@ -2218,16 +2202,6 @@ BEGIN
         AND char_length(email) >= 3 AND char_length(email) <= 254
         AND email ~ '^[^[:space:]@]+@[^[:space:]@]+$'
       );
-  END IF;
-
-  -- TEMPORARY: the check of two small letters, which the one of a code of a language replaced;
-  -- remove once dev and prod match the reference
-  IF EXISTS (
-    SELECT 1 FROM pg_constraint
-    WHERE conname = 'newsletter_subscriptions_locale_chk'
-      AND pg_get_constraintdef(oid) NOT LIKE '%locale_code_valid%'
-  ) THEN
-    ALTER TABLE cartlify.newsletter_subscriptions DROP CONSTRAINT newsletter_subscriptions_locale_chk;
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'newsletter_subscriptions_locale_chk') THEN
@@ -2359,16 +2333,6 @@ CREATE INDEX IF NOT EXISTS newsletter_subscriptions_ended_idx
 ----------------------------------------
 DO $$
 BEGIN
-  -- TEMPORARY: the check of two small letters, which the one of a code of a language replaced;
-  -- remove once dev and prod match the reference
-  IF EXISTS (
-    SELECT 1 FROM pg_constraint
-    WHERE conname = 'newsletter_subscription_events_locale_chk'
-      AND pg_get_constraintdef(oid) NOT LIKE '%locale_code_valid%'
-  ) THEN
-    ALTER TABLE cartlify.newsletter_subscription_events DROP CONSTRAINT newsletter_subscription_events_locale_chk;
-  END IF;
-
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'newsletter_subscription_events_locale_chk') THEN
     ALTER TABLE cartlify.newsletter_subscription_events
       ADD CONSTRAINT newsletter_subscription_events_locale_chk
@@ -2485,16 +2449,6 @@ END $$;
 --   counts them).
 DO $$
 BEGIN
-  -- TEMPORARY: the check of two small letters, which the one of a code of a language replaced;
-  -- remove once dev and prod match the reference
-  IF EXISTS (
-    SELECT 1 FROM pg_constraint
-    WHERE conname = 'newsletter_recipients_locale_chk'
-      AND pg_get_constraintdef(oid) NOT LIKE '%locale_code_valid%'
-  ) THEN
-    ALTER TABLE cartlify.newsletter_recipients DROP CONSTRAINT newsletter_recipients_locale_chk;
-  END IF;
-
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'newsletter_recipients_locale_chk') THEN
     ALTER TABLE cartlify.newsletter_recipients
       ADD CONSTRAINT newsletter_recipients_locale_chk
@@ -2719,16 +2673,6 @@ BEGIN
           ELSE gross <= 0 AND tax <= 0
         END
       );
-  END IF;
-
-  -- TEMPORARY: the check of two small letters, which the one of a code of a language replaced;
-  -- remove once dev and prod match the reference
-  IF EXISTS (
-    SELECT 1 FROM pg_constraint
-    WHERE conname = 'tax_documents_shape_chk'
-      AND pg_get_constraintdef(oid) NOT LIKE '%locale_code_valid%'
-  ) THEN
-    ALTER TABLE cartlify.tax_documents DROP CONSTRAINT tax_documents_shape_chk;
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'tax_documents_shape_chk') THEN

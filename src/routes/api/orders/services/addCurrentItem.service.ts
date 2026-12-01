@@ -23,6 +23,49 @@ import { visibleVariantWhere } from '@routes/api/products/services/helpers/varia
 
 import type { CurrentAddItemDto, OrderResponseDto } from 'types/dto/orders.dto.js';
 
+// the order the item goes to: the own unconfirmed order named, else the cart, made when there is
+// none
+async function orderToFill(
+  db: Prisma.TransactionClient,
+  actorId: CurrentAddItemDto['actorId'],
+  unconfirmedOrderId: CurrentAddItemDto['orderId'],
+): Promise<number> {
+  if (unconfirmedOrderId !== undefined) {
+    // an own unconfirmed order, any other is not found
+    const order = await db.order.findFirst({
+      where: {
+        id: Number(unconfirmedOrderId),
+        userId: actorId as any,
+        confirmed: false,
+        status: 'unconfirmed',
+      },
+      select: { id: true },
+    });
+    if (!order) throw new NotFoundError('ORDER_NOT_FOUND', { orderId: unconfirmedOrderId });
+
+    return order.id;
+  }
+
+  // load or create current open order
+  const existingOrder = await db.order.findFirst({
+    where: { userId: actorId as any, confirmed: false, status: 'pending' },
+    orderBy: { createdAt: 'desc' },
+    select: { id: true },
+  });
+  if (existingOrder) return existingOrder.id;
+
+  const created = await db.order.create({
+    data: {
+      userId: actorId as any,
+      total: new Prisma.Decimal(0),
+      confirmed: false,
+      status: 'pending',
+    },
+    select: { id: true },
+  });
+  return created.id;
+}
+
 // adds a variant to the cart, or, with orderId, to an own order that lost its reservation
 // (unconfirmed): its items can change before it is confirmed again. The same variant again adds the
 // units to its position. A variant a buyer does not see (taken out of sale, its product removed,
@@ -46,44 +89,7 @@ export async function addCurrentItem({
         // bound lock wait
         await db.$executeRawUnsafe(`SET LOCAL lock_timeout = '1500ms'`);
 
-        let orderId: number;
-
-        if (unconfirmedOrderId !== undefined) {
-          // an own unconfirmed order, any other is not found
-          const order = await db.order.findFirst({
-            where: {
-              id: Number(unconfirmedOrderId),
-              userId: actorId as any,
-              confirmed: false,
-              status: 'unconfirmed',
-            },
-            select: { id: true },
-          });
-          if (!order) throw new NotFoundError('ORDER_NOT_FOUND', { orderId: unconfirmedOrderId });
-
-          orderId = order.id;
-        } else {
-          // load or create current open order
-          const existingOrder = await db.order.findFirst({
-            where: { userId: actorId as any, confirmed: false, status: 'pending' },
-            orderBy: { createdAt: 'desc' },
-            select: { id: true },
-          });
-
-          orderId = existingOrder
-            ? existingOrder.id
-            : (
-                await db.order.create({
-                  data: {
-                    userId: actorId as any,
-                    total: new Prisma.Decimal(0),
-                    confirmed: false,
-                    status: 'pending',
-                  },
-                  select: { id: true },
-                })
-              ).id;
-        }
+        const orderId = await orderToFill(db, actorId, unconfirmedOrderId);
 
         // load the variant, its price and availability; the one a buyer does not see is not found
         const variant = await db.productVariant.findFirst({

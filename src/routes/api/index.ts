@@ -1,9 +1,5 @@
 import { FastifyInstance } from 'fastify';
-import {
-  getHealthRouter,
-  getProjectInfoRouter,
-  getReadyStatusRouter,
-} from '@routes/api/system/index.js';
+import { getHealthRouter, getReadyStatusRouter } from '@routes/api/system/index.js';
 import { authRouter } from '@routes/api/auth/index.js';
 import { usersRouter } from '@routes/api/users/index.js';
 import { productRouter } from '@routes/api/products/index.js';
@@ -28,7 +24,6 @@ import { newslettersRouter } from '@routes/api/newsletters/index.js';
 export async function registerRoutes(app: FastifyInstance) {
   app.register(getHealthRouter, { prefix: '/health' });
   app.register(getReadyStatusRouter, { prefix: '/ready' });
-  app.register(getProjectInfoRouter, { prefix: '/info' });
   app.register(authRouter, { prefix: 'api/auth' });
   app.register(usersRouter, { prefix: 'api/users' });
   app.register(productRouter, { prefix: 'api/products' });

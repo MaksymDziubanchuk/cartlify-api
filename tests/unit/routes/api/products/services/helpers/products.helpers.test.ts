@@ -4,7 +4,6 @@ import { describe, expect, it } from '@jest/globals';
 import {
   assertPopularityOverridePair,
   isPrice,
-  isSkuTaken,
   MAX_PRICE,
   normalizeBulkUpdateProductsPriceInput,
   normalizeCreateProductInput,
@@ -58,69 +57,6 @@ describe('normalizeSku', () => {
   it('takes 64 signs and refuses 65', () => {
     expect(normalizeSku('😀'.repeat(64))).toBe('😀'.repeat(64));
     expect(codeOf(() => normalizeSku('x'.repeat(65)))).toBe('PRODUCT_SKU_TOO_LONG');
-  });
-});
-
-describe('isSkuTaken', () => {
-  const unique = (meta: Record<string, unknown>) =>
-    new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
-      code: 'P2002',
-      clientVersion: 'test',
-      meta,
-    });
-
-  it('names the unique index of the article number only', () => {
-    expect(
-      isSkuTaken(
-        unique({
-          driverAdapterError: {
-            cause: { constraint: { index: 'product_variants_sku_catalog_uidx' } },
-          },
-        }),
-      ),
-    ).toBe(true);
-    expect(isSkuTaken(unique({ target: ['id'] }))).toBe(false);
-    expect(isSkuTaken(new Error('product_variants_sku_catalog_uidx'))).toBe(false);
-  });
-
-  // a raw query fails with P2010 and the code of postgres inside (getPgCode)
-  it('takes the unique error of postgres from a raw query', () => {
-    const raw = new Prisma.PrismaClientKnownRequestError('Raw query failed', {
-      code: 'P2010',
-      clientVersion: 'test',
-      meta: {
-        driverAdapterError: {
-          cause: {
-            originalCode: '23505',
-            originalMessage: 'duplicate key value violates "product_variants_sku_catalog_uidx"',
-          },
-        },
-      },
-    });
-
-    expect(isSkuTaken(raw)).toBe(true);
-  });
-
-  it('finds the index named in the text of the error when the details do not name it', () => {
-    const named = new Prisma.PrismaClientKnownRequestError(
-      'Unique constraint failed on the constraint: `product_variants_sku_catalog_uidx`',
-      { code: 'P2002', clientVersion: 'test', meta: {} },
-    );
-
-    expect(isSkuTaken(named)).toBe(true);
-  });
-
-  it('takes no other error of prisma, and no error that only looks like one', () => {
-    const other = new Prisma.PrismaClientKnownRequestError('Foreign key failed', {
-      code: 'P2003',
-      clientVersion: 'test',
-      meta: { constraint: 'product_variants_sku_catalog_uidx' },
-    });
-
-    expect(isSkuTaken(other)).toBe(false);
-    expect(
-      isSkuTaken(Object.assign(new Error('product_variants_sku_catalog_uidx'), { code: 'P2002' })),
-    ).toBe(false);
   });
 });
 

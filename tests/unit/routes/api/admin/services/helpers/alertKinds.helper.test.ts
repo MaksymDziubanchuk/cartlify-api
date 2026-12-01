@@ -7,13 +7,13 @@ import {
   NEWSLETTER_ALERT_KINDS,
   ROOT_ALERT_KINDS,
   alertKindsOf,
-  alertListOf,
   alertWindowOf,
   assertThreshold,
   numbersReady,
   thresholdOf,
   workerStalled,
 } from '@routes/api/admin/services/helpers/alertKinds.helper.js';
+import { alertListOf } from '@routes/api/admin/services/helpers/alertLists.helper.js';
 
 import { thrownBy } from '../../../../../../helpers/errors.js';
 

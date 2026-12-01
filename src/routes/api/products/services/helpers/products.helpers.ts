@@ -1,5 +1,4 @@
 import { Prisma } from '@prisma/client';
-import { getPgCode } from '@db/client.js';
 import {
   parseCharacteristicFilter,
   type CharacteristicFilterEntry,
@@ -34,19 +33,6 @@ export function normalizeSku(value: unknown): string | null | undefined {
   if ([...sku].length > MAX_SKU_LENGTH) throw new BadRequestError('PRODUCT_SKU_TOO_LONG');
 
   return sku;
-}
-
-// the article number another variant of the catalog has already: the unique index of db/06
-export function isSkuTaken(err: unknown): boolean {
-  const unique =
-    (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') ||
-    getPgCode(err) === '23505';
-  if (!unique) return false;
-
-  const meta = err instanceof Prisma.PrismaClientKnownRequestError ? err.meta : undefined;
-  return `${JSON.stringify(meta ?? {})} ${String((err as Error)?.message ?? '')}`.includes(
-    'product_variants_sku_catalog_uidx',
-  );
 }
 
 export function normalizeFindProductByIdInput(dto: { productId: unknown }) {

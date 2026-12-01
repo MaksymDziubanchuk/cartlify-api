@@ -60,7 +60,7 @@ export async function declineSubscription(
       await setGuestNullContext(db);
 
       const rows = await db.$queryRaw<{ done: boolean }[]>`
-        select cartlify.newsletter_not_me(${hash}::text, ${dto.ip}::text, ${dto.userAgent}::text) as done
+        select cartlify.newsletter_not_me(${hash}::text) as done
       `;
 
       if (rows[0]?.done !== true) throw new BadRequestError('NEWSLETTER_LINK_INVALID');

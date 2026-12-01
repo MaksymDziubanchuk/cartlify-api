@@ -105,7 +105,6 @@ If everything is configured correctly, check:
 ```bash
 curl http://localhost:3000/health
 curl http://localhost:3000/ready
-curl http://localhost:3000/info
 ```
 
 Swagger UI is available at:

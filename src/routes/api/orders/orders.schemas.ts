@@ -633,7 +633,8 @@ const getOrderCarriersSchema = {
     'buyer stays the one they paid). The list an admin picks another carrier from when the one ' +
     'the buyer picked is gone or refuses the address: PATCH /api/orders/{orderId}/delivery takes ' +
     'one of them as `carrier`. Empty when an item of the order has no weight or sizes. Asked of ' +
-    'the provider at every request. Admin and root only.',
+    'the provider at every request; the answer is kept in Redis for five minutes for the prices ' +
+    'of a buyer. Admin and root only.',
   params: orderIdOnlyParams,
   response: {
     200: { description: 'The carriers.', $ref: 'ordersCarriersResponseSchema#' },

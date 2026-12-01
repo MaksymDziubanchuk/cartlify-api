@@ -1,3 +1,5 @@
+import type { Prisma } from '@prisma/client';
+
 import { BadRequestError, NotFoundError } from '@utils/errors.js';
 
 import {
@@ -14,6 +16,7 @@ import {
   productResponseSelect,
   readHeldValues,
   readVariantContext,
+  repeatedIds,
   resolveValues,
   variantFullOf,
   variantRowSelect,
@@ -28,7 +31,6 @@ import {
   orderAfterMoves,
   readVariantOrders,
   refuseWrite,
-  repeatedVariantIds,
   type Move,
 } from './helpers/variantsBatch.helper.js';
 
@@ -37,6 +39,50 @@ import type {
   UpdateVariantsBatchDto,
   UpdateVariantsBatchResponseDto,
 } from 'types/dto/variants.dto.js';
+
+type Db = Prisma.TransactionClient;
+type Plan = ReturnType<typeof planVariantUpdate>;
+type Row = Prisma.ProductVariantGetPayload<{ select: typeof variantRowSelect }>;
+
+// new values may make a variant repeat another of its product, and a move renumbers the others:
+// the requests that change the variants of a product wait for each other, the rows of the
+// products first (by id), then the rows of the variants
+async function lockBatch(db: Db, ids: number[], plans: readonly Plan[]): Promise<void> {
+  const lockedFor = ids.filter(
+    (_, index) => plans[index]!.attributes || plans[index]!.position !== undefined,
+  );
+  if (lockedFor.length) {
+    const owners = await db.productVariant.findMany({
+      where: { id: { in: lockedFor } },
+      select: { productId: true },
+    });
+    await lockProducts(
+      db,
+      owners.map((row) => row.productId),
+    );
+  }
+  await lockVariants(db, ids);
+}
+
+// the pictures the items name, by the product of their variant, of the items whose pictures change
+function picturesAskedOf(
+  items: UpdateVariantsBatchDto['items'],
+  plans: readonly Plan[],
+  byId: ReadonlyMap<number, Row>,
+): Map<number, Set<number>> {
+  const asked = new Map<number, Set<number>>();
+  for (const [index, item] of items.entries()) {
+    const row = byId.get(item.variantId);
+    const images = plans[index]!.images;
+    if (!row || !images?.length || !imagesChangeOf(row, images)) continue;
+
+    const ofProduct = asked.get(row.productId) ?? new Set<number>();
+    for (const image of images) ofProduct.add(image.key);
+    asked.set(row.productId, ofProduct);
+  }
+
+  return asked;
+}
 
 // PATCH /api/products/variants/batch: many variants, of any products, each with the fields of its
 // own: any field of the change of one variant (the price with the word on the sale, the article
@@ -63,7 +109,7 @@ export async function updateVariantsBatch(
   const { items } = dto;
   const actor = { actorId: dto.actorId, actorRole: dto.actorRole };
 
-  const repeated = repeatedVariantIds(items.map((item) => item.variantId));
+  const repeated = repeatedIds(items.map((item) => item.variantId));
   if (repeated.length) throw new BadRequestError('VARIANTS_REPEATED', { variantIds: repeated });
 
   // the fields of every variant, every one checked
@@ -79,24 +125,7 @@ export async function updateVariantsBatch(
     async (db) => {
       const ids = items.map((item) => item.variantId);
 
-      // new values may make a variant repeat another of its product, and a move renumbers the others:
-      // the requests that change the variants of a product wait for each other, the rows of the
-      // products first (by id), then the rows of the variants
-      const valuesAsked = plans.some((plan) => plan.attributes);
-      const lockedFor = ids.filter(
-        (_, index) => plans[index]!.attributes || plans[index]!.position !== undefined,
-      );
-      if (lockedFor.length) {
-        const owners = await db.productVariant.findMany({
-          where: { id: { in: lockedFor } },
-          select: { productId: true },
-        });
-        await lockProducts(
-          db,
-          owners.map((row) => row.productId),
-        );
-      }
-      await lockVariants(db, ids);
+      await lockBatch(db, ids, plans);
 
       const rows = await db.productVariant.findMany({
         where: { id: { in: ids } },
@@ -112,17 +141,7 @@ export async function updateVariantsBatch(
 
       // the pictures of the items that change them are pictures of the gallery of their own product,
       // locked until the end (the rows of the pictures come after the rows of the variants)
-      const asked = new Map<number, Set<number>>();
-      for (const [index, item] of items.entries()) {
-        const row = byId.get(item.variantId);
-        const images = plans[index]!.images;
-        if (!row || !images?.length || !imagesChangeOf(row, images)) continue;
-
-        const ofProduct = asked.get(row.productId) ?? new Set<number>();
-        for (const image of images) ofProduct.add(image.key);
-        asked.set(row.productId, ofProduct);
-      }
-      const inGallery = await lockGalleries(db, asked);
+      const inGallery = await lockGalleries(db, picturesAskedOf(items, plans, byId));
 
       // the places the moves leave, the moves taken one after the other in the order of the items
       const moves: Move[] = items.flatMap((item, index) => {
@@ -144,6 +163,7 @@ export async function updateVariantsBatch(
 
       // the values of the characteristics, each against the directory (read and kept as it is until
       // the end)
+      const valuesAsked = plans.some((plan) => plan.attributes);
       const valueCtx = valuesAsked
         ? await loadValueContext(
             db,

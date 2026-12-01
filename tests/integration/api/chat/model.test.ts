@@ -8,6 +8,7 @@ import env from '@config/env.js';
 import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { closeChatSockets, openChatSocket, type ChatSocket } from '../../../helpers/chatSocket.js';
+import { openCurrentChat } from '../../../helpers/currentChat.js';
 import { asAdmin } from '../../../helpers/db.js';
 import { closeSessions, createProduct, createUser } from '../../../helpers/factories.js';
 import { realOpenAi, stopModel, useModel } from '../../../helpers/openai.js';
@@ -52,11 +53,7 @@ async function openChat(kind: 'user' | 'guest'): Promise<Chat> {
     cookie = accessCookie(user);
   }
 
-  const res = await app.inject({
-    method: 'GET',
-    url: '/api/chat/thread/current',
-    headers: { cookie },
-  });
+  const res = await openCurrentChat(app, cookie);
   expect(res.statusCode).toBe(200);
   const threadId = res.json().thread.id as string;
   const socket = await openChatSocket(app, { cookie });

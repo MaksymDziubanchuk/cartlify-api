@@ -9,7 +9,6 @@ import {
   makeConfirmToken,
   makeManageSalt,
   manageHashOf,
-  manageTokenMatches,
   manageTokenOf,
   normalizeEmail,
   unsubscribeTokenOf,
@@ -229,33 +228,6 @@ describe('manageHashOf', () => {
     expect(manageHashOf(manageTokenOf(makeManageSalt()))).not.toBe(
       manageHashOf(manageTokenOf(makeManageSalt())),
     );
-  });
-});
-
-describe('manageTokenMatches', () => {
-  it('accepts the token of the salt', () => {
-    const salt = makeManageSalt();
-
-    expect(manageTokenMatches(manageTokenOf(salt), salt)).toBe(true);
-  });
-
-  it.each([
-    ['the token of another salt', () => manageTokenOf(makeManageSalt())],
-    ['an empty token', () => ''],
-    ['a token cut short', () => manageTokenOf('the-salt-of-the-cut').slice(0, 20)],
-    ['a token with a char more', () => `${manageTokenOf('the-salt-of-the-cut')}A`],
-    ['the salt itself', () => 'the-salt-of-the-cut'],
-  ])('refuses %s', (_case, token) => {
-    expect(manageTokenMatches(token(), 'the-salt-of-the-cut')).toBe(false);
-  });
-
-  it('refuses when the link secret is not the one that made the token', () => {
-    const salt = makeManageSalt();
-    const token = manageTokenOf(salt);
-
-    env.NEWSLETTER_LINK_SECRET = OTHER_SECRET;
-
-    expect(manageTokenMatches(token, salt)).toBe(false);
   });
 });
 

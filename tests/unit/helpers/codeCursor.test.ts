@@ -2,6 +2,7 @@ import { describe, expect, it } from '@jest/globals';
 
 import {
   cursorDate,
+  cursorIsoDate,
   cursorNumber,
   cursorString,
   decodeCursor,
@@ -99,6 +100,20 @@ describe('cursor sort values', () => {
     ['a number', 1772359200000],
   ])('rejects a date that is %s', (_case, v) => {
     invalid(() => cursorDate(v));
+  });
+
+  it('reads an iso date as an answer wrote it', () => {
+    expect(cursorIsoDate('2026-03-01T10:00:00.000Z')).toEqual(new Date('2026-03-01T10:00:00.000Z'));
+  });
+
+  it.each([
+    ['a day without the time', '2026-03-01'],
+    ['a year of more digits', '+012026-03-01T10:00:00.000Z'],
+    ['a month that is none', '2026-13-01T10:00:00.000Z'],
+    ['null', null],
+    ['a number', 1772359200000],
+  ])('rejects an iso date that is %s', (_case, v) => {
+    invalid(() => cursorIsoDate(v));
   });
 
   it.each([

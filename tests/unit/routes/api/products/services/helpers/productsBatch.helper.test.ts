@@ -1,9 +1,8 @@
 import { describe, expect, it } from '@jest/globals';
 
 import {
-  refusalOfProduct,
   refuseTogether,
-  repeatedProductIds,
+  repeatedIds,
 } from '@routes/api/products/services/helpers/productsBatch.helper.js';
 import { BadRequestError, ConflictError, NotFoundError } from '@utils/errors.js';
 
@@ -80,34 +79,12 @@ describe('refuseTogether', () => {
   });
 });
 
-describe('refusalOfProduct', () => {
-  it('keeps the status and the code and names the product with its details', () => {
-    const err = refusalOfProduct(
-      7,
-      new BadRequestError('PRODUCT_SALE_AMOUNT_TOO_HIGH', { price: 4 }),
-    );
-
-    expect(err).toMatchObject({
-      statusCode: 400,
-      errorCode: 'PRODUCT_SALE_AMOUNT_TOO_HIGH',
-      details: { products: [{ productId: 7, price: 4 }] },
-    });
+describe('repeatedIds', () => {
+  it('names each id given more than once, once, in the order they come back', () => {
+    expect(repeatedIds([4, 2, 4, 9, 2, 4])).toEqual([4, 2]);
   });
 
-  it('names the product alone for a refusal without details', () => {
-    expect(refusalOfProduct(7, new ConflictError('PRODUCT_SKU_TAKEN'))).toMatchObject({
-      statusCode: 409,
-      details: { products: [{ productId: 7 }] },
-    });
-  });
-});
-
-describe('repeatedProductIds', () => {
-  it('names each product given more than once, once', () => {
-    expect(repeatedProductIds([4, 2, 4, 9, 2, 4])).toEqual([4, 2]);
-  });
-
-  it('is empty when each product comes once', () => {
-    expect(repeatedProductIds([1, 2, 3])).toEqual([]);
+  it('is empty when each id comes once', () => {
+    expect(repeatedIds([1, 2, 3])).toEqual([]);
   });
 });

@@ -608,7 +608,7 @@ describe('the characteristics a category requires', () => {
     await askFor(target.id, needed.id);
     const product = await newProduct();
 
-    const res = await send('PATCH', `/api/products/${product.id}/category`, {
+    const res = await send('PATCH', `/api/products/${product.id}`, {
       categoryId: target.id,
     });
 

@@ -12,15 +12,17 @@ import { refresh } from './services/refresh.service.js';
 import { closeSession, listSessions } from './services/sessions.service.js';
 import { changePassword } from './services/passwordChange.service.js';
 import {
-  confirmTwoFactorReplace,
   confirmTwoFactorSetup,
+  startTwoFactorSetup,
+  verifyTwoFactor,
+} from './services/twoFactor.service.js';
+import {
+  confirmTwoFactorReplace,
   forgetTrustedDevice,
   renewRecoveryCodes,
   startTwoFactorReplace,
-  startTwoFactorSetup,
   twoFactorStatus,
-  verifyTwoFactor,
-} from './services/twoFactor.service.js';
+} from './services/twoFactorAccount.service.js';
 
 export const authServices = {
   login,

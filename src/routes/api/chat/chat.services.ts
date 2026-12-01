@@ -6,10 +6,12 @@ import { getChatThreadMessagesService } from './services/getChatThreadMessages.s
 import { getChatTranscriptService } from './services/getChatTranscript.service.js';
 import { getCurrentChatService } from './services/getCurrentChat.service.js';
 import { markChatThreadReadService } from './services/markChatThreadRead.service.js';
+import { openCurrentChatService } from './services/openCurrentChat.service.js';
 import { sendChatMessageService } from './services/sendChatMessage.service.js';
 
 export const chatsServices = {
     getCurrentChatService,
+    openCurrentChatService,
     getChatThreadMessagesService,
     getChatTranscriptService,
     getAdminChatThreadsService,

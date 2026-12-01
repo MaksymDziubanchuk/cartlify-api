@@ -426,7 +426,7 @@ describe('cartlify.newsletter_admin_erase_address', () => {
       expect(
         codeOf(await attemptAs(db, GUEST(), SQL.oneClick, old.unsubscribe, null, IP, AGENT)),
       ).toBe('NEWSLETTER_LINK_INVALID');
-      expect(await attemptAs(db, GUEST(), SQL.notMe, old.confirm, IP, AGENT)).toEqual({
+      expect(await attemptAs(db, GUEST(), SQL.notMe, old.confirm)).toEqual({
         ok: true,
         rows: [{ done: false }],
       });

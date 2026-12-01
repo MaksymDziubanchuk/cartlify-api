@@ -643,23 +643,6 @@ export interface DeleteProductReviewResponseDto {
   reviewRemovalsLimit?: number;
 }
 
-// UPDATE PRODUCT CATEGORY
-export interface UpdateProductCategoryParamsDto {
-  productId: IdParam;
-}
-
-export interface UpdateProductCategoryBodyDto {
-  categoryId: CategoryId;
-}
-
-export interface UpdateProductCategoryDto extends UpdateProductCategoryBodyDto {
-  productId: ProductId;
-  actorId: UserId;
-  actorRole: Role;
-}
-
-export type UpdateProductCategoryResponseDto = FullProductResponseDto;
-
 // SALES OF MANY VARIANTS: a sale for each variant (or for all the variants of a product), or one
 // sale for the variants of the products of a category
 export type ProductSalesItemDto = { sale: ProductSaleDto } & (
@@ -731,56 +714,6 @@ export type CatalogFilterDto =
 
 export interface CatalogFiltersResponseDto {
   items: CatalogFilterDto[];
-}
-
-// PRICE HISTORY: the log of prices of the variants of a product, for admin and root
-export interface PriceHistoryParamsDto {
-  productId: IdParam;
-}
-
-export interface PriceHistoryQueryDto {
-  // only the changes of this variant of the product
-  variantId?: number;
-  limit?: number;
-  cursor?: string;
-}
-
-export interface PriceHistoryDto extends PriceHistoryQueryDto {
-  productId: ProductId;
-  actorId: UserId;
-  actorRole: Role;
-}
-
-// the variant a line of a log of prices names: a short reference, as it is now
-export interface LogVariantDto {
-  id: number;
-  position: number;
-  name: string;
-  sku: string | null;
-}
-
-export interface PriceHistoryItemDto {
-  id: number;
-  variant: LogVariantDto;
-  oldPrice: number;
-  newPrice: number;
-  // how the change was given: by a percent or by an amount
-  mode: 'percent' | 'fixed';
-  // its size in that mode, below 0 for a change down
-  value: number;
-  // a line with an end is the start of a sale
-  endsAt: string | null;
-  // what made the line (price.set, price.bulk, price.sale_start, ...)
-  event: string;
-  // the account of root has no id and no name for an admin
-  actor: { id: UserId; name: string | null; role: Role; deleted: boolean };
-  createdAt: string;
-}
-
-export interface PriceHistoryResponseDto {
-  items: PriceHistoryItemDto[];
-  limit: number;
-  nextCursor: string | null;
 }
 
 // RESTORE: a product taken out of the catalog goes back

@@ -4,7 +4,7 @@ import { BadRequestError, ForbiddenError } from '@utils/errors.js';
 
 import { toNumberSafe, toStringSafe } from '@helpers/safeNormalizer.js';
 import { avatarOf } from '@utils/avatar.util.js';
-import { normalizeFindProductByIdInput } from './index.js';
+import { normalizeFindProductByIdInput } from './products.helpers.js';
 
 import type {
   CreateReviewDto,

@@ -23,7 +23,7 @@ import {
 import { sendOrderNoticeEmail } from './helpers/sendOrderNoticeEmail.helper.js';
 import type { OrderStatusMailLogger } from './helpers/sendOrderStatusEmail.helper.js';
 
-import type { Role } from '@prisma/client';
+import type { OrderDelivery, Role } from '@prisma/client';
 import type { FastifyBaseLogger } from 'fastify';
 
 import { sendsToAddress } from '@config/deliveryMethods.js';
@@ -87,6 +87,72 @@ async function assertCarrierPriced(
   if (!picked) throw new ConflictError('DELIVERY_SERVICE_UNAVAILABLE');
 }
 
+// the new values of the delivery, only the ones sent, each checked as the confirmation checks it
+async function nextDeliveryOf(
+  db: Prisma.TransactionClient,
+  orderId: number,
+  current: OrderDelivery,
+  changes: UpdateOrderDeliveryDto['changes'],
+): Promise<Record<string, string | null>> {
+  // the person: a name has a letter and no digit, the phone is in the international form
+  const next: Record<string, string | null> = {};
+  if (changes.recipientFirstName !== undefined) {
+    const name = changes.recipientFirstName.trim();
+    if (!isRecipientName(name)) throw new BadRequestError('RECIPIENT_FIRST_NAME_INVALID');
+    next.recipientFirstName = name;
+  }
+  if (changes.recipientLastName !== undefined) {
+    const name = changes.recipientLastName.trim();
+    if (!isRecipientName(name)) throw new BadRequestError('RECIPIENT_LAST_NAME_INVALID');
+    next.recipientLastName = name;
+  }
+  if (changes.recipientPhone !== undefined) {
+    if (!isPhone(changes.recipientPhone)) throw new BadRequestError('RECIPIENT_PHONE_INVALID');
+    next.recipientPhone = changes.recipientPhone;
+  }
+
+  // the address: whole, for a delivery to an address only
+  if (changes.address !== undefined) {
+    if (!sendsToAddress(current.method)) throw new BadRequestError('DELIVERY_ADDRESS_NOT_ALLOWED');
+    Object.assign(next, buildAddressData(changes.address));
+
+    // another country: one with customs takes the order only with the customs data of its
+    // products, as the confirmation of the buyer does
+    if (next.country !== current.country && customsNeededFor(next.country ?? null)) {
+      const products = productsWithoutCustomsData((await cartForDelivery(db, orderId)).lines);
+      if (products.length) {
+        throw new BadRequestError('DELIVERY_CUSTOMS_DATA_MISSING', { products });
+      }
+    }
+  }
+
+  // the carrier and the method of an order of a carrier, before its parcels are made; the
+  // method it has already is no change
+  const method = changes.method === current.method ? undefined : changes.method;
+  if (changes.carrier !== undefined || method !== undefined) {
+    if (current.method !== 'carrier') throw new BadRequestError('DELIVERY_CARRIER_NOT_ALLOWED');
+  }
+  if (method === 'manual') {
+    Object.assign(next, {
+      method: 'manual',
+      carrierName: null,
+      carrierService: null,
+      carrierConnection: null,
+    });
+  } else if (changes.carrier !== undefined) {
+    Object.assign(next, {
+      carrierName: changes.carrier.name.trim(),
+      carrierService: changes.carrier.service.trim(),
+      carrierConnection: changes.carrier.connection.trim(),
+    });
+  }
+
+  // an empty note removes it
+  if (changes.note !== undefined) next.note = changes.note.trim() || null;
+
+  return next;
+}
+
 // an admin corrects where a paid order goes and to whom, until it is sent: the buyer writes to the
 // shop that the apartment is wrong. The price stays, and the method (a buyer who wants another method
 // cancels and orders again), but for an order of a carrier of the delivery provider before its
@@ -133,64 +199,7 @@ export async function updateOrderDelivery(
         }
         const current = order.delivery;
 
-        // the person: a name has a letter and no digit, the phone is in the international form
-        const next: Record<string, string | null> = {};
-        if (changes.recipientFirstName !== undefined) {
-          const name = changes.recipientFirstName.trim();
-          if (!isRecipientName(name)) throw new BadRequestError('RECIPIENT_FIRST_NAME_INVALID');
-          next.recipientFirstName = name;
-        }
-        if (changes.recipientLastName !== undefined) {
-          const name = changes.recipientLastName.trim();
-          if (!isRecipientName(name)) throw new BadRequestError('RECIPIENT_LAST_NAME_INVALID');
-          next.recipientLastName = name;
-        }
-        if (changes.recipientPhone !== undefined) {
-          if (!isPhone(changes.recipientPhone))
-            throw new BadRequestError('RECIPIENT_PHONE_INVALID');
-          next.recipientPhone = changes.recipientPhone;
-        }
-
-        // the address: whole, for a delivery to an address only
-        if (changes.address !== undefined) {
-          if (!sendsToAddress(current.method))
-            throw new BadRequestError('DELIVERY_ADDRESS_NOT_ALLOWED');
-          Object.assign(next, buildAddressData(changes.address));
-
-          // another country: one with customs takes the order only with the customs data of its
-          // products, as the confirmation of the buyer does
-          if (next.country !== current.country && customsNeededFor(next.country ?? null)) {
-            const products = productsWithoutCustomsData((await cartForDelivery(db, orderId)).lines);
-            if (products.length) {
-              throw new BadRequestError('DELIVERY_CUSTOMS_DATA_MISSING', { products });
-            }
-          }
-        }
-
-        // the carrier and the method of an order of a carrier, before its parcels are made; the
-        // method it has already is no change
-        const method = changes.method === current.method ? undefined : changes.method;
-        if (changes.carrier !== undefined || method !== undefined) {
-          if (current.method !== 'carrier')
-            throw new BadRequestError('DELIVERY_CARRIER_NOT_ALLOWED');
-        }
-        if (method === 'manual') {
-          Object.assign(next, {
-            method: 'manual',
-            carrierName: null,
-            carrierService: null,
-            carrierConnection: null,
-          });
-        } else if (changes.carrier !== undefined) {
-          Object.assign(next, {
-            carrierName: changes.carrier.name.trim(),
-            carrierService: changes.carrier.service.trim(),
-            carrierConnection: changes.carrier.connection.trim(),
-          });
-        }
-
-        // an empty note removes it
-        if (changes.note !== undefined) next.note = changes.note.trim() || null;
+        const next = await nextDeliveryOf(db, orderId, current, changes);
 
         const diff = [...PERSON_FIELDS, ...ADDRESS_FIELDS, 'note' as const, ...CARRIER_FIELDS]
           .filter((field) => field in next && next[field] !== current[field])

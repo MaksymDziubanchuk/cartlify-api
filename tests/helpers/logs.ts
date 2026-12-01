@@ -28,7 +28,6 @@ export type LogMatch = {
 const WARN = 40;
 
 let entries: LogEntry[] = [];
-const allowed: LogMatch[] = [];
 
 const matches = (entry: LogEntry, match: LogMatch) =>
   (match.msg === undefined || entry.msg === match.msg) &&
@@ -59,17 +58,10 @@ export function takeLogs(match: LogMatch): LogEntry[] {
   return taken;
 }
 
-// log lines a whole test file causes on purpose and does not check in every test, for example a
-// mail that cannot go out without a SendGrid key; the call says why next to it. A test of its own
-// still takes and checks such a line, the others leave it and it is dropped after them
-export function allowLogs(match: LogMatch): void {
-  allowed.push(match);
-}
-
 // what is left after a test: the warnings and errors no test took, and the rest of the lines
 // (TEST_LOG_LEVEL=info brings request logs back for a look at them)
 export function drainLogs(): { unexpected: LogEntry[]; other: LogEntry[] } {
-  const left = entries.filter((entry) => !allowed.some((match) => matches(entry, match)));
+  const left = entries;
   entries = [];
   return {
     unexpected: left.filter((entry) => entry.level >= WARN),

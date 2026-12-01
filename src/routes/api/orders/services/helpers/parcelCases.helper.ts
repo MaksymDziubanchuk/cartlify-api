@@ -2,7 +2,7 @@ import { Prisma, type ParcelState } from '@prisma/client';
 
 // The orders whose parcels of the delivery provider wait for an admin (decisions 13 to 22 of the
 // delivery): the one place of each rule, a condition on an order t. The alerts count their cases with
-// it (alerts.service.ts) and the desk of the orders lists them with it (the filter parcels of GET
+// it (alertCases.helper.ts) and the desk of the orders lists them with it (the filter parcels of GET
 // /api/orders), so the count of an alert is the total of its list:
 // not_collected - a parcel made and not taken by the carrier (made before a time, the threshold);
 // void_pending - a parcel that waits for its void (the carrier cannot be asked, or the provider did

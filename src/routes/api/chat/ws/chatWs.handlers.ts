@@ -68,13 +68,8 @@ async function handleThreadJoin(socketId: string, threadId: string): Promise<voi
     });
 }
 
-// handle message send
-async function handleMessageSend(
-    socketId: string,
-    threadId: string,
-    content: string,
-    log: ChatBotLogger,
-): Promise<void> {
+// the context of a socket that has joined the thread; null, with the error sent to it, otherwise
+function joinedContextOf(socketId: string, threadId: string) {
     const context = chatWsConnectionManager.getContext(socketId);
 
     if (!context) {
@@ -82,7 +77,7 @@ async function handleMessageSend(
             code: 'SOCKET_CONTEXT_NOT_FOUND',
         });
 
-        return;
+        return null;
     }
 
     // require joined thread
@@ -91,8 +86,21 @@ async function handleMessageSend(
             code: 'THREAD_NOT_JOINED',
         });
 
-        return;
+        return null;
     }
+
+    return context;
+}
+
+// handle message send
+async function handleMessageSend(
+    socketId: string,
+    threadId: string,
+    content: string,
+    log: ChatBotLogger,
+): Promise<void> {
+    const context = joinedContextOf(socketId, threadId);
+    if (!context) return;
 
     // save message; the chat sees it and the admins hear of it once it is written, before the bot
     // has answered it
@@ -152,24 +160,8 @@ async function handleMessageSend(
 
 // handle thread read
 async function handleThreadRead(socketId: string, threadId: string): Promise<void> {
-    const context = chatWsConnectionManager.getContext(socketId);
-
-    if (!context) {
-        chatWsBroadcaster.sendError(socketId, {
-            code: 'SOCKET_CONTEXT_NOT_FOUND',
-        });
-
-        return;
-    }
-
-    // require joined thread
-    if (!context.joinedThreads.has(threadId)) {
-        chatWsBroadcaster.sendError(socketId, {
-            code: 'THREAD_NOT_JOINED',
-        });
-
-        return;
-    }
+    const context = joinedContextOf(socketId, threadId);
+    if (!context) return;
 
     // mark customer messages as read
     const result = await markChatThreadReadService({
@@ -179,14 +171,7 @@ async function handleThreadRead(socketId: string, threadId: string): Promise<voi
     });
 
     // broadcast read state
-    chatWsBroadcaster.broadcastToThread(threadId, {
-        type: 'thread:read',
-        payload: {
-            thread: result.thread,
-            readerId: context.actorId,
-            readerRole: context.actorRole,
-        },
-    });
+    chatWsBroadcaster.broadcastThreadRead(result.thread, context);
 }
 
 // handle typing event
@@ -195,24 +180,8 @@ async function handleTyping(
     threadId: string,
     type: 'typing:start' | 'typing:stop',
 ): Promise<void> {
-    const context = chatWsConnectionManager.getContext(socketId);
-
-    if (!context) {
-        chatWsBroadcaster.sendError(socketId, {
-            code: 'SOCKET_CONTEXT_NOT_FOUND',
-        });
-
-        return;
-    }
-
-    // require joined thread
-    if (!context.joinedThreads.has(threadId)) {
-        chatWsBroadcaster.sendError(socketId, {
-            code: 'THREAD_NOT_JOINED',
-        });
-
-        return;
-    }
+    const context = joinedContextOf(socketId, threadId);
+    if (!context) return;
 
     // check thread access
     await assertChatThreadAccessService({

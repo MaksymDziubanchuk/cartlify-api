@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 
 import { NotFoundError } from '@utils/errors.js';
 
-import type { ProductListQuery } from './getAllProducts.helper.js';
+import type { ProductListQuery } from './productListInput.helper.js';
 
 // the records the filters by a party and by a document name have to be there: an id that is none of
 // the directory is 404 (MANUFACTURER_NOT_FOUND, EU_RESPONSIBLE_NOT_FOUND, DOCUMENT_NOT_FOUND, as

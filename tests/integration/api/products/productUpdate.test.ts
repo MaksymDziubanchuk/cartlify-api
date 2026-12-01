@@ -115,18 +115,65 @@ describe('PATCH /api/products/:productId', () => {
     expect(await variantRowsOf(product.id)).toEqual(before);
   });
 
-  it('moves the product to another category', async () => {
+  it('moves the product to another category, names the path to it and writes the line of a move', async () => {
     const product = await newProduct();
-    const category = await createCategory();
+    const parent = await createCategory();
+    const child = await createCategory({ parentId: parent.id });
 
-    const res = await patch(product.id, { categoryId: category.id });
+    const res = await patch(product.id, { categoryId: child.id });
 
     expect(res.statusCode).toBe(200);
-    expect(res.json().product.category).toMatchObject({ id: category.id, path: [] });
-    expect(await updateLines(product.id)).toEqual([
-      expect.objectContaining({
+    expect(res.json().product.category).toMatchObject({
+      id: child.id,
+      name: { en: child.name },
+      // the path is the parents of the category, the top one first
+      path: [expect.objectContaining({ id: parent.id })],
+    });
+    expect(
+      (await asAdmin((tx) => tx.product.findUniqueOrThrow({ where: { id: product.id } })))
+        .categoryId,
+    ).toBe(child.id);
+    expect(await auditLinesOf('product', product.id)).toEqual([
+      {
+        actorId: admin.id,
+        action: 'PRODUCT_UPDATE',
+        event: 'product.category_change',
+        meta: [{ field: 'categoryId', old: product.categoryId, new: child.id }],
+      },
+    ]);
+  });
+
+  it('writes the move in a line of its own when other fields change with it', async () => {
+    const product = await newProduct({ name: 'Moved before' });
+    const category = await createCategory();
+
+    const res = await patch(product.id, { name: 'Moved after', categoryId: category.id });
+
+    expect(res.statusCode).toBe(200);
+    expect(await auditLinesOf('product', product.id)).toEqual([
+      {
+        actorId: admin.id,
+        action: 'PRODUCT_UPDATE',
+        event: 'product.update',
+        meta: [{ field: 'name', old: 'Moved before', new: 'Moved after' }],
+      },
+      {
+        actorId: admin.id,
+        action: 'PRODUCT_UPDATE',
+        event: 'product.category_change',
         meta: [{ field: 'categoryId', old: product.categoryId, new: category.id }],
-      }),
+      },
+    ]);
+  });
+
+  it('writes only the line of the other fields when the category stays the same', async () => {
+    const product = await newProduct({ name: 'Stays before' });
+
+    const res = await patch(product.id, { name: 'Stays after', categoryId: product.categoryId });
+
+    expect(res.statusCode).toBe(200);
+    expect((await auditLinesOf('product', product.id)).map((line) => line.event)).toEqual([
+      'product.update',
     ]);
   });
 
@@ -143,10 +190,11 @@ describe('PATCH /api/products/:productId', () => {
   it('writes no line and changes nothing for what the product has', async () => {
     const product = await newProduct({ name: 'Same name' });
 
-    const res = await patch(product.id, { name: 'Same name' });
+    const res = await patch(product.id, { name: 'Same name', categoryId: product.categoryId });
 
     expect(res.statusCode).toBe(200);
-    expect(await updateLines(product.id)).toEqual([]);
+    expect(res.json().product.category.id).toBe(product.categoryId);
+    expect(await auditLinesOf('product', product.id)).toEqual([]);
   });
 
   it('opens the variant the card would open, and lists the variants that are hidden from buyers too', async () => {

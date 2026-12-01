@@ -91,6 +91,62 @@ const addressOf = (party: Record<string, string | null>) =>
     .filter((part) => part && String(part).trim())
     .join(', ');
 
+// the table of the lines; a row that does not fit on the page goes on a new one, after the head of
+// the table again
+function drawLines(
+  pdf: InstanceType<typeof PDFDocument>,
+  doc: TaxDocumentForPdf,
+  w: (key: string) => string,
+  money: (amount: number, currency: string) => string,
+): void {
+  const columns = [
+    { key: 'item', x: 48, width: 170 },
+    { key: 'quantity', x: 220, width: 40 },
+    { key: 'unitNet', x: 262, width: 70 },
+    { key: 'rate', x: 334, width: 50 },
+    { key: 'net', x: 386, width: 60 },
+    { key: 'tax', x: 448, width: 50 },
+    { key: 'gross', x: 500, width: 50 },
+  ];
+  const pageBottom = () => pdf.page.height - pdf.page.margins.bottom;
+  const head = () =>
+    row(
+      columns.map((c) => w(c.key)),
+      true,
+    );
+  const row = (cells: string[], bold = false): void => {
+    pdf.font(bold ? 'bold' : 'regular').fontSize(8);
+    const height = Math.max(
+      ...cells.map((cell, i) => pdf.heightOfString(cell, { width: columns[i]!.width })),
+    );
+    if (!bold && pdf.y + height > pageBottom()) {
+      pdf.addPage();
+      pdf.y = pdf.page.margins.top;
+      head();
+      pdf.font('regular').fontSize(8);
+    }
+    const y = pdf.y;
+    let bottom = y;
+    cells.forEach((cell, i) => {
+      pdf.text(cell, columns[i]!.x, y, { width: columns[i]!.width });
+      bottom = Math.max(bottom, pdf.y);
+    });
+    pdf.y = bottom + 4;
+  };
+  head();
+  for (const line of doc.lines) {
+    row([
+      line.kind === 'delivery' ? w('delivery') : (documentText(line.name, doc.locale) ?? ''),
+      line.quantity === null ? '' : String(line.quantity),
+      line.unitNet === null ? '' : money(line.unitNet, doc.currency),
+      rateOf(line.rate, doc.locale),
+      money(line.net, doc.currency),
+      money(line.tax, doc.currency),
+      money(line.gross, doc.currency),
+    ]);
+  }
+}
+
 export function renderTaxDocumentPdf(doc: TaxDocumentForPdf): Promise<Buffer> {
   const locale = doc.locale;
   const w = (key: string) => t(`taxDocument.${key}`, locale);
@@ -165,54 +221,7 @@ export function renderTaxDocumentPdf(doc: TaxDocumentForPdf): Promise<Buffer> {
   pdf.text(addressOf(doc.buyer), 310, pdf.y, { width: 240 });
   pdf.y = Math.max(sellerEnd, pdf.y) + 16;
 
-  // the lines
-  const columns = [
-    { key: 'item', x: 48, width: 170 },
-    { key: 'quantity', x: 220, width: 40 },
-    { key: 'unitNet', x: 262, width: 70 },
-    { key: 'rate', x: 334, width: 50 },
-    { key: 'net', x: 386, width: 60 },
-    { key: 'tax', x: 448, width: 50 },
-    { key: 'gross', x: 500, width: 50 },
-  ];
-  // a row that does not fit on the page goes on a new one, after the head of the table again
-  const pageBottom = () => pdf.page.height - pdf.page.margins.bottom;
-  const head = () =>
-    row(
-      columns.map((c) => w(c.key)),
-      true,
-    );
-  const row = (cells: string[], bold = false): void => {
-    pdf.font(bold ? 'bold' : 'regular').fontSize(8);
-    const height = Math.max(
-      ...cells.map((cell, i) => pdf.heightOfString(cell, { width: columns[i]!.width })),
-    );
-    if (!bold && pdf.y + height > pageBottom()) {
-      pdf.addPage();
-      pdf.y = pdf.page.margins.top;
-      head();
-      pdf.font('regular').fontSize(8);
-    }
-    const y = pdf.y;
-    let bottom = y;
-    cells.forEach((cell, i) => {
-      pdf.text(cell, columns[i]!.x, y, { width: columns[i]!.width });
-      bottom = Math.max(bottom, pdf.y);
-    });
-    pdf.y = bottom + 4;
-  };
-  head();
-  for (const line of doc.lines) {
-    row([
-      line.kind === 'delivery' ? w('delivery') : (documentText(line.name, doc.locale) ?? ''),
-      line.quantity === null ? '' : String(line.quantity),
-      line.unitNet === null ? '' : money(line.unitNet, doc.currency),
-      rateOf(line.rate, locale),
-      money(line.net, doc.currency),
-      money(line.tax, doc.currency),
-      money(line.gross, doc.currency),
-    ]);
-  }
+  drawLines(pdf, doc, w, money);
 
   // the sums by rate and the totals
   pdf.moveDown();

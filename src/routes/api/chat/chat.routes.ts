@@ -17,6 +17,15 @@ export default async function chatRouter(app: FastifyInstance) {
     chatController.getCurrentChat,
   );
 
+  app.post(
+    '/thread/current',
+    {
+      preHandler: [authGuard, requireRole(['GUEST', 'USER'])],
+      schema: chatsSchemas.openCurrentChatSchema,
+    },
+    chatController.openCurrentChat,
+  );
+
   app.get(
     '/threads/:threadId/messages',
     {
@@ -63,6 +72,17 @@ export default async function chatRouter(app: FastifyInstance) {
       schema: chatsSchemas.getAdminChatThreadSchema,
     },
     chatController.getAdminChatThread,
+  );
+
+  app.post(
+    '/admin/threads/:threadId/read',
+    {
+      // the answer is the chat, so it is a view of it too
+      config: { personalData: { kind: 'card', place: 'chat' } },
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      schema: chatsSchemas.readAdminChatThreadSchema,
+    },
+    chatController.readAdminChatThread,
   );
 
   app.patch(

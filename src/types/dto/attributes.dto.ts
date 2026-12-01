@@ -79,18 +79,9 @@ export interface OptionParamsDto {
   optionId: string;
 }
 
-// a value of a characteristic put in the place of another of it in the variants
-export interface ReplaceOptionBodyDto {
-  withOptionId: number;
-}
-
 export interface ReplaceOptionResponseDto {
   // how many variants changed
   updatedCount: number;
-}
-
-export interface OrderBodyDto {
-  ids: number[];
 }
 
 export interface AttributesListQueryDto {

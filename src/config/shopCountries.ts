@@ -4,7 +4,7 @@ import env from '@config/env.js';
 import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { parseShopTime } from '@helpers/shopTime.js';
-import { asTexts, type Texts } from '@helpers/texts.js';
+import { asTexts, type Texts } from '@helpers/textsColumn.js';
 
 // The countries the shop sells to, its own included, with the rule of their tax
 // (cartlify.shop_countries), and the tax groups of the products (cartlify.tax_groups): kept in

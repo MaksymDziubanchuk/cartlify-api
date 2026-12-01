@@ -1,10 +1,8 @@
 import { Prisma } from '@prisma/client';
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 
-import {
-  mapOrderRowToResponse,
-  orderResponseSelect,
-} from '@routes/api/orders/services/helpers/ordersMapper.helper.js';
+import { mapOrderRowToResponse } from '@routes/api/orders/services/helpers/ordersMapper.helper.js';
+import { orderResponseSelect } from '@routes/api/orders/services/helpers/orderRead.helper.js';
 
 import {
   resetShopSettings,

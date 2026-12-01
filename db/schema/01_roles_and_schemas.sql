@@ -259,7 +259,7 @@ BEGIN
     'cartlify.newsletter_request(text, text, text, text, text, text, text, text, text)',
     'cartlify.newsletter_request_mail_failed(text, text)',
     'cartlify.newsletter_confirm(text, text, text)',
-    'cartlify.newsletter_not_me(text, text, text)',
+    'cartlify.newsletter_not_me(text)',
     'cartlify.newsletter_manage_get(text)',
     'cartlify.newsletter_manage_set_locale(text, text, text, text)',
     'cartlify.newsletter_manage_unsubscribe(text, integer, text, text, text)',

@@ -25,9 +25,6 @@ export const formVariant = (over: FormVariant = {}): FormVariant => ({
   ...over,
 });
 
-// the weight and the sizes a new variant needs, as the fields of a variant (a spread)
-export const SHIPPING_FIELDS = { weightGrams: 350, lengthMm: 200, widthMm: 100, heightMm: 50 };
-
 export type ProductFormOpts = {
   categoryId: number;
   name?: string;

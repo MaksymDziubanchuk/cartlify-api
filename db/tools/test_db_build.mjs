@@ -29,7 +29,7 @@ const verbose = process.argv.includes('--verbose');
 const interactive = process.stdout.isTTY === true;
 
 // number of prepare() calls in up(), keep in sync when adding a step
-const PREPARE_STEPS = 10;
+const PREPARE_STEPS = 11;
 let preparedSteps = 0;
 
 function spawnStep(command, args, extraEnv, input, stdio) {

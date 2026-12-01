@@ -12,8 +12,8 @@ interface AddChatSocketDto {
     actorRole: Role;
     // the address the socket was opened from, none when the request has none
     ip?: string | null;
-    // the language of the page that opened it (the locale of the address GET /api/chat/current
-    // gives): a browser cannot set a header of a socket
+    // the language of the page that opened it (the locale of the address
+    // /api/chat/thread/current gives): a browser cannot set a header of a socket
     locale?: string | null;
 }
 

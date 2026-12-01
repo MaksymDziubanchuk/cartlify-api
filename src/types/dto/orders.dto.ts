@@ -542,8 +542,6 @@ export interface FindOrderByIdDto {
   orderId: OrderId;
 }
 
-export type GetOrderByIdResponseDto = OrderResponseDto;
-
 // PATCH /:orderId/status
 export interface UpdateOrderStatusParamsDto {
   orderId: IdParam;
@@ -716,8 +714,6 @@ export interface UpdateOrderStatusDto {
   // the step comes from the route of many orders (the admin log tells it)
   bulk?: boolean;
 }
-
-export type UpdateOrderStatusResponseDto = OrderResponseDto;
 
 // one step of shipping for many orders, each in a transaction of its own with its own answer
 export interface UpdateOrdersStatusBodyDto {

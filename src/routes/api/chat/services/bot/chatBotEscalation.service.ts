@@ -164,7 +164,3 @@ export const evaluateChatBotEscalation = (
         createNoEscalationResult()
     );
 };
-
-export const chatBotEscalationService = {
-    evaluateChatBotEscalation,
-};

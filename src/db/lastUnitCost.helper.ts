@@ -1,11 +1,5 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
 
-import { prisma } from '@db/client.js';
-import { setUserContext } from '@db/dbContext.service.js';
-
-import type { Role } from 'types/user.js';
-import type { UserId } from 'types/ids.js';
-
 type DbClient = Prisma.TransactionClient | PrismaClient;
 
 // the cost of a unit in the latest delivery of a supplier of each variant: what an admin sets a
@@ -27,18 +21,4 @@ export async function lastUnitCostsOf(
   `;
 
   return new Map(rows.map((row) => [row.variantId, row.unitCost]));
-}
-
-// the same in a transaction of its own, under the context of the admin: for an answer read after
-// its transaction is over
-export async function lastUnitCostsNow(
-  actor: { actorId: UserId; actorRole: Role },
-  variantIds: readonly number[],
-): Promise<Map<number, Prisma.Decimal>> {
-  if (!variantIds.length) return new Map();
-
-  return prisma.$transaction(async (tx) => {
-    await setUserContext(tx, { userId: actor.actorId, role: actor.actorRole });
-    return lastUnitCostsOf(tx, variantIds);
-  });
 }

@@ -303,10 +303,6 @@ const deleteProductReviewParamsExample = {
   reviewId: '1',
 };
 
-const updateProductCategoryBodyExample = {
-  categoryId: 2,
-};
-
 const messageResponseExample = {
   message: 'Operation completed successfully.',
 };
@@ -1420,54 +1416,6 @@ const getProductSuggestionsRouterSchema = {
   },
 } satisfies FastifySchema;
 
-// Schema for the history of the price of a product
-const getPriceHistoryRouterSchema = {
-  operationId: 'getProductPriceHistory',
-  summary: 'Get the price history of a product',
-  description:
-    'Each change of the price of the variants of a product, the newest first, with the variant ' +
-    'and who made it: a change of the price, the start of a sale (with its end) and a sale taken ' +
-    'off, in the mode it was given and its size, below 0 for a change down. `variantId` keeps the ' +
-    'changes of one variant. A product taken out of the catalog keeps its history, so does a ' +
-    'variant taken out of sale. Admin and root only.',
-
-  params: {
-    $ref: 'productIdParamSchema#',
-    examples: [productIdParamsExample],
-  },
-  querystring: { $ref: 'priceHistoryQuerySchema#', examples: [{ variantId: 31, limit: 20 }] },
-
-  response: {
-    200: {
-      description: 'The changes of the price of the page.',
-      $ref: 'priceHistoryResponseSchema#',
-    },
-    400: {
-      description:
-        'Invalid product id or variant id, or a cursor of another list (CURSOR_INVALID).',
-      $ref: 'errorResponseSchema#',
-    },
-    401: {
-      description: 'Authentication is required to read the price history.',
-      $ref: 'errorResponseSchema#',
-    },
-    403: {
-      description: 'Only admin and root read the price history (INSUFFICIENT_ROLE).',
-      $ref: 'errorResponseSchema#',
-    },
-    404: {
-      description:
-        '`PRODUCT_NOT_FOUND`: there is no such product; `VARIANT_NOT_FOUND`: the product has no ' +
-        'such variant.',
-      $ref: 'errorResponseSchema#',
-    },
-    500: {
-      description: 'Unexpected server error while reading the price history.',
-      $ref: 'errorResponseSchema#',
-    },
-  },
-} satisfies FastifySchema;
-
 // Schema for putting a product back into the catalog
 const restoreProductRouterSchema = {
   operationId: 'restoreProduct',
@@ -1568,67 +1516,6 @@ const deleteProductReviewRouterSchema = {
     },
     500: {
       description: 'Unexpected server error while deleting product review.',
-      $ref: 'errorResponseSchema#',
-    },
-  },
-} satisfies FastifySchema;
-
-// Schema for admin product category update
-const patchProductCategorySchema = {
-  operationId: 'updateProductCategory',
-  summary: 'Update product category',
-  description:
-    'Moves a product to another category. This operation is restricted to privileged users.',
-
-  params: {
-    $ref: 'productsUpdateCategoryParamsSchema#',
-    examples: [productIdParamsExample],
-  },
-
-  body: {
-    $ref: 'productsUpdateCategoryBodySchema#',
-    examples: [updateProductCategoryBodyExample],
-  },
-
-  response: {
-    200: {
-      description: 'Product category was updated successfully.',
-      $ref: 'productsUpdateCategoryResponseSchema#',
-      examples: [
-        {
-          ...productAdminResponseExample,
-          product: {
-            ...productAdminResponseExample.product,
-            category: { id: 2, name: 'Earbuds', slug: 'earbuds', path: [] },
-            updatedAt: '2026-01-02T10:00:00.000Z',
-          },
-        },
-      ],
-    },
-
-    400: {
-      description: 'Invalid product category update request.',
-      $ref: 'errorResponseSchema#',
-    },
-    401: {
-      description: 'Authentication is required to update product category.',
-      $ref: 'errorResponseSchema#',
-    },
-    403: {
-      description: 'The authenticated user is not allowed to update product category.',
-      $ref: 'errorResponseSchema#',
-    },
-    404: {
-      description:
-        'Product was not found (PRODUCT_NOT_FOUND), or the category named does not exist (CATEGORY_NOT_FOUND).',
-      $ref: 'errorResponseSchema#',
-    },
-    409: {
-      description: 'Product category update conflicts with current product state.',
-      $ref: 'errorResponseSchema#',
-    },
-    500: {
-      description: 'Unexpected server error while updating product category.',
       $ref: 'errorResponseSchema#',
     },
   },
@@ -1856,7 +1743,6 @@ const taggedProductSchemas = withOpenApiTag(
     getCatalogFiltersRouterSchema,
     getProductByIdRouterSchema,
     getProductReviewsRouterSchema,
-    getPriceHistoryRouterSchema,
     restoreProductRouterSchema,
     postProductRouterSchema,
     postProductReviewRouterSchema,
@@ -1868,7 +1754,6 @@ const taggedProductSchemas = withOpenApiTag(
     patchProductsTaxRouterSchema,
     deleteProductByIdRouterSchema,
     deleteProductReviewRouterSchema,
-    patchProductCategorySchema,
     postStockDeliveryRouterSchema,
     postStockWriteOffRouterSchema,
   },
@@ -1902,9 +1787,7 @@ export const productSchemas = withOpenApiSecurityFor(
     'patchProductsBulkPriceRouterSchema',
     'deleteProductByIdRouterSchema',
     'restoreProductRouterSchema',
-    'getPriceHistoryRouterSchema',
     'deleteProductReviewRouterSchema',
-    'patchProductCategorySchema',
     'postStockDeliveryRouterSchema',
     'postStockWriteOffRouterSchema',
   ],

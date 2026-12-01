@@ -108,7 +108,7 @@ describe('the events of the lines of a product', () => {
     await send('PATCH', '/api/products/batch', {
       items: [{ productId, name: `Batch ${uniqueTag()}` }],
     });
-    await send('PATCH', `/api/products/${productId}/category`, { categoryId: other.id });
+    await send('PATCH', `/api/products/${productId}`, { categoryId: other.id });
     await send('DELETE', `/api/products/${productId}`);
     await send('POST', `/api/products/${productId}/restore`);
 

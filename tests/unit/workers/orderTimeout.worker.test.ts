@@ -8,10 +8,15 @@ const grace = jest.fn<(log: unknown, batch: number) => Promise<number>>();
 const missed = jest.fn<(log: unknown, batch: number) => Promise<number>>();
 const queued = jest.fn<() => Promise<number>>();
 
+jest.unstable_mockModule(
+  '../../../src/routes/api/orders/services/helpers/orderTimeoutJobs.helper.js',
+  () => ({
+    processClaimedOrderReservationBase: base,
+    processClaimedOrderReservationExpiries: grace,
+    processMissedOrderReservationExpiries: missed,
+  }),
+);
 jest.unstable_mockModule('../../../src/routes/api/orders/services/helpers/index.js', () => ({
-  processClaimedOrderReservationBase: base,
-  processClaimedOrderReservationExpiries: grace,
-  processMissedOrderReservationExpiries: missed,
   countQueuedOrderReservationJobs: queued,
 }));
 jest.unstable_mockModule('@redis/client.js', () => ({ isRedisReady: () => true }));

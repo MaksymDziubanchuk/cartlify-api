@@ -4,17 +4,14 @@ import { getPgMessage } from '@db/client.js';
 import { localeFormsOf, lookupLocale, requestLocale, requireShopLocale } from '@helpers/locale.js';
 import { BadRequestError } from '@utils/errors.js';
 import { Prisma } from '@prisma/client';
+import { asTexts, type Texts } from '@helpers/textsColumn.js';
+
+export { asTexts, type Texts };
 
 // A text of several languages (docs/languages.md): one field, a plain text in the language of the
 // shop or an object "language -> text"; kept always as the object (a column of jsonb, checked by
 // cartlify.texts_valid and the guard of the language of the shop, db/05). A buyer is given the text
 // of their language, the admin and root the whole object
-
-export type Texts = Record<string, string>;
-
-// a column of texts as Prisma reads it (db/06 keeps its shape, cartlify.texts_valid)
-export const asTexts = (value: unknown): Texts | null =>
-  value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Texts) : null;
 
 // what a request may give: a text, or the texts of some languages; a change may give null for a
 // language to take it out

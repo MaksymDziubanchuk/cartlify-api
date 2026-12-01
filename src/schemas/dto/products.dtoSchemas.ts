@@ -1531,31 +1531,6 @@ const createReviewBodySchema = {
   additionalProperties: false,
 } as const;
 
-const productsUpdateCategoryParamsSchema = {
-  $id: 'productsUpdateCategoryParamsSchema',
-  type: 'object',
-  additionalProperties: false,
-  properties: {
-    productId: idPathParam('the product'),
-  },
-  required: ['productId'],
-} as const;
-
-const productsUpdateCategoryBodySchema = {
-  $id: 'productsUpdateCategoryBodySchema',
-  type: 'object',
-  additionalProperties: false,
-  properties: {
-    categoryId: { type: 'number' },
-  },
-  required: ['categoryId'],
-} as const;
-
-const productsUpdateCategoryResponseSchema = {
-  $id: 'productsUpdateCategoryResponseSchema',
-  allOf: [{ $ref: 'productCardResponseSchema#' }],
-} as const;
-
 // STOCK: a delivery takes in a batch of each item, a write-off takes free units out. An item names
 // the variant it is about: by its id, by its article number or by its barcode
 const stockIdField = (description: string) =>
@@ -1854,110 +1829,6 @@ const stockWriteOffResponseSchema = {
   required: ['writeOffId', 'items', 'variants'],
 } as const;
 
-// the history of the price of a product
-const priceHistoryQuerySchema = {
-  $id: 'priceHistoryQuerySchema',
-  type: 'object',
-  additionalProperties: false,
-  properties: {
-    variantId: {
-      type: 'integer',
-      minimum: 1,
-      maximum: MAX_ID,
-      description: 'Only the changes of this variant of the product.',
-    },
-    limit: { type: 'integer', minimum: 1, maximum: 100, description: '50 unless given.' },
-    cursor: {
-      type: 'string',
-      minLength: 1,
-      pattern: '^[A-Za-z0-9_-]+$',
-      description: 'The nextCursor of the previous page.',
-    },
-  },
-} as const;
-
-const priceHistoryResponseSchema = {
-  $id: 'priceHistoryResponseSchema',
-  type: 'object',
-  additionalProperties: false,
-  properties: {
-    items: {
-      type: 'array',
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          id: { type: 'integer' },
-          variant: {
-            type: 'object',
-            additionalProperties: false,
-            description: 'The variant whose price changed, as it is now.',
-            properties: {
-              id: { type: 'integer' },
-              position: { type: 'integer' },
-              name: { type: 'string' },
-              sku: { type: ['string', 'null'] },
-            },
-            required: ['id', 'position', 'name', 'sku'],
-          },
-          oldPrice: { type: 'number' },
-          newPrice: { type: 'number' },
-          mode: {
-            type: 'string',
-            enum: ['percent', 'fixed'],
-            description: 'How the change was given: by a percent or by an amount.',
-          },
-          value: {
-            type: 'number',
-            description: 'Its size in that mode, below 0 for a change down.',
-          },
-          endsAt: {
-            anyOf: [{ type: 'string', format: 'date-time' }, { type: 'null' }],
-            description: 'A line with an end is the start of a sale until it.',
-          },
-          event: {
-            type: 'string',
-            description:
-              'What made the line: price.set, price.set_batch, price.bulk, price.sale_start or ' +
-              'price.sale_end, or legacy.unknown for a line written before the events ' +
-              '(GET /api/admin/log-events lists them).',
-          },
-          actor: {
-            type: 'object',
-            additionalProperties: false,
-            description:
-              'Who did it, with the role. For an admin the account of root has the id 0 and the ' +
-              'name hidden; the role stays.',
-            properties: {
-              id: { type: 'integer' },
-              name: { type: ['string', 'null'] },
-              role: { type: 'string', enum: ['USER', 'ADMIN', 'ROOT'] },
-              deleted: { type: 'boolean' },
-            },
-            required: ['id', 'name', 'role', 'deleted'],
-          },
-          createdAt: { type: 'string', format: 'date-time' },
-        },
-        required: [
-          'id',
-          'variant',
-          'oldPrice',
-          'newPrice',
-          'mode',
-          'value',
-          'endsAt',
-          'event',
-          'actor',
-          'createdAt',
-        ],
-      },
-    },
-    limit: { type: 'integer' },
-    nextCursor: { type: ['string', 'null'] },
-  },
-  required: ['items', 'limit', 'nextCursor'],
-} as const;
-
 export const productDtoSchemas = [
   getAllProductsQuerySchema,
   catalogFiltersQuerySchema,
@@ -1965,8 +1836,6 @@ export const productDtoSchemas = [
   catalogNumberFilterSchema,
   catalogBooleanFilterSchema,
   catalogFiltersResponseSchema,
-  priceHistoryQuerySchema,
-  priceHistoryResponseSchema,
   productSalesBodySchema,
   productSalesResponseSchema,
   productSuggestionsQuerySchema,
@@ -1990,9 +1859,6 @@ export const productDtoSchemas = [
   productsListResponseSchema,
   productListRowSchema,
   productItemResponseSchema,
-  productsUpdateCategoryParamsSchema,
-  productsUpdateCategoryBodySchema,
-  productsUpdateCategoryResponseSchema,
   stockDeliveryBodySchema,
   stockDeliveryResponseSchema,
   stockWriteOffBodySchema,

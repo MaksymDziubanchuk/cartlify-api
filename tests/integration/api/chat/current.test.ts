@@ -7,15 +7,19 @@ import { setUserContext } from '@db/dbContext.service.js';
 
 import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
+import { getCsrf, type Csrf } from '../../../helpers/csrf.js';
+import { openCurrentChat } from '../../../helpers/currentChat.js';
 import { asAdmin, testTx } from '../../../helpers/db.js';
 import { closeSessions, createChatThread, createUser } from '../../../helpers/factories.js';
 import { resetShopSettings, setShopSettings } from '../../../helpers/shopSettings.js';
 
 let app: FastifyInstance;
+let csrf: Csrf;
 const userIds: number[] = [];
 
 beforeAll(async () => {
   app = await startApp();
+  csrf = await getCsrf(app);
 });
 
 afterAll(async () => {
@@ -28,6 +32,9 @@ afterAll(async () => {
 
 const getCurrent = (cookie: string, headers: Record<string, string> = {}) =>
   app.inject({ method: 'GET', url: '/api/chat/thread/current', headers: { cookie, ...headers } });
+
+const openCurrent = (cookie: string, headers: Record<string, string> = {}) =>
+  openCurrentChat(app, cookie, { headers, csrf });
 
 const getMessages = (cookie: string, threadId: string, cursor?: string) =>
   app.inject({
@@ -73,15 +80,24 @@ const messageIdsOf = (threadId: string) =>
     ).map((m) => m.id),
   );
 
+// the chat and its messages as they are in the database
+const chatRowsOf = (threadId: string) =>
+  asAdmin((tx) =>
+    tx.chatThread.findUniqueOrThrow({
+      where: { id: threadId },
+      include: { messages: { orderBy: { id: 'asc' } } },
+    }),
+  );
+
 afterEach(() => {
   resetShopSettings();
 });
 
-describe('GET /api/chat/thread/current', () => {
+describe('POST /api/chat/thread/current', () => {
   it('opens a chat with the bot for a guest, with its welcome, and gives the same chat next time', async () => {
     const cookie = `guestId=${randomUUID()}`;
 
-    const first = await getCurrent(cookie);
+    const first = await openCurrent(cookie);
     expect(first.statusCode).toBe(200);
     expect(first.json()).toMatchObject({
       thread: { type: 'bot', status: 'open', userId: null },
@@ -91,8 +107,9 @@ describe('GET /api/chat/thread/current', () => {
       ws: { url: '/api/chat/ws', threadId: first.json().thread.id },
     });
 
-    const second = await getCurrent(cookie);
-    expect(second.json().thread.id).toBe(first.json().thread.id);
+    const second = await openCurrent(cookie);
+    expect(second.statusCode).toBe(200);
+    expect(second.json()).toEqual(first.json());
   });
 
   // the welcome of a guest is the shop's own language, with no account to take one from: one
@@ -102,7 +119,7 @@ describe('GET /api/chat/thread/current', () => {
     setShopSettings({ shopLocale: 'uk' });
     const cookie = `guestId=${randomUUID()}`;
 
-    const res = await getCurrent(cookie);
+    const res = await openCurrent(cookie);
 
     expect(res.json().messages[0].content).toContain('Чим допомогти?');
   });
@@ -114,8 +131,8 @@ describe('GET /api/chat/thread/current', () => {
     userIds.push(user.id);
     const header = { 'accept-language': 'es-AR, uk;q=0.5' };
 
-    const guest = await getCurrent(`guestId=${randomUUID()}`, header);
-    const account = await getCurrent(accessCookie(user), header);
+    const guest = await openCurrent(`guestId=${randomUUID()}`, header);
+    const account = await openCurrent(accessCookie(user), header);
 
     expect(guest.json().messages[0].content).toContain('¿Cómo puedo ayudarte?');
     expect(guest.json().ws.url).toBe('/api/chat/ws?locale=es');
@@ -126,7 +143,7 @@ describe('GET /api/chat/thread/current', () => {
     const user = await createUser({ locale: 'uk' });
     userIds.push(user.id);
 
-    const res = await getCurrent(accessCookie(user), { 'accept-language': 'es' });
+    const res = await openCurrent(accessCookie(user), { 'accept-language': 'es' });
 
     expect(res.json().messages[0].content).toContain('Чим допомогти?');
   });
@@ -139,7 +156,7 @@ describe('GET /api/chat/thread/current', () => {
     const user = await createUser({ locale });
     userIds.push(user.id);
 
-    const res = await getCurrent(accessCookie(user));
+    const res = await openCurrent(accessCookie(user));
 
     expect(res.json().messages[0].content).toContain(phrase);
   });
@@ -150,7 +167,7 @@ describe('GET /api/chat/thread/current', () => {
     for (let round = 0; round < 5; round += 1) {
       const { user, cookie } = await signedInUser();
 
-      const answers = await Promise.all(Array.from({ length: 8 }, () => getCurrent(cookie)));
+      const answers = await Promise.all(Array.from({ length: 8 }, () => openCurrent(cookie)));
 
       expect(answers.map((res) => res.statusCode)).toEqual(Array(8).fill(200));
       expect(new Set(answers.map((res) => res.json().thread.id)).size).toBe(1);
@@ -159,6 +176,68 @@ describe('GET /api/chat/thread/current', () => {
       );
       expect(open).toBe(1);
     }
+  });
+
+  it('opens a new chat when the last one is closed', async () => {
+    const { user, cookie } = await signedInUser();
+    const closed = await createChatThread(user.id, { status: 'closed' });
+
+    const res = await openCurrent(cookie);
+
+    expect(res.json().thread).toMatchObject({ type: 'bot', status: 'open' });
+    expect(res.json().thread.id).not.toBe(closed.id);
+  });
+
+  it('refuses an admin, who has no chat with the bot', async () => {
+    const res = await openCurrent(await signedInAdmin());
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ errorCode: 'INSUFFICIENT_ROLE' });
+  });
+});
+
+// a page that loads, a prefetch or a scanner may read it: it makes no chat and changes none
+describe('GET /api/chat/thread/current', () => {
+  it('answers 404 to a guest and a user without an open chat, and makes none', async () => {
+    const guestId = randomUUID();
+    const { user, cookie } = await signedInUser();
+    const closed = await createChatThread(user.id, { status: 'closed' });
+
+    const ofGuest = await getCurrent(`guestId=${guestId}`);
+    const ofUser = await getCurrent(cookie);
+
+    for (const res of [ofGuest, ofUser]) {
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toMatchObject({ errorCode: 'CHAT_THREAD_NOT_FOUND' });
+    }
+    const threads = await asAdmin((tx) =>
+      tx.chatThread.findMany({
+        where: { OR: [{ guestId }, { userId: user.id }] },
+        select: { id: true },
+      }),
+    );
+    expect(threads).toEqual([{ id: closed.id }]);
+  });
+
+  it('gives the chat that was opened, as it was, with the address of the socket', async () => {
+    const { user, cookie } = await signedInUser();
+    const opened = (await openCurrent(cookie)).json();
+    await writeMessages(user.id, opened.thread.id, 1);
+    const before = await chatRowsOf(opened.thread.id);
+
+    const res = await getCurrent(cookie, { 'accept-language': 'es' });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      thread: { id: opened.thread.id, type: 'bot', status: 'open' },
+      adminCallAvailable: false,
+      ws: { url: '/api/chat/ws?locale=es', threadId: opened.thread.id },
+    });
+    expect(res.json().messages.map((m: { senderType: string }) => m.senderType)).toEqual([
+      'bot',
+      'user',
+    ]);
+    expect(await chatRowsOf(opened.thread.id)).toEqual(before);
   });
 
   it('refuses an admin, who has no chat with the bot', async () => {
@@ -172,7 +251,7 @@ describe('GET /api/chat/thread/current', () => {
   describe('a long chat', () => {
     it('gives the newest 50 messages, oldest first, and a cursor for the ones before', async () => {
       const { user, cookie } = await signedInUser();
-      const threadId = (await getCurrent(cookie)).json().thread.id as string;
+      const threadId = (await openCurrent(cookie)).json().thread.id as string;
       await writeMessages(user.id, threadId, 59);
       const ids = await messageIdsOf(threadId);
 
@@ -185,7 +264,7 @@ describe('GET /api/chat/thread/current', () => {
 
     it('gives the messages before the cursor, and no cursor once the start is reached', async () => {
       const { user, cookie } = await signedInUser();
-      const threadId = (await getCurrent(cookie)).json().thread.id as string;
+      const threadId = (await openCurrent(cookie)).json().thread.id as string;
       await writeMessages(user.id, threadId, 59);
       const ids = await messageIdsOf(threadId);
       const { nextCursor } = (await getCurrent(cookie)).json();
@@ -201,7 +280,7 @@ describe('GET /api/chat/thread/current', () => {
 
     it('gives the newest page without a cursor', async () => {
       const { user, cookie } = await signedInUser();
-      const threadId = (await getCurrent(cookie)).json().thread.id as string;
+      const threadId = (await openCurrent(cookie)).json().thread.id as string;
       await writeMessages(user.id, threadId, 3);
 
       const res = await getMessages(cookie, threadId);
@@ -220,7 +299,7 @@ describe('GET /api/chat/thread/current', () => {
 describe('GET /api/chat/threads/:threadId/messages', () => {
   it('does not show a chat of another customer', async () => {
     const owner = await signedInUser();
-    const threadId = (await getCurrent(owner.cookie)).json().thread.id as string;
+    const threadId = (await openCurrent(owner.cookie)).json().thread.id as string;
     const stranger = await signedInUser();
 
     const res = await getMessages(stranger.cookie, threadId);
@@ -231,7 +310,7 @@ describe('GET /api/chat/threads/:threadId/messages', () => {
 
   it('does not show a chat of a user to a guest', async () => {
     const owner = await signedInUser();
-    const threadId = (await getCurrent(owner.cookie)).json().thread.id as string;
+    const threadId = (await openCurrent(owner.cookie)).json().thread.id as string;
 
     const res = await getMessages(`guestId=${randomUUID()}`, threadId);
 
@@ -242,7 +321,7 @@ describe('GET /api/chat/threads/:threadId/messages', () => {
     'refuses a broken cursor %s',
     async (cursor) => {
       const { cookie } = await signedInUser();
-      const threadId = (await getCurrent(cookie)).json().thread.id as string;
+      const threadId = (await openCurrent(cookie)).json().thread.id as string;
 
       const res = await getMessages(cookie, threadId, cursor);
 
@@ -284,7 +363,7 @@ describe('GET /api/chat/threads/:threadId/messages', () => {
   // a chat with the bot is the customer's alone, as in the admin view of a chat
   it('does not show an admin a chat with the bot', async () => {
     const { cookie } = await signedInUser();
-    const threadId = (await getCurrent(cookie)).json().thread.id as string;
+    const threadId = (await openCurrent(cookie)).json().thread.id as string;
 
     const res = await getMessages(await signedInAdmin(), threadId);
 

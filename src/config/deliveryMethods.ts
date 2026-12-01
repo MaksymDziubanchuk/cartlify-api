@@ -6,9 +6,6 @@ export const DELIVERY_METHOD_NAMES = ['manual', 'pickup', 'carrier'] as const;
 
 export type DeliveryMethodName = (typeof DELIVERY_METHOD_NAMES)[number];
 
-export const isDeliveryMethodName = (value: unknown): value is DeliveryMethodName =>
-  DELIVERY_METHOD_NAMES.includes(value as DeliveryMethodName);
-
 // the methods that send the order to an address: the address is written with the order, the
 // country is one of a zone of the shop, customs are checked for it
 const ADDRESS_METHODS: readonly DeliveryMethodName[] = ['manual', 'carrier'];

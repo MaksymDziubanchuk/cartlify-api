@@ -31,7 +31,7 @@ export const FISKALY_TEST_NIF = 'B12345674';
 
 export type FiskalyOutage = 'down' | 'timeout' | 'unauthorized';
 
-type MockInvoice = { body: string; content: Record<string, unknown>; polls: number };
+type MockInvoice = { body: string; content: Record<string, unknown> };
 
 let taxpayer: { legal_name: string; tax_number: string } | null = null;
 const invoices = new Map<string, MockInvoice>();
@@ -242,7 +242,6 @@ function answer(method: string, path: string, rawBody: string): Response {
     invoices.set(id, {
       body: rawBody,
       content: { ...issued, ...(refusal ? { refusal } : {}), request: content },
-      polls: 0,
     });
     return json({ content: issued });
   }
@@ -261,7 +260,6 @@ function answer(method: string, path: string, rawBody: string): Response {
         : CORRECTION_CODES.includes(validations[0]!.code)
           ? 'REQUIRES_CORRECTION'
           : 'REQUIRES_INSPECTION');
-    kept.polls += 1;
     return json({
       content: { ...issued, ...invoiceAnswer(issued.id, request, registration), validations },
     });
@@ -330,22 +328,3 @@ export function refuseNextReceipt(
 ): void {
   refusals.push(registration);
 }
-
-// what the mock took of an invoice by our key's id: the request, and how many times it was asked
-// about; null when it has none (the mock only)
-export function mockInvoice(
-  id: string,
-): { request: Record<string, unknown>; polls: number } | null {
-  const kept = invoices.get(id);
-  return kept
-    ? { request: (kept.content as Record<string, any>).request, polls: kept.polls }
-    : null;
-}
-
-// the mock with its own taxpayer of another NIF, for the refusal of a taxpayer that does not match
-export function mockTaxpayerOf(nif: string, name = 'Another shop'): void {
-  taxpayer = { legal_name: name, tax_number: nif };
-}
-
-export const mockTaxpayer = (): Readonly<{ legal_name: string; tax_number: string }> | null =>
-  taxpayer;

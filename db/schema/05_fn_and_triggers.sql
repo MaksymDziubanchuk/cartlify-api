@@ -709,22 +709,6 @@ $$;
 -- or true/false. Order items keep the name (order_items_before_ins_upd and confirm_order), the card
 -- shows the same one: the application reads names only here. Runs with the rights of the caller:
 -- all the tables it reads are read by everybody.
--- TEMPORARY: the name of text the name of languages replaced; remove once dev and prod match the
--- reference
-DO $$
-BEGIN
-  IF EXISTS (
-    SELECT 1 FROM pg_proc
-    WHERE oid = to_regprocedure('cartlify.variant_display_name(integer)') AND prorettype = 'text'::regtype
-  ) THEN
-    DROP FUNCTION cartlify.variant_display_name (integer);
-  END IF;
-  IF to_regprocedure('cartlify.variant_names(integer[])') IS NOT NULL
-     AND pg_get_function_result(to_regprocedure('cartlify.variant_names(integer[])')) LIKE '%name text%' THEN
-    DROP FUNCTION cartlify.variant_names (integer[]);
-  END IF;
-END $$;
-
 CREATE OR REPLACE FUNCTION cartlify.variant_names (p_variant_ids integer[]) RETURNS TABLE (variant_id integer, name jsonb, "values" jsonb) LANGUAGE sql STABLE
 SET
   search_path = cartlify,
@@ -1341,9 +1325,8 @@ $$;
 -- the transaction (the triggers below are deferred), because a step changes the stock and the
 -- batches one after the other. Raises VARIANT_STOCK_BATCHES_MISMATCH (check_violation). A
 -- variant with stock and no batches (a copy of prod restored to dev, a reseed) fails at the
--- next change of its stock; db/data/clear_orders_and_stock.sql wipes such data. A variant
--- removed for good in the same transaction has nothing to check. Runs as the owner: it reads
--- the batches.
+-- next change of its stock. A variant removed for good in the same transaction has nothing to
+-- check. Runs as the owner: it reads the batches.
 CREATE OR REPLACE FUNCTION cartlify.check_variant_stock_batches () RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
 SET
   search_path = cartlify,
@@ -2140,9 +2123,6 @@ $$;
 -- each holds its tax half up); the free-from sum is counted with the prices the rule leaves. A tax
 -- of an earlier confirmation goes first. p_tax null, or a rule null: no tax (a shop that takes
 -- none). p_invoice_requested: the buyer asked for an invoice (orders.invoiceRequested).
--- the old form, without the tax: dropped once dev and prod run this one (db:snapshot:check:db)
-DROP FUNCTION IF EXISTS cartlify.confirm_order (integer, interval, numeric, numeric, numeric);
-
 CREATE OR REPLACE FUNCTION cartlify.confirm_order (
   p_order_id integer,
   p_reserve_for interval,
@@ -2587,15 +2567,6 @@ $$;
 -- refused (ORDER_PAY_FORBIDDEN). p_currency is the currency the provider charged in: the lines of
 -- the payment keep it, and every later line of the money of the payment takes it from them
 -- (log_money_change).
--- TEMPORARY: the payment without its currency, which the one with it replaced; remove once dev and
--- prod match the reference
-DO $$
-BEGIN
-  IF to_regprocedure('cartlify.pay_order(integer, cartlify."PaymentProvider", text, numeric)') IS NOT NULL THEN
-    DROP FUNCTION cartlify.pay_order (integer, cartlify."PaymentProvider", text, numeric);
-  END IF;
-END $$;
-
 CREATE OR REPLACE FUNCTION cartlify.pay_order (
   p_order_id integer,
   p_payment_provider cartlify."PaymentProvider",
@@ -3568,16 +3539,6 @@ $$;
 ------------------------------------------------------------
 -- ACCOUNT LOG
 ------------------------------------------------------------
-
--- the functions of the table before its rename (login_logs); drop when dev and prod have run this
--- script once
-DROP TRIGGER IF EXISTS trg_login_logs_update_columns ON cartlify.account_log;
-
-DROP FUNCTION IF EXISTS cartlify.login_logs_update_columns ();
-
-DROP FUNCTION IF EXISTS cartlify.anonymize_login_logs (integer);
-
-DROP FUNCTION IF EXISTS cartlify.cleanup_login_log_addresses ();
 
 -- Gives the lines of a deleted account the email the account has now (deleted+<id>+..., the one
 -- its row of users keeps); the rest of a line stays. Returns how many lines changed. System
@@ -8099,10 +8060,6 @@ EXECUTE FUNCTION cartlify.tax_documents_append_only ();
 -- orders of every buyer as their owner (the policies *_select_owner of db/03: an order keeps the
 -- moment it was paid, paidAt, the time of its payment in the money journal), whoever asks; a call
 -- without an actor is TAX_THRESHOLD_FORBIDDEN.
--- the old form, until now only: dropped once dev and prod run this one (db:snapshot:check:db).
--- Temporary.
-DROP FUNCTION IF EXISTS cartlify.tax_threshold_sales (text[], timestamp without time zone, boolean);
-
 CREATE OR REPLACE FUNCTION cartlify.tax_threshold_sales (
   p_countries text[],
   p_from timestamp without time zone,
@@ -8787,7 +8744,6 @@ DECLARE
   v_n     integer;
   v_k     integer;
   v_unit  integer;
-  v_pass  integer;
   v_used  integer[];
   v_cum   integer;
   v_stack boolean;
@@ -9267,8 +9223,6 @@ DECLARE
   v_lines jsonb;
   v_ids integer[];
   v_kind cartlify."TaxDocumentKind";
-  v_series text;
-  v_id integer;
   v_other integer;
 BEGIN
   SELECT * INTO v_line FROM cartlify.money_log AS m WHERE m.id = p_line_id;
@@ -9954,15 +9908,6 @@ BEGIN
 END;
 $$;
 
--- TEMPORARY: the same without the statements whose step it follows, which the one with them
--- replaced; remove once dev and prod match the reference
-DO $$
-BEGIN
-  IF to_regprocedure('cartlify.refresh_return_state(integer)') IS NOT NULL THEN
-    DROP FUNCTION cartlify.refresh_return_state (integer);
-  END IF;
-END $$;
-
 -- Locks what every function that changes a statement of an order locks, in one order for all of them:
 -- the order, then every statement of the order in the order of their ids; the rows follow, in the
 -- function. Two of them that meet on an order wait for one another's order, never for a statement
@@ -10559,19 +10504,6 @@ BEGIN
 END;
 $$;
 
--- TEMPORARY: take_back_manual_units that gave nothing back, which the one below replaced; remove once dev and prod
--- match the reference
-DO $$
-BEGIN
-  IF EXISTS (
-    SELECT 1 FROM pg_proc
-    WHERE oid = to_regprocedure('cartlify.take_back_manual_units(integer, integer, integer, integer)')
-      AND prorettype = 'void'::regtype
-  ) THEN
-    DROP FUNCTION cartlify.take_back_manual_units (integer, integer, integer, integer);
-  END IF;
-END $$;
-
 -- Takes units of an item from the open statements of the form without the code of an order, for a
 -- statement of the buyer from the account or with the code: the oldest rows first, each unit as not
 -- arrived with its money refused and the code stated_again (a row that gives up a part of its units
@@ -11062,15 +10994,6 @@ BEGIN
 END;
 $$;
 
--- TEMPORARY: the same that was always a step of its own, which the one above replaced; remove once
--- dev and prod match the reference
-DO $$
-BEGIN
-  IF to_regprocedure('cartlify.apply_return_results(integer, jsonb, integer)') IS NOT NULL THEN
-    DROP FUNCTION cartlify.apply_return_results (integer, jsonb, integer);
-  END IF;
-END $$;
-
 -- Refuses a statement of the form without the code that no admin accepted yet
 -- (RETURN_NOT_ACCEPTED): its goods and its money wait for the check. Internal step: runs as the
 -- owner, the app has no execute right (db/01).
@@ -11198,15 +11121,6 @@ BEGIN
   PERFORM cartlify.apply_return_results (p_return_id, p_results, v_actor, true);
 END;
 $$;
-
--- TEMPORARY: the results without the parcel, which the one with it replaced; remove once dev and prod
--- match the reference
-DO $$
-BEGIN
-  IF to_regprocedure('cartlify.receive_return_items(integer, jsonb)') IS NOT NULL THEN
-    DROP FUNCTION cartlify.receive_return_items (integer, jsonb);
-  END IF;
-END $$;
 
 -- Whether the shop pays the way back of a statement: a statement outside the withdrawal, or a
 -- withdrawal whose contract says the shop pays (an order without a contract told the buyer nothing,
@@ -11395,15 +11309,6 @@ BEGIN
   PERFORM cartlify.confirm_return_parcel (p_return_id, v_actor, p_buyer_paid, p_cost, NULL, NULL, NULL);
 END;
 $$;
-
--- TEMPORARY: the confirmation without the sums, which the one with them replaced; remove once dev and
--- prod match the reference
-DO $$
-BEGIN
-  IF to_regprocedure('cartlify.confirm_return_proof(integer)') IS NOT NULL THEN
-    DROP FUNCTION cartlify.confirm_return_proof (integer);
-  END IF;
-END $$;
 
 -- The buyer of a statement of their own account tells how they sent the goods back: the carrier and
 -- the number of the parcel, and a link to follow it when there is one. It is the parcel to the shop
@@ -11608,15 +11513,6 @@ BEGIN
   END IF;
 END;
 $$;
-
--- TEMPORARY: the proof without the sum of the buyer and the units of the parcel, which the one with
--- them replaced; remove once dev and prod match the reference
-DO $$
-BEGIN
-  IF to_regprocedure('cartlify.provide_return_proof(integer, text, text, text)') IS NOT NULL THEN
-    DROP FUNCTION cartlify.provide_return_proof (integer, text, text, text);
-  END IF;
-END $$;
 
 -- Takes units of a statement into a new statement of the same order (R10: the goods go back in more
 -- than one parcel): the same moment, source, account, basis, reason, words, person, address and
@@ -12817,25 +12713,6 @@ $$;
 -- took less what it gave back (text, two decimals); shared, every line of what the bank took is
 -- decided; covered, the rows of open statements this call paid at once with the shares
 -- ([{ returnId, itemIds }], write_money_use), for the mails of the app.
--- The version of this function before its parameter of the id of the dispute was named for no
--- provider (p_stripe_id): a parameter cannot be renamed in place, so that version goes once, and its
--- right to be called comes back with db/01. Temporary: gone once dev and prod have the new name.
-DO $$
-BEGIN
-  IF EXISTS (
-    SELECT 1
-    FROM pg_proc AS p
-    JOIN pg_namespace AS n ON n.oid = p.pronamespace
-    WHERE n.nspname = 'cartlify' AND p.proname = 'sync_payment_dispute'
-      AND 'p_stripe_id' = ANY (p.proargnames)
-  ) THEN
-    DROP FUNCTION cartlify.sync_payment_dispute (
-      cartlify."PaymentProvider", text, text, cartlify."DisputeStatus", text, timestamp, boolean,
-      integer, boolean, timestamp, timestamp, jsonb
-    );
-  END IF;
-END $$;
-
 CREATE OR REPLACE FUNCTION cartlify.sync_payment_dispute (
   p_provider cartlify."PaymentProvider",
   p_provider_dispute_id text,
@@ -14730,15 +14607,6 @@ BEGIN
 END;
 $$;
 
--- TEMPORARY: the same without the marks of the step, which the one with them replaced; remove once
--- dev and prod match the reference
-DO $$
-BEGIN
-  IF to_regprocedure('cartlify.return_settle_paid_rows(integer)') IS NOT NULL THEN
-    DROP FUNCTION cartlify.return_settle_paid_rows (integer);
-  END IF;
-END $$;
-
 -- What the reception finds when it marks units money already with the buyer pays on a row the shop had
 -- already paid another way (a transfer ahead of the goods, the proof of the parcel): the shares of the
 -- marks the row has no room for are a loss of the shop, written into the lines of the shares, the
@@ -14834,12 +14702,6 @@ SET
     AND NOT cartlify.money_source_lost (l.id)
     AND (e.value ? 'amount' OR e.value ? 'delivery')
 $$;
-
-DROP FUNCTION IF EXISTS cartlify.money_share_left (integer, integer);
-
-DROP FUNCTION IF EXISTS cartlify.money_item_share_left (integer, integer);
-
-DROP FUNCTION IF EXISTS cartlify.money_overpaid_shares (integer);
 
 -- What a row of a statement has had of its money: the goods of the transfers that pay it, on their
 -- way or sent, and of the money sent outside the app, [{ returnItemId, amount }] in the meta (a
@@ -14939,17 +14801,25 @@ SET
     AND i.goods IN ('expected', 'to_stock', 'written_off', 'lost')
 $$;
 
+-- TEMPORARY: the same three with what the rows owe (p_needs), which none of them read; they go
+-- before the new ones, a call with four values would fit both; remove once dev and prod match the
+-- reference
+DROP FUNCTION IF EXISTS cartlify.return_cover_plan (integer, integer[], numeric, numeric, jsonb);
+
+DROP FUNCTION IF EXISTS cartlify.cover_return_rows (integer, integer[], numeric, numeric, jsonb);
+
+DROP FUNCTION IF EXISTS cartlify.write_return_cover (integer, integer[], numeric, numeric, jsonb);
+
 -- What money already with the buyer pays now of the delivery that goes back with the rows named: the
 -- goods of the rows it pays by their marks already (return_row_shares: what a row owes is the rest),
 -- the delivery by the shares of it no row took yet (a row took it, "paidDelivery": none), the
 -- earliest line first, at most p_delivery and p_cap. A list of { rowId (the last row), orderItemId
--- (null), sourceId, amount }; p_needs is not read. Internal step.
+-- (null), sourceId, amount }. Internal step.
 CREATE OR REPLACE FUNCTION cartlify.return_cover_plan (
   p_return_id integer,
   p_ids integer[],
   p_delivery numeric,
-  p_cap numeric,
-  p_needs jsonb DEFAULT NULL
+  p_cap numeric
 ) RETURNS jsonb LANGUAGE plpgsql STABLE
 SET
   search_path = cartlify,
@@ -14990,24 +14860,19 @@ BEGIN
 END;
 $$;
 
--- The old form, which wrote lines covered into the journal: dropped once dev and prod run the plan
--- (db:snapshot:check:db). Temporary.
-DROP FUNCTION IF EXISTS cartlify.cover_return_rows (integer, integer[], numeric, numeric, jsonb, jsonb);
-
 -- What the shares of the order have left would pay of the rows named and their delivery
 -- (return_cover_plan), the sum. Internal step.
 CREATE OR REPLACE FUNCTION cartlify.cover_return_rows (
   p_return_id integer,
   p_ids integer[],
   p_delivery numeric,
-  p_cap numeric,
-  p_needs jsonb DEFAULT NULL
+  p_cap numeric
 ) RETURNS numeric LANGUAGE sql STABLE
 SET
   search_path = cartlify,
   pg_temp AS $$
   SELECT COALESCE(SUM((e.value ->> 'amount')::numeric), 0)
-  FROM jsonb_array_elements(cartlify.return_cover_plan (p_return_id, p_ids, p_delivery, p_cap, p_needs)) AS e (value)
+  FROM jsonb_array_elements(cartlify.return_cover_plan (p_return_id, p_ids, p_delivery, p_cap)) AS e (value)
 $$;
 
 -- Money already with the buyer pays the delivery that goes back with the rows named
@@ -15019,8 +14884,7 @@ CREATE OR REPLACE FUNCTION cartlify.write_return_cover (
   p_return_id integer,
   p_ids integer[],
   p_delivery numeric,
-  p_cap numeric,
-  p_needs jsonb DEFAULT NULL
+  p_cap numeric
 ) RETURNS jsonb LANGUAGE plpgsql
 SET
   search_path = cartlify,
@@ -15028,7 +14892,7 @@ SET
 DECLARE
   v_delivery numeric := COALESCE((
     SELECT SUM((e.value ->> 'amount')::numeric)
-    FROM jsonb_array_elements(cartlify.return_cover_plan (p_return_id, p_ids, p_delivery, p_cap, p_needs)) AS e (value)
+    FROM jsonb_array_elements(cartlify.return_cover_plan (p_return_id, p_ids, p_delivery, p_cap)) AS e (value)
   ), 0);
 BEGIN
   IF v_delivery > 0 THEN
@@ -15210,14 +15074,6 @@ BEGIN
 END;
 $$;
 
-DROP FUNCTION IF EXISTS cartlify.order_money_overpaid (integer);
-
-DROP FUNCTION IF EXISTS cartlify.record_overpaid_received (integer, numeric, cartlify."OutsideMethod", text, timestamp without time zone);
-
-DROP FUNCTION IF EXISTS cartlify.lose_overpaid (integer);
-
-DROP FUNCTION IF EXISTS cartlify.keep_return_goods (integer, jsonb);
-
 -- The delivery that really went back with a statement of the order: the sum of the delivery lines
 -- of the transfers that were sent (not the ones in transit, not the ones that failed before they
 -- were sent) and of the money sent outside the app, as a price. Internal step.
@@ -15355,12 +15211,10 @@ DECLARE
   v_last       integer;
   v_money_ids  integer[] := ARRAY[]::integer[];
   v_rest       numeric;
-  v_part       record;
   v_base       jsonb;
   v_way        numeric := 0;
   v_needs      jsonb;
   v_short      numeric;
-  v_k          integer;
   v_upto       numeric;
   v_take       numeric;
   v_lines      jsonb;
@@ -15744,7 +15598,7 @@ BEGIN
   END IF;
 
   -- money that already reached the buyer another way and is tied to this statement is used first
-  v_cover := cartlify.cover_return_rows (p_return_id, v_ids, v_delivery, v_sum, v_needs);
+  v_cover := cartlify.cover_return_rows (p_return_id, v_ids, v_delivery, v_sum);
   v_net := v_sum + v_way - v_cover;
 
   -- the payment holds the goods first, of this statement and of the other statements of the order
@@ -15773,9 +15627,9 @@ BEGIN
       EXIT WHEN v_short <= 0;
 
       v_rest := (v_needs ->> v_ids[v_k]::text)::numeric;
-      v_upto := cartlify.cover_return_rows (p_return_id, v_ids[1:v_k], 0, v_sum, v_needs)
+      v_upto := cartlify.cover_return_rows (p_return_id, v_ids[1:v_k], 0, v_sum)
         - CASE
-          WHEN v_k > 1 THEN cartlify.cover_return_rows (p_return_id, v_ids[1:v_k - 1], 0, v_sum, v_needs)
+          WHEN v_k > 1 THEN cartlify.cover_return_rows (p_return_id, v_ids[1:v_k - 1], 0, v_sum)
           ELSE 0
         END;
       v_take := LEAST(GREATEST(v_rest - v_upto, 0), v_short);
@@ -15802,7 +15656,7 @@ BEGIN
     SELECT COALESCE(SUM((v_needs ->> x::text)::numeric), 0) INTO v_goods FROM unnest(v_ids) AS x;
 
     v_sum := v_goods + v_delivery;
-    v_cover := cartlify.cover_return_rows (p_return_id, v_ids, v_delivery, v_sum, v_needs);
+    v_cover := cartlify.cover_return_rows (p_return_id, v_ids, v_delivery, v_sum);
     v_net := v_sum - v_cover;
   END IF;
 
@@ -15827,7 +15681,7 @@ BEGIN
   );
 
   -- the money already with the buyer pays first, in the rows; the lines are what the transfer sends
-  v_paid := cartlify.write_return_cover (p_return_id, v_ids, v_delivery, v_sum, v_needs);
+  v_paid := cartlify.write_return_cover (p_return_id, v_ids, v_delivery, v_sum);
   v_own := (
     SELECT COALESCE(jsonb_object_agg(x.id::text, x.own), '{}'::jsonb)
     FROM (
@@ -16013,8 +15867,6 @@ DECLARE
   v_left       numeric;
   v_sum        numeric;
   v_cover      numeric := 0;
-  v_rest       numeric;
-  v_part       record;
   v_last       integer;
   v_money_ids  integer[] := ARRAY[]::integer[];
   v_needs      jsonb;
@@ -16212,7 +16064,7 @@ BEGIN
 
   -- money that already reached the buyer another way and is tied to this statement is used first:
   -- only the rest went outside the app
-  v_cover := cartlify.cover_return_rows (p_return_id, v_ids, v_delivery, v_sum - v_way, v_needs);
+  v_cover := cartlify.cover_return_rows (p_return_id, v_ids, v_delivery, v_sum - v_way);
 
   v_base := jsonb_build_object(
     'event', 'money.outside',
@@ -16228,7 +16080,7 @@ BEGIN
   );
 
   -- the money already with the buyer pays first, in the rows; the lines are what went outside
-  v_paid := cartlify.write_return_cover (p_return_id, v_ids, v_delivery, v_sum - v_way, v_needs);
+  v_paid := cartlify.write_return_cover (p_return_id, v_ids, v_delivery, v_sum - v_way);
   v_own := (
     SELECT COALESCE(jsonb_object_agg(x.id::text, x.own), '{}'::jsonb)
     FROM (
@@ -16488,12 +16340,6 @@ CREATE TRIGGER trg_order_shipments_touch_return
 AFTER INSERT OR UPDATE ON cartlify.order_shipments FOR EACH ROW
 WHEN (NEW."returnId" IS NOT NULL)
 EXECUTE FUNCTION cartlify.order_shipments_touch_return ();
-
--- TEMPORARY: the guard and the stamp of the table of the parcels back, which the parcels of the order
--- replaced (its rows went with the table); remove once dev and prod match the reference
-DROP FUNCTION IF EXISTS cartlify.return_shipments_update_columns ();
-
-DROP FUNCTION IF EXISTS cartlify.return_shipments_before_update ();
 
 -- Records a parcel the shop paid to carry the goods of a statement back from the buyer (a parcel to
 -- the shop of the parcels of the order), and returns its id. One parcel to the shop a statement
@@ -17299,12 +17145,6 @@ BEGIN
   RETURN NEW;
 END;
 $$;
-
--- TEMPORARY: the trigger and the function of the right of the newsletters alone, which the trigger
--- of both rights replaced; remove once dev and prod match the reference of the structure
-DROP TRIGGER IF EXISTS trg_users_clear_newsletter_manager ON cartlify.users;
-
-DROP FUNCTION IF EXISTS cartlify.users_clear_newsletter_manager ();
 
 DROP TRIGGER IF EXISTS trg_users_clear_admin_rights ON cartlify.users;
 
@@ -18228,6 +18068,10 @@ BEGIN
 END;
 $$;
 
+-- TEMPORARY: the same with the address and the browser of the request, which it never kept; remove
+-- once dev and prod match the reference
+DROP FUNCTION IF EXISTS cartlify.newsletter_not_me (text, text, text);
+
 -- The second button of the same mail, "this was not me, do not send more": p_confirm_hash is the
 -- sha256 of the same token, which works for as long as the confirmation does. The HMAC of the
 -- address goes to the blocklist as the person's own entry (an entry that exists stays), and the
@@ -18239,11 +18083,7 @@ $$;
 -- and newsletter_block_add, so a request of the address made at the same time is answered with
 -- nothing, not given a new request beside the entry), then reads the request again with its row
 -- locked, since another step may have changed it while this one waited.
-CREATE OR REPLACE FUNCTION cartlify.newsletter_not_me (
-  p_confirm_hash text,
-  p_ip text,
-  p_user_agent text
-) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+CREATE OR REPLACE FUNCTION cartlify.newsletter_not_me (p_confirm_hash text) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
 SET
   search_path = cartlify,
   pg_temp AS $$

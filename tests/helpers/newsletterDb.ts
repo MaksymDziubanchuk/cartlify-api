@@ -19,8 +19,6 @@ export const utc = (offsetMs = 0) => new Date(Date.now() + offsetMs).toISOString
 
 export type SubscriptionStatus =
   'pending' | 'active' | 'paused_complaint' | 'stopped_bounce' | 'ended';
-export type CampaignStatus =
-  'draft' | 'scheduled' | 'sending' | 'finished' | 'cancelled' | 'stopped';
 
 export type SubscriptionOpts = {
   email?: string;

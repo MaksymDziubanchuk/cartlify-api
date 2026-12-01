@@ -14,6 +14,8 @@ export * from './variantChange.helper.js';
 
 export * from './variantValues.helper.js';
 
+export * from './variantAcceptance.helper.js';
+
 export * from './variantCardAttributes.helper.js';
 
 export * from './productCard.helper.js';
@@ -33,6 +35,8 @@ export * from './productSaleSteps.helper.js';
 export * from './reviews.helpers.js';
 
 export * from './products.helpers.js';
+
+export * from './productListInput.helper.js';
 
 export * from './getAllProducts.helper.js';
 

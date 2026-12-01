@@ -42,10 +42,6 @@ import type {
   DeleteProductReviewParamsDto,
   DeleteProductReviewDto,
   DeleteProductReviewResponseDto,
-  UpdateProductCategoryParamsDto,
-  UpdateProductCategoryBodyDto,
-  UpdateProductCategoryDto,
-  UpdateProductCategoryResponseDto,
   ReceiveStockDto,
   ReceiveStockResponseDto,
   WriteOffStockDto,
@@ -57,10 +53,6 @@ import type {
   ProductSalesBodyDto,
   ProductSalesResponseDto,
   RestoreProductParamsDto,
-  PriceHistoryDto,
-  PriceHistoryParamsDto,
-  PriceHistoryQueryDto,
-  PriceHistoryResponseDto,
   UpdateProductsTaxBodyDto,
   UpdateProductsTaxResponseDto,
 } from 'types/dto/products.dto.js';
@@ -643,24 +635,6 @@ const deleteProductReview: ControllerRouter<
   return reply.code(200).send(result);
 };
 
-const patchProductCategory: ControllerRouter<
-  UpdateProductCategoryParamsDto,
-  UpdateProductCategoryBodyDto,
-  {},
-  UpdateProductCategoryResponseDto
-> = async (req, reply) => {
-  const productId = Number(req.params.productId);
-  const { categoryId } = req.body;
-  const { id: actorId, role: actorRole } = req.user as User;
-
-  const args = pickDefined<UpdateProductCategoryDto>(
-    { productId, categoryId, actorId, actorRole },
-    {},
-  );
-  const result = await productServices.updateProductCategory(args);
-  return reply.code(200).send(result);
-};
-
 // sales of many variants at once: a sale for each variant or product, or one for a category
 const postProductSales: ControllerRouter<
   {},
@@ -684,24 +658,6 @@ const getProductSuggestions: ControllerRouter<
   const { id: actorId, role: actorRole } = req.user as User;
 
   const result = await productServices.findSuggestions({ text: req.query.q, actorId, actorRole });
-  return reply.code(200).send(result);
-};
-
-// the history of the price of the variants of a product, for admin and root
-const getPriceHistory: ControllerRouter<
-  PriceHistoryParamsDto,
-  {},
-  PriceHistoryQueryDto,
-  PriceHistoryResponseDto
-> = async (req, reply) => {
-  const { id: actorId, role: actorRole } = req.user as User;
-
-  const result = await productServices.findPriceHistory(
-    pickDefined<PriceHistoryDto>(
-      { productId: Number(req.params.productId), actorId, actorRole },
-      { variantId: req.query.variantId, limit: req.query.limit, cursor: req.query.cursor },
-    ),
-  );
   return reply.code(200).send(result);
 };
 
@@ -754,7 +710,6 @@ export const productController = {
   getCatalogFilters,
   getProductById,
   restoreProduct,
-  getPriceHistory,
   getProductReviews,
   postProduct,
   postProductReview,
@@ -766,7 +721,6 @@ export const productController = {
   updateProductsTax: updateProductsTaxController,
   deleteProductById,
   deleteProductReview,
-  patchProductCategory,
   postStockDelivery,
   postStockWriteOff,
 };

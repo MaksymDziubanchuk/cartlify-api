@@ -3,14 +3,12 @@ import { findById, findVariant } from './services/getProductById.service.js';
 import { findSuggestions } from './services/getProductSuggestions.service.js';
 import { findCatalogFilters } from './services/getCatalogFilters.service.js';
 import { restoreProduct } from './services/restoreProduct.service.js';
-import { findPriceHistory } from './services/priceHistory.service.js';
 import { createProduct } from './services/createProduct.service.js';
 import { updateProduct } from './services/updateProduct.service.js';
 import { updateProductsBatch } from './services/updateProductsBatch.service.js';
 import { setProductSale } from './services/setProductSale.service.js';
 import { setProductSales } from './services/setProductSales.service.js';
 import { updateProductsBulkPrice } from './services/updateProductsBulkPrice.service.js';
-import { updateProductCategory } from './services/updateCategory.service.js';
 import { createReview } from './services/createReview.service.js';
 import { findReviews } from './services/findReviews.service.js';
 import { deleteProductReview } from './services/deleteReview.service.js';
@@ -42,7 +40,6 @@ export const productServices = {
   uploadGallery,
   deleteGalleryImage,
   restoreProduct,
-  findPriceHistory,
   findReviews,
   createProduct,
   createReview,
@@ -53,7 +50,6 @@ export const productServices = {
   updateProductsBulkPrice,
   deleteProductById,
   deleteProductReview,
-  updateProductCategory,
   receiveStock,
   writeOffStock,
 };

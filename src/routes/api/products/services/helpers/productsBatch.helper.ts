@@ -20,10 +20,6 @@ const refusalOf = (err: AppError, products: Array<Record<string, unknown>>) =>
     cause: err,
   });
 
-// the refusal of one product, with its status and its code
-export const refusalOfProduct = (productId: number, err: AppError): AppError =>
-  refusalOf(err, [productOf(productId, err)]);
-
 // a check of each item in its order, every item checked: the results in the order of the items,
 // or the refusal of the code of the first item refused with every item refused with it. An error
 // that is no refusal of the app goes through as it is
@@ -57,8 +53,8 @@ export async function refuseTogether<T, R>(
   return results;
 }
 
-// the products given more than once, each once, in the order they first come back
-export function repeatedProductIds(ids: readonly number[]): number[] {
+// the ids given more than once, each once, in the order they first come back
+export function repeatedIds(ids: readonly number[]): number[] {
   const seen = new Set<number>();
   const repeated = new Set<number>();
   for (const id of ids) {

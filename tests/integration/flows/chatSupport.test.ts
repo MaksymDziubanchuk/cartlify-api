@@ -8,6 +8,7 @@ import { startApp, stopApp } from '../../helpers/app.js';
 import { chatBotDriver } from '../../helpers/chatBot.js';
 import { closeChatSockets, openChatSocket } from '../../helpers/chatSocket.js';
 import { getCsrf, type Csrf } from '../../helpers/csrf.js';
+import { openCurrentChat } from '../../helpers/currentChat.js';
 import { closeSessions } from '../../helpers/factories.js';
 import { takeLogs } from '../../helpers/logs.js';
 import { answerAsModel, modelResponse, plainAnswer, stopModel } from '../../helpers/openai.js';
@@ -79,6 +80,8 @@ describe('the help of the chat', () => {
     expect((opened.json().messages as Message[]).map(({ content }) => content)).toContain(
       'Order 5, the glass is cracked',
     );
+    const read = await j.post(admin.admin, `/api/chat/admin/threads/${chat.threadId}/read`);
+    expect(read.json().thread).toMatchObject({ unreadCount: 0, adminRequestedAt: null });
     await admin.socket.join(chat.threadId);
     admin.socket.send({
       type: 'message:send',
@@ -132,7 +135,10 @@ describe('the help of the chat', () => {
     expect(file.body).not.toContain('A new lamp goes out');
 
     // the next chat is a new one with the assistant, greeted as a new chat is
-    const next = await j.get(chat.user, '/api/chat/thread/current');
+    const none = await j.get(chat.user, '/api/chat/thread/current');
+    expect(none.statusCode).toBe(404);
+    const next = await j.post(chat.user, '/api/chat/thread/current');
+    expect(next.statusCode).toBe(200);
     expect(next.json().thread).toMatchObject({ type: 'bot', status: 'open' });
     expect(next.json().thread.id).not.toBe(chat.threadId);
     expect((next.json().messages as Message[]).map(({ senderType }) => senderType)).toEqual([
@@ -215,11 +221,7 @@ describe('the help of the chat', () => {
 
   it('a guest talks to the bot in the widget and reads the talk', async () => {
     const guest = `guestId=${crypto.randomUUID()}`;
-    const guestChat = await app.inject({
-      method: 'GET',
-      url: '/api/chat/thread/current',
-      headers: { cookie: guest },
-    });
+    const guestChat = await openCurrentChat(app, guest, { csrf });
     const guestThread = guestChat.json().thread.id as string;
     const socket = await openChatSocket(app, { cookie: guest });
     await socket.join(guestThread);

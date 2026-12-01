@@ -24,6 +24,7 @@ import { startApp, stopApp } from '../../../helpers/app.js';
 import { chatBotDriver, type Chat } from '../../../helpers/chatBot.js';
 import { closeChatSockets } from '../../../helpers/chatSocket.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
+import { openCurrentChat } from '../../../helpers/currentChat.js';
 import {
   closeSessions,
   createChatThread,
@@ -113,6 +114,13 @@ const putMark = async (threadId: string) =>
   (await getRedis()).set(markKeyOf(threadId), '1', { EX: ADMIN_CALL_TTL_SECONDS });
 
 // ---- the api ----
+
+const openedBy = async (cookie: string) => {
+  const res = await openCurrentChat(app, cookie, { csrf });
+  expect(res.statusCode).toBe(200);
+
+  return res.json();
+};
 
 const currentOf = async (cookie: string) => {
   const res = await app.inject({
@@ -342,15 +350,15 @@ describe('GET /api/chat/thread/current: adminCallAvailable', () => {
     const user = await createUser();
     userIds.push(user.id);
 
-    expect((await currentOf(accessCookie(user))).adminCallAvailable).toBe(false);
-    expect((await currentOf(`guestId=${randomUUID()}`)).adminCallAvailable).toBe(false);
+    expect((await openedBy(accessCookie(user))).adminCallAvailable).toBe(false);
+    expect((await openedBy(`guestId=${randomUUID()}`)).adminCallAvailable).toBe(false);
   });
 
   it('is true while the chat has the mark, and false once it is gone', async () => {
     const user = await createUser();
     userIds.push(user.id);
     const cookie = accessCookie(user);
-    const threadId = (await currentOf(cookie)).thread.id as string;
+    const threadId = (await openedBy(cookie)).thread.id as string;
 
     await putMark(threadId);
     expect((await currentOf(cookie)).adminCallAvailable).toBe(true);
@@ -364,7 +372,7 @@ describe('GET /api/chat/thread/current: adminCallAvailable', () => {
     const user = await createUser();
     userIds.push(user.id);
     const cookie = accessCookie(user);
-    const threadId = (await currentOf(cookie)).thread.id as string;
+    const threadId = (await openedBy(cookie)).thread.id as string;
     await putMark(threadId);
     await (await getRedis()).expire(markKeyOf(threadId), 1);
 
@@ -390,7 +398,7 @@ describe('GET /api/chat/thread/current: adminCallAvailable', () => {
     const user = await createUser();
     userIds.push(user.id);
     const cookie = accessCookie(user);
-    const threadId = (await currentOf(cookie)).thread.id as string;
+    const threadId = (await openedBy(cookie)).thread.id as string;
     await putMark(threadId);
     jest
       .spyOn(await getRedis(), 'exists')

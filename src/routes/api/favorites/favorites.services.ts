@@ -2,7 +2,7 @@ import { getPgMessage, prisma } from '@db/client.js';
 import { setActorContext } from '@db/dbContext.service.js';
 import { Prisma } from '@prisma/client';
 import { assertLimit } from '@helpers/assertLimit.js';
-import { decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
+import { cursorDate, decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
 import {
   mapProductListPart,
   productResponseSelect,
@@ -37,18 +37,7 @@ async function findFavorites(dto: FindFavoritesDto): Promise<GetFavoritesRespons
   // decode and validate keyset cursor payload
   const cRaw = cursor ? decodeCursor(cursor) : undefined;
 
-  const c =
-    cRaw && typeof cRaw.v === 'string' && cRaw.v.length
-      ? (() => {
-          const d = new Date(cRaw.v);
-          if (Number.isNaN(d.getTime())) throw new BadRequestError('CURSOR_INVALID');
-          return { id: cRaw.id, createdAt: d };
-        })()
-      : cRaw
-        ? (() => {
-            throw new BadRequestError('CURSOR_INVALID');
-          })()
-        : undefined;
+  const c = cRaw ? { id: cRaw.id, createdAt: cursorDate(cRaw.v) } : undefined;
 
   // build keyset window for createdAt desc + id desc
   const cursorWhere = c

@@ -7,7 +7,7 @@ import { BadRequestError } from '@utils/errors.js';
 import type { AuditEvent, WrittenEvent } from './journalEvents.js';
 
 import env from './env.js';
-import { isDeliveryMethodName, type DeliveryMethodName } from './deliveryMethods.js';
+import type { DeliveryMethodName } from './deliveryMethods.js';
 import type { DeliverySender, DeliveryZone } from './deliveryZones.js';
 
 import type { UserId } from 'types/ids.js';
@@ -646,5 +646,3 @@ export async function writeShopLogo(args: {
   });
   return { settings, oldLogoPublicId: previous.logoPublicId };
 }
-
-export { isDeliveryMethodName };
