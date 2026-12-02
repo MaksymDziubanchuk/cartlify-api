@@ -1,0 +1,50 @@
+name: CI — Audit
+
+# known vulnerabilities of high level and above in the packages the server runs with (npm audit
+# --omit=dev: the development tools stay out). Apart from the tests, so a red audit stops none of
+# them. Every day too, on main (the default branch, where github runs a schedule): a vulnerability
+# published after the last push turns it red and github mails the owner of the repo
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+  pull_request:
+    branches:
+      - develop
+      - main
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+# a newer push to the same branch makes the older run pointless
+concurrency:
+  group: ci-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # npm audit reads package-lock.json, nothing is installed; the npm of node 24 is the one
+      # the project takes (engines in package.json)
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Audit server dependencies
+        run: npm audit --omit=dev --audit-level=high

@@ -1,4 +1,7 @@
-# weekly pull requests with updates into develop, where tests.yml checks them
+# weekly pull requests with updates into develop, where the CI workflows (ci-*.yml) check them.
+# Security updates as pull requests stay off (Settings -> Code security): they go into main, past
+# develop. The alerts are on: the fix of one comes here with the weekly updates, and the daily
+# audit (ci-audit.yml) is red meanwhile when the vulnerability is high
 version: 2
 updates:
   - package-ecosystem: npm
@@ -6,6 +9,10 @@ updates:
     target-branch: develop
     schedule:
       interval: weekly
+    # an update waits 7 days after its release: a broken or a hijacked version is usually pulled by
+    # then
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       # one pull request for the small updates, every major update on its own
@@ -26,8 +33,12 @@ updates:
     # a package with an install script in allowScripts (package.json) needs
     # npm install-scripts approve <package> after its update
 
+  # the actions are pinned by the commit of their release (zizmor, ci-workflows.yml), dependabot
+  # moves the commit and the version in the comment next to it together
   - package-ecosystem: github-actions
     directory: /
     target-branch: develop
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7

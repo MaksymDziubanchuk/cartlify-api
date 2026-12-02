@@ -10,8 +10,8 @@
 ## 1. Clone and install
 
 ```bash
-git clone https://github.com/MaksymDziubanchuk/Cartlify.git
-cd Cartlify
+git clone https://github.com/MaksymDziubanchuk/cartlify-api.git
+cd cartlify-api
 # the exact versions of package-lock.json; its postinstall generates the Prisma client
 npm ci
 ```

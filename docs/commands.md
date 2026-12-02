@@ -146,6 +146,7 @@ npm test -- --workers=1
 # (pg 8; pg 9 refuses the statement). tests/setup/integration.driver.ts fails the test that got
 # the notice, so a place of this kind is found by the test that runs it
 
+# on GitHub the same parts and services run by hand: Actions -> CI — Tests (manual) -> Run workflow (docs/ci.md)
 # external services answer from mocks unless the run names them (the Services checkboxes,
 # or service:<name>). Real SendGrid takes SENDGRID_API_TEST_KEY and EMAIL_FROM, an address of the
 # authenticated domain, from .env (never SENDGRID_API_KEY); the name and the reply address of the
