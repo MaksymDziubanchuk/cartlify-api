@@ -279,6 +279,13 @@ function isStripeResourceMissing(err: unknown): boolean {
   );
 }
 
+// the words of a refusal as stripe sent them: from 23.2.0 the sdk puts the id of the request before
+// the message of its error ([req_...] ...), the answer of stripe itself is in raw
+function stripeWordsOf(err: unknown): string {
+  const e = err as { message?: unknown; raw?: { message?: unknown } } | null;
+  return String(e?.raw?.message ?? e?.message ?? '');
+}
+
 // whether the page is one the app opened for an order: the same stripe account may hold pages of
 // other tools (a dev server, the stripe cli), the app leaves those and their money alone
 function isOrderCheckoutSession(session: Stripe.Checkout.Session): boolean {
@@ -561,6 +568,7 @@ export {
   isStripeResourceMissing,
   isStripeUnavailable,
   paymentPageReadingOf,
+  stripeWordsOf,
   readCheckoutSessionStatus,
   readStripePaidPage,
   buildCheckoutIdempotencyKey,

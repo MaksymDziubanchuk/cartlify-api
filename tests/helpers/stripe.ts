@@ -334,14 +334,17 @@ export async function tryCardOnPage(
     }
     return null;
   } catch (err) {
-    const e = err as Stripe.errors.StripeError & { raw?: { decline_code?: string } };
+    const e = err as Stripe.errors.StripeError & {
+      raw?: { decline_code?: string; message?: string };
+    };
     if (e.type !== 'StripeCardError') throw stripeFailure(err, 'pay the page');
     return {
       statusCode: e.statusCode ?? 0,
       type: e.type,
       code: e.code ?? '',
       declineCode: e.raw?.decline_code ?? '',
-      message: e.message,
+      // the words of Stripe, without the id of the request the sdk puts before them
+      message: e.raw?.message ?? e.message,
     };
   }
 }
