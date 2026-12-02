@@ -1,0 +1,93 @@
+name: CI — DAST
+
+# a passive scan of the running server by OWASP ZAP (zap-baseline.py, Apache-2.0): the server of
+# this commit is built and started here, on the runner, with the docker test database
+# (npm run db:test:up) and the synthetic settings of the tests (.github/scripts/dast-app.mjs), so
+# no secret is here and no real service is called with a key of an account. Dev and prod are never
+# scanned. ZAP takes the routes from the OpenAPI document (.zap/hooks.py, one request to each,
+# without a login), spiders the Swagger page and only looks at the answers: no attack, no active
+# scan. The rules are in .zap/rules.tsv: a new kind of finding turns the check red, the findings
+# known before stay warnings. The report is the artifact zap-report. Not a required check
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+  pull_request:
+    branches:
+      - develop
+      - main
+  workflow_dispatch:
+
+permissions: {}
+
+# a newer push to the same branch makes the older run pointless
+concurrency:
+  group: ci-dast-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dast:
+    name: DAST
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      # postinstall in package.json generates the prisma client
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Build the test database
+        run: npm run db:test:up
+
+      - name: Start the server
+        run: |
+          node .github/scripts/dast-app.mjs 4000 > dast-app.log 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -fsS -o /dev/null http://127.0.0.1:4000/health/; then exit 0; fi
+            sleep 1
+          done
+          echo "the server did not start"
+          tail -n 50 dast-app.log
+          exit 1
+
+      # ZAP 2.17.1 (ghcr.io/zaproxy/zaproxy:stable of 29.11.2026, pinned by digest); it runs as its
+      # own user, so it writes to a folder of its own. -I: warnings do not fail, the rules marked
+      # FAIL in .zap/rules.tsv do
+      - name: Passive scan
+        run: |
+          mkdir -p zap
+          cp .zap/hooks.py .zap/rules.tsv zap/
+          chmod a+rwx zap
+          docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c \
+            zap-baseline.py -t http://localhost:4000/documentation -c rules.tsv -I \
+            --hook=/zap/wrk/hooks.py -r report.html -J report.json
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zap-report
+          path: |
+            zap/report.html
+            zap/report.json
+            dast-app.log
+          if-no-files-found: ignore

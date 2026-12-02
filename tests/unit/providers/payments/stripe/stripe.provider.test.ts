@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
 
-import type Stripe from 'stripe';
+import Stripe from 'stripe';
 
 import { rejectedBy } from '../../../../helpers/errors.js';
 import { importWithEnv } from '../../../../helpers/freshImport.js';
@@ -55,10 +55,14 @@ const missing = (message: string) =>
   });
 
 // a refusal of the request itself, with the code stripe gives it
+// a refusal the way the sdk makes it: from stripe 23.2.0 its message starts with the id of the
+// request ([req_...] ...), the words of stripe stay in raw
 const refusal = (message: string, code?: string, param?: string) =>
-  Object.assign(new Error(message), {
-    type: 'StripeInvalidRequestError',
+  new Stripe.errors.StripeInvalidRequestError({
+    type: 'invalid_request_error',
+    message,
     statusCode: 400,
+    requestId: 'req_test_1',
     ...(code ? { code } : {}),
     ...(param ? { param } : {}),
   });

@@ -114,7 +114,8 @@ async function refusalOf(request: Promise<unknown>) {
     statusCode: err.statusCode,
     code: err.code,
     param: err.param,
-    message: err.message,
+    // the words of Stripe: the sdk puts the id of the request before its message (stripe 23.2.0)
+    message: (err.raw as { message?: string }).message,
   };
 }
 
