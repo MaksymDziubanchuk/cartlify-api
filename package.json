@@ -53,6 +53,7 @@
     "@fastify/websocket": "^11.3.8",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
+    "@wordpress/escape-html": "^4.2.0",
     "ajv": "^8.20.0",
     "bcrypt": "^6.0.0",
     "cloudinary": "^2.11.0",
