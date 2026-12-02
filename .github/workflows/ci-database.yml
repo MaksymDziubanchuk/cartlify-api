@@ -1,12 +1,17 @@
-name: DB — check structure against reference
+name: CI — Database
 
-# read-only: compares a database with db/tools/structure_snapshot.txt and checks
-# that every prisma migration is applied
-# - runs on every pull request into main against PROD: red means the prod database
-#   is behind the code, run the scripts and migrations on prod first, then re-run this check
-# - manual run for dev or prod, for example after a script was run by hand through psql
+# read-only: compares a database with db/tools/structure_snapshot.txt and checks that every prisma
+# migration is applied
+# - every push into develop, against DEV: red means the dev database is behind the code; the order
+#   stays the database of dev first, then the commits
+# - every pull request into main, against PROD: red means the prod database is behind the code, run
+#   the scripts and migrations on prod first, then re-run this check
+# - a manual run for dev or prod, for example after a script was run by hand through psql
 
 on:
+  push:
+    branches:
+      - develop
   pull_request:
     branches:
       - main
@@ -20,22 +25,27 @@ on:
           - dev
           - prod
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
-  check_structure:
+  database:
+    name: Database
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
 
-    # a pull request has no inputs and always checks prod
+    # a manual run checks the database it is given, a push into develop dev, a pull request prod
     env:
-      TARGET_DB: ${{ inputs.target_db || 'prod' }}
+      TARGET_DB: ${{ inputs.target_db || (github.event_name == 'push' && 'dev') || 'prod' }}
 
     steps:
       # get repo files so runner can access the reference and the snapshot script; nothing
       # connects before the masking
       - name: Checkout repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # the repo is public and so are its logs: prisma prints parts of a database address,
       # github hides only whole secrets; every part is masked before anything connects
@@ -45,7 +55,7 @@ jobs:
         run: bash .github/scripts/mask-db-urls.sh
 
       - name: Setup Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: npm

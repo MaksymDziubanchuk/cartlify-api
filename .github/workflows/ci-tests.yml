@@ -1,0 +1,112 @@
+name: CI — Tests
+
+# unit and integration tests in three groups at once, each group on its own runner with its own
+# docker test database (npm test builds it there from docker-compose.test.yml); no real database is
+# touched. The parts of each group are in .github/test-groups.json, balanced by the time their files
+# take; the job "Test groups" fails when a file jest runs is in no group or in more than one (a new
+# folder of tests is in none until it is added). Every service answers from its mock and no secret
+# reaches these jobs. Each group uploads the coverage of its own files (coverage-<group>).
+# The parts with real services run by hand: ci-tests-manual.yml
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+  pull_request:
+    branches:
+      - develop
+      - main
+
+permissions: {}
+
+# a newer push to the same branch makes the older run pointless
+concurrency:
+  group: ci-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  groups:
+    name: Test groups
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      # jest only lists the files, nothing is generated or built
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Check every test file is in exactly one group
+        run: node .github/scripts/test-groups.mjs check
+
+  tests:
+    name: Tests ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    # a group takes about 10 minutes here with the database built (02.12.2026); the limit leaves
+    # room for a slower runner and for the tests to come
+    timeout-minutes: 45
+    permissions:
+      contents: read
+
+    strategy:
+      # every group runs to its end, a failure in one tells nothing of the others
+      fail-fast: false
+      matrix:
+        group: ['1', '2', '3']
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      # postinstall in package.json generates the prisma client
+      - name: Install dependencies
+        run: npm ci
+
+      # the files jest transformed in an earlier run of the group (jest.config.js, cacheDirectory);
+      # npm ci empties node_modules, so it comes back after the install. A file that changed is
+      # transformed again, jest checks the content of each one
+      - name: Restore the jest cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules/.cache/jest
+          key: jest-${{ runner.os }}-${{ matrix.group }}-${{ hashFiles('package-lock.json', 'jest.config.js', 'tsconfig*.json') }}-${{ github.sha }}
+          restore-keys: |
+            jest-${{ runner.os }}-${{ matrix.group }}-${{ hashFiles('package-lock.json', 'jest.config.js', 'tsconfig*.json') }}-
+
+      # no terminal here: the launcher runs the parts it is given with every service from its mock
+      - name: Run tests
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          parts="$(node .github/scripts/test-groups.mjs parts "$GROUP")"
+          # shellcheck disable=SC2086 # the parts are words of their own
+          npm test -- $parts
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.group }}
+          path: tests/coverage/lcov-report
+          if-no-files-found: ignore

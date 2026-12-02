@@ -1,0 +1,66 @@
+name: CI — Code
+
+# the types, lint and the build of the server, apart from the tests (ci-tests.yml): a type error or an
+# import the build left shows up here in minutes, and the tests run all the same
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+  pull_request:
+    branches:
+      - develop
+      - main
+
+permissions: {}
+
+# a newer push to the same branch makes the older run pointless
+concurrency:
+  group: ci-code-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  code:
+    name: Code
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      # postinstall in package.json generates the prisma client
+      - name: Install dependencies
+        run: npm ci
+
+      # the tests only transpile (isolatedModules), a type error would reach main and break only
+      # the build on railway
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build
+        run: npm run build
+
+      # node runs the built server (npm start): an alias import the build left would not resolve.
+      # Under tsx such an import loaded a second copy of the module from src/
+      - name: Check the build has no alias imports
+        run: |
+          if grep -rElq "(from|import\()\s*['\"](@(services|middlewares|config|utils|routes|schemas|helpers|redis|db)/|types/)" dist; then
+            grep -rEl "(from|import\()\s*['\"](@(services|middlewares|config|utils|routes|schemas|helpers|redis|db)/|types/)" dist
+            echo "the build left alias imports in dist"
+            exit 1
+          fi

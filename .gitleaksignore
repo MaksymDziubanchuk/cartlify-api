@@ -1,0 +1,24 @@
+# findings of gitleaks (ci-secrets.yml) that are no secrets, by fingerprint: commit:file:rule:line,
+# no value. Checked 02.12.2026 over the whole history
+
+# a name in the code (an identifier next to the word linkedin)
+76e1692209a049412fdce84bd15115d92ec6d849:src/providers/identity/linkedin/linkedin.provider.ts:linkedin-client-secret:21
+d97805df013bf84f6acc607ba483a2208b3c9e2e:src/routes/api/auth/auth.controllers.ts:linkedin-client-secret:282
+d97805df013bf84f6acc607ba483a2208b3c9e2e:src/routes/api/auth/auth.services.ts:linkedin-client-secret:6
+261e06602ddf98f2c9913e6df5feec9636e5577f:src/routes/api/auth/auth.controllers.ts:linkedin-client-secret:282
+261e06602ddf98f2c9913e6df5feec9636e5577f:src/routes/api/auth/auth.services.ts:linkedin-client-secret:6
+
+# an example of a test or a schema
+0a603989cba03756db020b9e932f350a0f8248a3:tests/integration/api/newsletters/sendgridWebhook.test.ts:generic-api-key:627
+2b526441a05bec4e4d553b9dc6ba5312cda814d1:src/routes/api/newsletters/newsletters.schemas.ts:generic-api-key:11
+2b526441a05bec4e4d553b9dc6ba5312cda814d1:tests/unit/schemas/dto/newsletters.dtoSchemas.test.ts:generic-api-key:37
+
+# a made-up key of the tests
+d34176d95bc687717b5386dd69c50f6c927312ec:tests/setup/isolateEnv.ts:stripe-access-token:14
+c57241811865e0501b872bee05569dd3a832f57b:tests/setup/isolateEnv.ts:stripe-access-token:9
+
+# a session token of a local run, expired in 2026
+2afb1c3b67c4359fab00087fb1184bee685313db:cookies.txt:jwt:5
+2afb1c3b67c4359fab00087fb1184bee685313db:cookies.txt:jwt:6
+1aca0c04a8ec58260e8bcddd5d09b6cca47f6af0:cookies.txt:jwt:5
+1aca0c04a8ec58260e8bcddd5d09b6cca47f6af0:cookies.txt:jwt:6
