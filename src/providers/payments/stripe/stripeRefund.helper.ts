@@ -6,6 +6,7 @@ import {
   STRIPE_SCALE,
   isStripeResourceMissing,
   isStripeUnavailable,
+  stripeWordsOf,
 } from './stripeCheckout.helper.js';
 
 import type Stripe from 'stripe';
@@ -176,7 +177,6 @@ export async function refundStripePayment({
       type?: unknown;
       code?: unknown;
       param?: unknown;
-      message?: unknown;
       statusCode?: unknown;
     } | null;
 
@@ -192,7 +192,7 @@ export async function refundStripePayment({
         failure:
           REFUSALS[typeof e.code === 'string' ? e.code : ''] ??
           (e.code === undefined && e.param === 'amount' ? 'already_refunded' : 'unknown'),
-        failureText: String(e.message ?? '').slice(0, FAILURE_TEXT_MAX),
+        failureText: stripeWordsOf(err).slice(0, FAILURE_TEXT_MAX),
         bankReference: null,
       };
     }

@@ -759,8 +759,12 @@ export function startStripeMock(key: string): StripeMock {
       created,
       currency: payment.currency,
       enhanced_eligibility_types: [],
+      // null for an account without Smart Disputes (docs.stripe.com/changelog, 2026-10-28.endive)
+      intended_submission_method: null,
       evidence: {
         ...Object.fromEntries(EVIDENCE_FIELDS.map((field) => [field, null])),
+        // the evidence of an appeal, since 2026-10-28.endive; empty until the shop appeals
+        appeal: null,
         enhanced_evidence: {},
       },
       evidence_details: {
@@ -769,6 +773,8 @@ export function startStripeMock(key: string): StripeMock {
         has_evidence: false,
         past_due: false,
         submission_count: 0,
+        // how the evidence was submitted, since 2026-10-28.endive
+        submission_method: 'not_submitted',
       },
       is_charge_refundable: opening.refundable ?? (inquiry || method === 'paypal'),
       livemode: false,
@@ -852,6 +858,7 @@ export function startStripeMock(key: string): StripeMock {
     const submit = params.submit === 'true';
     if (submit) {
       dispute.evidence_details.submission_count += 1;
+      dispute.evidence_details.submission_method = 'manual';
       dispute.status =
         dispute.status === 'needs_response' ? 'under_review' : 'warning_under_review';
     }

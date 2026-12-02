@@ -5,6 +5,7 @@ import {
   amountOfCents,
   isStripeResourceMissing,
   isStripeUnavailable,
+  stripeWordsOf,
 } from './stripeCheckout.helper.js';
 
 import type Stripe from 'stripe';
@@ -137,11 +138,11 @@ export async function putStripeDisputeEvidence(
     const failure = disputeFailure(err, disputeId);
     if (failure !== err) throw failure;
 
-    const e = err as { type?: unknown; message?: unknown } | null;
+    const e = err as { type?: unknown } | null;
     if (e?.type === 'StripeInvalidRequestError') {
       return {
         status: 'refused',
-        refusalText: String(e.message ?? '').slice(0, REFUSAL_TEXT_MAX),
+        refusalText: stripeWordsOf(err).slice(0, REFUSAL_TEXT_MAX),
       };
     }
 
