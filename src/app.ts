@@ -109,7 +109,7 @@ app.register(cors, {
   methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'],
   exposedHeaders: ['content-disposition', 'retry-after'],
 });
-app.register(helmet);
+app.register(helmet, { xContentTypeOptions: false });
 
 // parse cookies
 app.register(fastifyCookie);
