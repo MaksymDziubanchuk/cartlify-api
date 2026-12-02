@@ -11,7 +11,7 @@ import {
   productBeforeUpdateSelect,
   readAdminCards,
   refuseTogether,
-  repeatedProductIds,
+  repeatedIds,
   writeProductUpdate,
 } from './helpers/index.js';
 
@@ -39,7 +39,7 @@ export async function updateProductsBatch({
 }: UpdateProductsBatchDto): Promise<UpdateProductsBatchResponseDto> {
   assertAdminActor(actorId, actorRole);
 
-  const repeated = repeatedProductIds(items.map(idOf));
+  const repeated = repeatedIds(items.map(idOf));
   if (repeated.length) throw new BadRequestError('PRODUCTS_REPEATED', { productIds: repeated });
 
   // the plan reads the fields of a change, the id of the product is no field of it

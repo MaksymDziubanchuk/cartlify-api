@@ -567,7 +567,7 @@ describe('the subscription of the account', () => {
       // a stranger asks for the address, and the owner of the mailbox answers "this was not me"
       const asked = requestArgs({ email: users.none.email });
       await requestAs(db, GUEST(), asked);
-      const blocked = await attemptAs(db, GUEST(), SQL.notMe, asked.confirmHash, IP, AGENT);
+      const blocked = await attemptAs(db, GUEST(), SQL.notMe, asked.confirmHash);
       expect(blocked).toEqual({ ok: true, rows: [{ done: true }] });
 
       const again = await requestAs(

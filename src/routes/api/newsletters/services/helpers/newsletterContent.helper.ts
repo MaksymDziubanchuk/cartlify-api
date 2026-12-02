@@ -63,10 +63,6 @@ export const emptyNewsletterContent = (): NewsletterContentDto => ({
   blocks: [],
 });
 
-// the languages that have a subject, in the order they were written
-export const languagesOfContent = (content: NewsletterContentInputDto): string[] =>
-  Object.keys(content.subject);
-
 // The languages of a stored content (the ones it has a subject in) that the shop does not answer in:
 // root turned them off after the text was written. The text stays in the campaign and does not go out
 // (nobody has the language any more, the sending takes the language of each person at the start), so

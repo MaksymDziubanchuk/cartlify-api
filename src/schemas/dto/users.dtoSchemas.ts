@@ -304,13 +304,8 @@ const usersUserResponseSchema = {
   ],
 } as const;
 
-const usersGetMeResponseSchema = {
-  $id: 'usersGetMeResponseSchema',
-  allOf: [{ $ref: 'usersUserResponseSchema#' }],
-} as const;
-
 // the profile of any user. A user gets id, the dates, the name and the avatar, no email (the own
-// one is in usersGetMeResponseSchema); an admin or root gets the fields marked so as well
+// one is in usersUserResponseSchema); an admin or root gets the fields marked so as well
 const usersGetByIdResponseSchema = {
   $id: 'usersGetByIdResponseSchema',
   type: 'object',
@@ -935,7 +930,6 @@ export const usersDtoSchemas = [
   usersGetByIdQuerySchema,
   usersUserResponseSchema,
   usersUserReviewResponseSchema,
-  usersGetMeResponseSchema,
   usersGetByIdResponseSchema,
   usersUpdateMeBodySchema,
   usersUpdateMeFormSchema,

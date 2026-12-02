@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 
-import { hashToken } from '@helpers/tokenHash.js';
 import {
   emailHmacOf,
   makeConfirmToken,
@@ -244,5 +243,3 @@ export async function forget(emails: string[]): Promise<void> {
 
   await removeSubscriptionRows(ids, emails.map(emailHmacOf));
 }
-
-export const hashOfToken = (token: string) => hashToken(token);

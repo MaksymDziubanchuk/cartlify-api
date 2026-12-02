@@ -125,7 +125,3 @@ export interface UploadedCategoryImage {
 export interface CategoryImageParamsDto {
   categoryId: IdParam;
 }
-
-export interface DeleteCategoryResponseDto {
-  message: string;
-}

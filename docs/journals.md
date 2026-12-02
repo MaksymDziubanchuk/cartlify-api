@@ -192,7 +192,8 @@ route that does not.
 
 Every change of the price of a variant and of its sales, with who made it.
 
-- Read by: admins and root (`GET /api/admin/price-log`, the history of the price of a product).
+- Read by: admins and root (`GET /api/admin/price-log`; `productId` gives the history of the price of a product, `variantId`
+  of a variant).
 - What goes with its old lines: the history of the prices. The lowest price of the 30 days before a
   sale (Omnibus) is read from this log from the line that tells the state those days began with:
   a term shorter than 30 days and the longest sale makes that price wrong.

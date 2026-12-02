@@ -9,14 +9,12 @@ import {
   closeSessions,
   createProduct,
   createUser,
-  createVariant,
   type TestUser,
 } from '../../../helpers/factories.js';
 
 // the admin log keeps the address and the browser of the request a line came from, the lines the
-// database functions write too; admin and root read it with filters (GET /api/admin/audit-log)
-// and the history of the price of a product (GET /api/products/:productId/price-history). Other
-// files write lines at the same time: a test looks only at the lines of its own actors
+// database functions write too; admin and root read it with filters (GET /api/admin/audit-log).
+// Other files write lines at the same time: a test looks only at the lines of its own actors
 
 let app: FastifyInstance;
 let csrf: Csrf;
@@ -377,155 +375,5 @@ describe('GET /api/admin/audit-log', () => {
 
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ errorCode: 'INVALID_STATS_PERIOD' });
-  });
-});
-
-describe('GET /api/products/:productId/price-history', () => {
-  const historyOf = (actor: TestUser, productId: number, query = '') =>
-    app.inject({
-      method: 'GET',
-      url: `/api/products/${productId}/price-history${query}`,
-      headers: { cookie: accessCookie(actor) },
-    });
-
-  it('lists the changes of the price, the newest first, with the variant and who made them', async () => {
-    const product = await createProduct({ price: 10, stock: 0 });
-    await patchPrice(admin, product, 12);
-    await patchPrice(other, product, 9);
-
-    const res = await historyOf(admin, product.id);
-
-    expect(res.statusCode).toBe(200);
-    expect(res.json().items).toEqual([
-      expect.objectContaining({
-        variant: {
-          id: product.variantId,
-          position: 1,
-          name: expect.any(String),
-          sku: null,
-        },
-        oldPrice: 12,
-        newPrice: 9,
-        mode: 'fixed',
-        value: -3,
-        endsAt: null,
-        event: 'price.set',
-        actor: expect.objectContaining({ id: other.id }),
-      }),
-      expect.objectContaining({
-        variant: expect.objectContaining({ id: product.variantId }),
-        oldPrice: 10,
-        newPrice: 12,
-        actor: expect.objectContaining({ id: admin.id }),
-      }),
-    ]);
-  });
-
-  // every variant of the product has a history of its own, the product lists them all
-  it('lists the changes of all the variants of the product, and of one when asked', async () => {
-    const product = await createProduct({ price: 10, stock: 0 });
-    const second = await createVariant(product.id, {
-      price: 50,
-      sku: `HIST-${Date.now()}`,
-      stock: 0,
-    });
-    await patchPrice(admin, product, 11);
-    await patchPrice(admin, { id: product.id, variantId: second.id }, 55);
-    await patchPrice(admin, product, 12);
-
-    const all = await historyOf(admin, product.id);
-    const ofSecond = await historyOf(admin, product.id, `?variantId=${second.id}`);
-
-    expect(all.statusCode).toBe(200);
-    expect(
-      all
-        .json()
-        .items.map((line: { variant: { id: number }; newPrice: number }) => [
-          line.variant.id,
-          line.newPrice,
-        ]),
-    ).toEqual([
-      [product.variantId, 12],
-      [second.id, 55],
-      [product.variantId, 11],
-    ]);
-    expect(ofSecond.statusCode).toBe(200);
-    expect(ofSecond.json().items).toEqual([
-      expect.objectContaining({
-        variant: expect.objectContaining({ id: second.id, position: 2 }),
-        oldPrice: 50,
-        newPrice: 55,
-      }),
-    ]);
-    expect(ofSecond.json().items[0].variant.sku).toMatch(/^HIST-/);
-  });
-
-  it('keeps the history of a product taken out of the catalog', async () => {
-    const product = await createProduct({ price: 10, stock: 0 });
-    await patchPrice(admin, product, 12);
-    await asAdmin((tx) =>
-      tx.product.update({ where: { id: product.id }, data: { deletedAt: new Date() } }),
-    );
-
-    const res = await historyOf(admin, product.id, `?variantId=${product.variantId}`);
-
-    expect(res.statusCode).toBe(200);
-    expect(res.json().items).toHaveLength(1);
-  });
-
-  it('goes page by page with its cursor', async () => {
-    const product = await createProduct({ price: 10, stock: 0 });
-    for (const price of [11, 12, 13]) await patchPrice(admin, product, price);
-
-    const first = await historyOf(admin, product.id, '?limit=2');
-    const second = await historyOf(admin, product.id, `?limit=2&cursor=${first.json().nextCursor}`);
-
-    expect(first.json().items.map((line: { newPrice: number }) => line.newPrice)).toEqual([13, 12]);
-    expect(second.json().items.map((line: { newPrice: number }) => line.newPrice)).toEqual([11]);
-    expect(second.json().nextCursor).toBeNull();
-  });
-
-  it('answers 404 for a product that does not exist', async () => {
-    const res = await historyOf(admin, 2_000_000_000);
-
-    expect(res.statusCode).toBe(404);
-    expect(res.json()).toMatchObject({ errorCode: 'PRODUCT_NOT_FOUND' });
-  });
-
-  it('answers 404 for a variant that is not a variant of the product', async () => {
-    const product = await createProduct({ price: 10, stock: 0 });
-    const stranger = await createProduct({ price: 10, stock: 0 });
-
-    const res = await historyOf(admin, product.id, `?variantId=${stranger.variantId}`);
-
-    expect(res.statusCode).toBe(404);
-    expect(res.json()).toMatchObject({ errorCode: 'VARIANT_NOT_FOUND' });
-  });
-
-  it.each([['?variantId=0'], ['?variantId=abc'], ['?limit=0']])('refuses %s', async (query) => {
-    const product = await createProduct({ price: 10, stock: 0 });
-
-    const res = await historyOf(admin, product.id, query);
-
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ errorCode: 'VALIDATION_ERROR' });
-  });
-
-  it('refuses a cursor of another list', async () => {
-    const product = await createProduct({ price: 10, stock: 0 });
-
-    const res = await historyOf(admin, product.id, '?cursor=eyJpZCI6MX0');
-
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ errorCode: 'CURSOR_INVALID' });
-  });
-
-  it('refuses a user', async () => {
-    const product = await createProduct({ price: 10, stock: 0 });
-
-    const res = await historyOf(buyer, product.id);
-
-    expect(res.statusCode).toBe(403);
-    expect(res.json()).toMatchObject({ errorCode: 'INSUFFICIENT_ROLE' });
   });
 });

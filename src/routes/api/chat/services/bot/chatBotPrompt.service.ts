@@ -636,7 +636,3 @@ export const buildChatBotPrompt = (dto: BuildChatBotPromptDto): BuildChatBotProm
     ],
   };
 };
-
-export const chatBotPromptService = {
-  buildChatBotPrompt,
-};

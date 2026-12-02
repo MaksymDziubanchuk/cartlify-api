@@ -184,7 +184,7 @@ describe('an address blocked against a request of the same address', () => {
     const args = requestArgs({ email: waiting.email, emailHmac: waiting.emailHmac });
 
     const answers = await interleave(
-      (db) => callAs(db, GUEST(), SQL.notMe, waiting.confirmHash, IP, AGENT),
+      (db) => callAs(db, GUEST(), SQL.notMe, waiting.confirmHash),
       async (db) => outcomeOf(await requestAs(db, GUEST(), args)),
     );
 

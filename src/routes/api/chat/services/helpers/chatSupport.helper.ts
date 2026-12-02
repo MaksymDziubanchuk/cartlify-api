@@ -15,7 +15,7 @@ type Tx = Prisma.TransactionClient;
 // The chat of the support: the server writes in it by itself (an agent joined, the chat closes
 // soon, it is closed), each message in the language of the customer with the number of the chat
 // (its id); a closed chat stays closed, the customer reads it and starts a new one with the
-// assistant (GET /api/chat/thread/current)
+// assistant (POST /api/chat/thread/current)
 
 // what the customer sees of their chat: how a chat of the support ends and who joined it are for
 // the staff

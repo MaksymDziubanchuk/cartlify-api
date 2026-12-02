@@ -92,23 +92,9 @@ function finish(node: MarkupInline): MarkupInline {
   return node;
 }
 
-// What a line of text is made of. One pass over the line with a stack of the parts that are open
-// (the counts of the open parts of each kind tell at once whether a marker closes one). The helper
-// tables of the links are made once for the line, each in one pass, so a link costs a lookup
-function parseInline(line: string): MarkupInline[] {
+// reads the links of a line by the bracket they start at
+function linkReaderOf(line: string) {
   const length = line.length;
-  const root: Frame = { marker: '', children: [] };
-  const stack: Frame[] = [root];
-  const open = { '**': 0, '*': 0 };
-  let pending = '';
-
-  const top = () => stack[stack.length - 1]!;
-  const flush = () => {
-    if (pending) {
-      top().children.push({ type: 'text', text: pending });
-      pending = '';
-    }
-  };
 
   // the helper tables of the links, made when the line has a bracket
   let closeOf: Int32Array | null = null;
@@ -154,6 +140,29 @@ function parseInline(line: string): MarkupInline[] {
       end: urlEnd + 1,
     };
   };
+
+  return linkAt;
+}
+
+// What a line of text is made of. One pass over the line with a stack of the parts that are open
+// (the counts of the open parts of each kind tell at once whether a marker closes one). The helper
+// tables of the links are made once for the line, each in one pass, so a link costs a lookup
+function parseInline(line: string): MarkupInline[] {
+  const length = line.length;
+  const root: Frame = { marker: '', children: [] };
+  const stack: Frame[] = [root];
+  const open = { '**': 0, '*': 0 };
+  let pending = '';
+
+  const top = () => stack[stack.length - 1]!;
+  const flush = () => {
+    if (pending) {
+      top().children.push({ type: 'text', text: pending });
+      pending = '';
+    }
+  };
+
+  const linkAt = linkReaderOf(line);
 
   // takes the open part of a marker off the stack. The parts opened after it, which nothing closed,
   // are signs and text after all: they give their marker back to the text and their content to the

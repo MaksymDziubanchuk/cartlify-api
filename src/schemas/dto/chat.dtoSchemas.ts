@@ -15,16 +15,6 @@ const chatThreadIdParamsSchema = {
   required: ['threadId'],
 } as const;
 
-const chatPaginationQuerySchema = {
-  $id: 'chatPaginationQuerySchema',
-  type: 'object',
-  additionalProperties: false,
-  properties: {
-    page: { type: 'number', minimum: 1 },
-    limit: { type: 'integer', minimum: 1, maximum: 100 },
-  },
-} as const;
-
 const adminChatThreadsQuerySchema = {
   $id: 'adminChatThreadsQuerySchema',
   type: 'object',
@@ -323,6 +313,16 @@ const adminChatThreadResponseSchema = {
   required: ['thread', 'messages', 'nextCursor', 'previousThreads'],
 } as const;
 
+const readChatThreadResponseSchema = {
+  $id: 'readChatThreadResponseSchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    thread: { $ref: 'adminChatThreadItemSchema#' },
+  },
+  required: ['thread'],
+} as const;
+
 const callAdminChatResponseSchema = {
   $id: 'callAdminChatResponseSchema',
   type: 'object',
@@ -353,7 +353,6 @@ const closeChatThreadResponseSchema = {
 
 export const chatsDtoSchemas = [
   chatThreadIdParamsSchema,
-  chatPaginationQuerySchema,
   adminChatThreadsQuerySchema,
   closeChatThreadBodySchema,
   chatThreadItemSchema,
@@ -365,6 +364,7 @@ export const chatsDtoSchemas = [
   chatThreadMessagesResponseSchema,
   adminChatThreadsResponseSchema,
   adminChatThreadResponseSchema,
+  readChatThreadResponseSchema,
   closeChatThreadResponseSchema,
   callAdminChatResponseSchema,
 ];

@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, jest } from '@jes
 import { logIn, sessionCookie, signIn } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
+import { openCurrentChat } from '../../../helpers/currentChat.js';
 import { asAdmin } from '../../../helpers/db.js';
 import { cookieHeader, cookieJar } from '../../../helpers/cookies.js';
 import {
@@ -149,11 +150,7 @@ describe('POST /api/auth/verify', () => {
       headers: withCsrf(csrf),
     });
     const guestId = cookieJar(added).guestId!;
-    const chat = await app.inject({
-      method: 'GET',
-      url: '/api/chat/thread/current',
-      headers: { cookie: cookieHeader({ guestId }) },
-    });
+    const chat = await openCurrentChat(app, cookieHeader({ guestId }), { csrf });
 
     const res = await verify(token, cookieHeader({ guestId }));
 

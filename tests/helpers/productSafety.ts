@@ -19,14 +19,3 @@ export function manufacturerFormFields(
 
   return Object.entries(values).map(([key, value]) => ({ name: `manufacturer.${key}`, value }));
 }
-
-// what a new product weighs and measures packed: the weight in grams and the three sizes in
-// millimetres, as the text fields of a form. A new product needs them
-export function shippingFormFields(): FormPart[] {
-  return [
-    { name: 'weightGrams', value: '350' },
-    { name: 'lengthMm', value: '200' },
-    { name: 'widthMm', value: '100' },
-    { name: 'heightMm', value: '50' },
-  ];
-}

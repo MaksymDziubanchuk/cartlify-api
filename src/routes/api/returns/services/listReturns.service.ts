@@ -34,7 +34,7 @@ export type ListReturnsDto = ReturnFilters & {
 // the sums of its rows by what became of the goods and of the money, filtered by what waits for
 // the admin, sorted by the time it was stated, closed or changed or by its money, a page at a time
 // with a cursor and the total of the filter. The alerts of the admins name this list with the
-// filters of their cases (alerts.service.ts). format=csv gives every row of the filter.
+// filters of their cases (alertLists.helper.ts). format=csv gives every row of the filter.
 
 const DAY = 86_400_000;
 

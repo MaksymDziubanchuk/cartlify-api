@@ -418,7 +418,6 @@ export type SystemSource = (typeof SYSTEM_SOURCES)[number];
 export type SystemEvent = (typeof SYSTEM_EVENTS)[number];
 export type ConsentEvent = (typeof CONSENT_EVENTS)[number];
 export type ReturnLogEvent = (typeof RETURN_LOG_EVENTS)[number];
-export type StockLogEvent = (typeof STOCK_LOG_EVENTS)[number];
 
 // the events a line is written with: all but the one of the lines from before the events
 export type WrittenEvent<T extends string> = Exclude<T, typeof LEGACY_EVENT>;

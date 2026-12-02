@@ -102,6 +102,15 @@ const adminChatThreadResponseExample = {
   previousThreads: [{ ...chatThreadExample, ...openCloseFields }],
 };
 
+const readChatThreadResponseExample = {
+  thread: {
+    ...adminChatThreadExample,
+    ...openCloseFields,
+    unreadCount: 0,
+    adminRequestedAt: null,
+  },
+};
+
 const chatThreadMessagesResponseExample = {
   messages: [chatMessageExample],
   nextCursor: 'eyJpZCI6MSwidiI6bnVsbH0',
@@ -161,7 +170,7 @@ const getCurrentChatSchema = {
   operationId: 'getCurrentChat',
   summary: 'Get current chat',
   description:
-    'Returns the open chat of the guest or the user, a new chat with the bot when there is none, with its newest 50 messages and WebSocket connection info. The messages before them come page by page from GET /api/chat/threads/{threadId}/messages with nextCursor. Two tabs that open the chat at once get the same one.',
+    'Returns the open chat of the guest or the user with its newest 50 messages and WebSocket connection info. The messages before them come page by page from GET /api/chat/threads/{threadId}/messages with nextCursor. It only reads: a customer without an open chat opens one with POST.',
 
   response: {
     200: {
@@ -178,8 +187,42 @@ const getCurrentChatSchema = {
       description: 'The current actor is not allowed to read this chat.',
       $ref: 'errorResponseSchema#',
     },
+    404: {
+      description:
+        'CHAT_THREAD_NOT_FOUND: the customer has no open chat (POST /api/chat/thread/current opens one).',
+      $ref: 'errorResponseSchema#',
+    },
     500: {
       description: 'Unexpected server error while loading current chat.',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
+// Schema for opening the current chat of a guest or a user
+const openCurrentChatSchema = {
+  operationId: 'openCurrentChat',
+  summary: 'Open current chat',
+  description:
+    'Returns the open chat of the guest or the user, a new chat with the bot and its welcome when there is none; the answer is the one of GET /api/chat/thread/current. Called again it gives the same chat, and two tabs that open the chat at once get the same one. The welcome is in the language of the account, else in the one of the request (Accept-Language), else in the one of the shop.',
+
+  response: {
+    200: {
+      description: 'The open chat of the customer.',
+      $ref: 'currentChatResponseSchema#',
+      examples: [currentChatResponseExample],
+    },
+
+    401: {
+      description: 'Authentication or guest session is required to open the chat.',
+      $ref: 'errorResponseSchema#',
+    },
+    403: {
+      description: 'The current actor has no chat of a customer.',
+      $ref: 'errorResponseSchema#',
+    },
+    500: {
+      description: 'Unexpected server error while opening the chat.',
       $ref: 'errorResponseSchema#',
     },
   },
@@ -321,7 +364,7 @@ const getAdminChatThreadSchema = {
   operationId: 'getAdminChatThread',
   summary: 'Get admin chat thread',
   description:
-    'Returns one admin chat thread with its newest 50 messages and previous related customer threads; the messages before them come from GET /api/chat/threads/{threadId}/messages with nextCursor.',
+    'Returns one admin chat thread with its newest 50 messages and previous related customer threads; the messages before them come from GET /api/chat/threads/{threadId}/messages with nextCursor. It only reads: POST /api/chat/admin/threads/{threadId}/read marks the messages of the customer as read.',
 
   params: {
     $ref: 'chatThreadIdParamsSchema#',
@@ -354,6 +397,54 @@ const getAdminChatThreadSchema = {
     },
     500: {
       description: 'Unexpected server error while loading admin chat thread.',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
+// Schema for an admin who read a chat
+const readAdminChatThreadSchema = {
+  operationId: 'readAdminChatThread',
+  summary: 'Mark admin chat thread as read',
+  description:
+    'An admin read an open chat given to the admins: every message of the customer in it becomes read, and the chat waits for an admin no more (no unread messages, out of the waiting queue, among the active ones). The chat hears it (the WebSocket event thread:read), the same as when a socket sends thread:read. Called again it changes nothing.',
+
+  params: {
+    $ref: 'chatThreadIdParamsSchema#',
+    examples: [chatThreadIdParamsExample],
+  },
+
+  response: {
+    200: {
+      description: 'The chat was read.',
+      $ref: 'readChatThreadResponseSchema#',
+      examples: [readChatThreadResponseExample],
+    },
+
+    400: {
+      description: 'Invalid chat thread id.',
+      $ref: 'errorResponseSchema#',
+    },
+    401: {
+      description: 'Authentication is required to read a chat of the admins.',
+      $ref: 'errorResponseSchema#',
+    },
+    403: {
+      description:
+        "Only admin or root users read a chat of the admins (INSUFFICIENT_ROLE); a chat with the bot is the customer's alone (CHAT_THREAD_FORBIDDEN).",
+      $ref: 'errorResponseSchema#',
+    },
+    404: {
+      description: 'Chat thread was not found (CHAT_THREAD_NOT_FOUND).',
+      $ref: 'errorResponseSchema#',
+    },
+    409: {
+      description:
+        'CHAT_THREAD_CLOSED: the chat is closed. RESOURCE_BUSY: the chat is being changed, try again.',
+      $ref: 'errorResponseSchema#',
+    },
+    500: {
+      description: 'Unexpected server error while marking the chat as read.',
       $ref: 'errorResponseSchema#',
     },
   },
@@ -438,7 +529,7 @@ const closeAdminChatThreadSchema = {
     'statement of return it went on with; the admin log keeps the close. The server writes in the ' +
     'chat that it is closed, with its number (the id of the chat), and the socket sends ' +
     '`thread:closed` (`{ threadId, closedAt }`): the customer reads the chat that closed, never ' +
-    'writes in it again, and starts a new one with the assistant (GET /api/chat/thread/current).',
+    'writes in it again, and starts a new one with the assistant (POST /api/chat/thread/current).',
 
   params: {
     $ref: 'chatThreadIdParamsSchema#',
@@ -498,10 +589,12 @@ const closeAdminChatThreadSchema = {
 const taggedChatSchemas = withOpenApiTag(
   {
     getCurrentChatSchema,
+    openCurrentChatSchema,
     getChatThreadMessagesSchema,
     getChatTranscriptSchema,
     getAdminChatThreadsSchema,
     getAdminChatThreadSchema,
+    readAdminChatThreadSchema,
     closeAdminChatThreadSchema,
     callAdminChatSchema,
   },
@@ -512,7 +605,7 @@ const taggedChatSchemas = withOpenApiTag(
 const chatSchemasWithCurrentSecurity = withOpenApiSecurityFor(
   taggedChatSchemas,
   openApiSecurity.userOrGuestCookie,
-  ['getCurrentChatSchema', 'getChatThreadMessagesSchema'],
+  ['getCurrentChatSchema', 'openCurrentChatSchema', 'getChatThreadMessagesSchema'],
 );
 
 // Add access token security to admin chat routes
@@ -522,6 +615,7 @@ export const chatsSchemas = withOpenApiSecurityFor(
   [
     'getAdminChatThreadsSchema',
     'getAdminChatThreadSchema',
+    'readAdminChatThreadSchema',
     'closeAdminChatThreadSchema',
     'callAdminChatSchema',
     'getChatTranscriptSchema',

@@ -18,7 +18,7 @@ export const openApiServers = [
 
 // OpenAPI route groups shown in Swagger UI
 export const openApiTags = [
-    { name: 'system', description: 'System health, readiness and project information' },
+    { name: 'system', description: 'System health and readiness' },
     { name: 'auth', description: 'Registration, login, logout, refresh and OAuth flows' },
     { name: 'users', description: 'User profile and account operations' },
     {
@@ -75,7 +75,13 @@ export const openApiSecuritySchemes = {
         type: 'apiKey',
         in: 'cookie',
         name: 'accessToken',
-        description: 'JWT access token stored in an HTTP-only cookie.',
+        description:
+            'JWT access token stored in an HTTP-only cookie. When it is missing, over or not valid ' +
+            'and the refresh cookie is valid, a request of any method (a GET too) to a route that ' +
+            'reads the session renews it: the refresh token is replaced and the answer sets the ' +
+            'new cookies. Of these routes only the chat socket does not renew it. A GET an admin or ' +
+            'root reads the data of people with is kept in the journal of views ' +
+            '(GET /api/root/access-log).',
     },
 
     refreshTokenCookie: {
@@ -89,7 +95,10 @@ export const openApiSecuritySchemes = {
         type: 'apiKey',
         in: 'cookie',
         name: 'guestId',
-        description: 'Guest session identifier stored in an HTTP-only cookie.',
+        description:
+            'Guest session identifier stored in an HTTP-only cookie. A request of any method (a GET ' +
+            'too) to a route that reads the session, with no session cookies and without this ' +
+            'cookie (or with one that is not a uuid), gets a new one in the answer.',
     },
 
     csrfTokenHeader: {

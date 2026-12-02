@@ -37,6 +37,15 @@ export function cursorDate(v: CursorPayload['v']): Date {
   return date;
 }
 
+// the same, only as the answer wrote it: for a raw query, where a year of another form would fail
+export function cursorIsoDate(v: CursorPayload['v']): Date {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v)) {
+    throw new BadRequestError('CURSOR_INVALID');
+  }
+
+  return cursorDate(v);
+}
+
 export function cursorNumber(v: CursorPayload['v']): number {
   const num =
     typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : Number.NaN;

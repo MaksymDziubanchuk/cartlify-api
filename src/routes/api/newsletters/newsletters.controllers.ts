@@ -117,10 +117,7 @@ const postDecline: ControllerRouter<
   {},
   DeclineSubscriptionResponseDto
 > = async (req, reply) => {
-  const result = await newslettersServices.declineSubscription({
-    token: req.body.token,
-    ...infoOf(req),
-  });
+  const result = await newslettersServices.declineSubscription({ token: req.body.token });
 
   return reply.code(200).send(result);
 };

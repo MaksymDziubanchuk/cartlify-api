@@ -3,9 +3,9 @@ import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
 
 import {
   PAYMENT_WEBHOOK_GRACE_MS,
-  processClaimedOrderReservationBase,
   scheduleOrderReservationExpiry,
 } from '@routes/api/orders/services/helpers/orderTimeoutQueue.helper.js';
+import { processClaimedOrderReservationBase } from '@routes/api/orders/services/helpers/orderTimeoutJobs.helper.js';
 
 import { accessCookie } from '../../helpers/actors.js';
 import { startApp, stopApp } from '../../helpers/app.js';
@@ -90,7 +90,7 @@ describe('a payment page that runs out', () => {
 });
 
 // the money of a page is taken and its event never came: at the end of the reservation the timer
-// (the base job of orderTimeoutQueue.helper.ts, the one of this order made due first and taken
+// (the base job of orderTimeoutJobs.helper.ts, the one of this order made due first and taken
 // alone, as in worker/orderTimeout.test.ts) reads the page at Stripe and takes the step the event
 // takes. The buyer has the paid order and the one mail, the admins the payment in the money journal;
 // the event that comes late changes nothing

@@ -11,8 +11,8 @@ import {
   orderTimeoutRetryDelayMs,
   processClaimedOrderReservationBase,
   processClaimedOrderReservationExpiries,
-  scheduleOrderReservationExpiry,
-} from '@routes/api/orders/services/helpers/orderTimeoutQueue.helper.js';
+} from '@routes/api/orders/services/helpers/orderTimeoutJobs.helper.js';
+import { scheduleOrderReservationExpiry } from '@routes/api/orders/services/helpers/orderTimeoutQueue.helper.js';
 
 import { startApp, stopApp } from '../../helpers/app.js';
 import { getCsrf, type Csrf } from '../../helpers/csrf.js';

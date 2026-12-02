@@ -5,11 +5,8 @@ import { InternalError } from '@utils/errors.js';
 
 import type { ProductListRowDto } from 'types/dto/products.dto.js';
 
-import {
-  buildProductAggregatesQuery,
-  type ProductKeyRow,
-  type ProductListQuery,
-} from './getAllProducts.helper.js';
+import { buildProductAggregatesQuery, type ProductKeyRow } from './getAllProducts.helper.js';
+import { type ProductListQuery } from './productListInput.helper.js';
 import {
   mapProductListPart,
   productResponseSelect,
@@ -29,7 +26,6 @@ type Db = Prisma.TransactionClient;
 // the cost of the latest delivery) for an admin
 const variantOfRow = (
   row: VariantRow,
-  product: { name: string },
   context: Awaited<ReturnType<typeof readVariantContext>>,
   view: ProductView,
 ) => (view === 'admin' ? variantFullOf(row, context, view) : variantShortOf(row, context, view));
@@ -96,7 +92,7 @@ export async function readListRows(
       throw new InternalError({ reason: 'PRODUCT_LIST_ROW_MISSING', rowId: key.id, mode: q.mode });
     }
 
-    const shown = variantOfRow(variant, product, context, q.view);
+    const shown = variantOfRow(variant, context, q.view);
     // the figures of a product row and of a group: the same for the variants the row holds
     const figures = aggregate ?? (q.mode === 'variant' && q.grouped ? key : undefined);
     const range =

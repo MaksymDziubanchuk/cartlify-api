@@ -68,7 +68,7 @@ export interface ConfirmSubscriptionResponseDto {
   locale: string | null;
 }
 
-export interface DeclineSubscriptionDto extends NewsletterRequestInfoDto {
+export interface DeclineSubscriptionDto {
   token: string;
 }
 

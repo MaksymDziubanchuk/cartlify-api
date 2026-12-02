@@ -11,6 +11,7 @@ import { startApp, stopApp } from '../../../helpers/app.js';
 import { closeChatSockets, openChatSocket } from '../../../helpers/chatSocket.js';
 import { pngImage } from '../../../helpers/cloudinary.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
+import { openCurrentChat } from '../../../helpers/currentChat.js';
 import { asAdmin } from '../../../helpers/db.js';
 import { resetShopSettings, setShopSettings } from '../../../helpers/shopSettings.js';
 import {
@@ -197,11 +198,7 @@ describe('the name of the shop (shopName)', () => {
   it('is the name the bot greets a new chat with', async () => {
     setShopSettings({ shopName: 'Lamp House' });
 
-    const res = await app.inject({
-      method: 'GET',
-      url: '/api/chat/thread/current',
-      headers: { cookie: `guestId=${randomUUID()}` },
-    });
+    const res = await openCurrentChat(app, `guestId=${randomUUID()}`, { csrf });
 
     expect(res.statusCode).toBe(200);
     const [welcome] = res.json().messages as Array<{ content: string }>;
@@ -213,11 +210,7 @@ describe('the name of the shop (shopName)', () => {
     setShopSettings({ shopName: 'Lamp House' });
     const calls = answerAsModel();
     const cookie = accessCookie(await newUser({ isVerified: true }));
-    const current = await app.inject({
-      method: 'GET',
-      url: '/api/chat/thread/current',
-      headers: { cookie },
-    });
+    const current = await openCurrentChat(app, cookie, { csrf });
     const threadId = current.json().thread.id as string;
     const socket = await openChatSocket(app, { cookie });
     await socket.join(threadId);

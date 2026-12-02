@@ -1,9 +1,6 @@
 import type { CategoryId, ProductId, UserId } from 'types/ids.js';
 import type { Role } from 'types/user.js';
-import type { OrderStatus } from './orders.dto.js';
 import type { StockSourceName, WriteOffReason } from './products.dto.js';
-
-export type AdminRevenueOrderStatus = Extract<OrderStatus, 'paid' | 'shipped' | 'delivered'>;
 
 // stats query
 export interface AdminStatsQueryDto {

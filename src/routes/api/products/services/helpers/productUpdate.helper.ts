@@ -6,7 +6,11 @@ import {
   sameExceptions,
 } from './productTax.helper.js';
 
-import { buildProductUpdateAuditChanges, writeAdminAuditLog } from '@db/adminAudit.helper.js';
+import {
+  type AuditChange,
+  buildProductUpdateAuditChanges,
+  writeAdminAuditLog,
+} from '@db/adminAudit.helper.js';
 import { normalizeWarnings } from '@helpers/party.js';
 import { normalizeHsCode, normalizeOriginCountry } from '@helpers/customs.js';
 import { parseWithdrawalRule } from '@helpers/withdrawal.js';
@@ -314,16 +318,28 @@ export async function writeProductUpdate(
     }
   }
 
-  // write admin audit log when something actually changed
-  if (auditChanges.length) {
+  // write admin audit log when something actually changed: a change of one product writes its move
+  // to another category in a line of its own, a change of many products writes one line for each
+  const isMove = (change: AuditChange) => !ctx.batch && change.field === 'categoryId';
+  const lines = [
+    {
+      event: ctx.batch ? ('product.update_batch' as const) : ('product.update' as const),
+      changes: auditChanges.filter((change) => !isMove(change)),
+    },
+    { event: 'product.category_change' as const, changes: auditChanges.filter(isMove) },
+  ];
+
+  for (const { event, changes } of lines) {
+    if (!changes.length) continue;
+
     await writeAdminAuditLog(db, {
       actorId,
       actorRole,
       entityType: 'product',
       entityId: after.id,
       action: 'PRODUCT_UPDATE',
-      event: ctx.batch ? 'product.update_batch' : 'product.update',
-      changes: auditChanges,
+      event,
+      changes,
     });
   }
 

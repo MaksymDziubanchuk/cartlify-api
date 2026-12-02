@@ -213,7 +213,7 @@ describe('the cost of the latest delivery of a supplier', () => {
     [
       'a move to another category',
       async (id: number) =>
-        send('PATCH', `/api/products/${id}/category`, {
+        send('PATCH', `/api/products/${id}`, {
           categoryId: (await createCategory()).id,
         }),
     ],

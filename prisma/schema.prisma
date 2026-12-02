@@ -2198,12 +2198,11 @@ model ChatThread {
   lastMessageAt      DateTime  @default(now())
   // the messages of the person in an admin chat that no admin has read yet
   unreadCount        Int       @default(0)
-  // the time of the latest message of the person to the admins (an admin who opens a chat before
-  // any message sets it to now); a chat that has it is in the queues of the admins, closing the
-  // chat clears it
+  // the time of the oldest message of the person no admin has read; a chat that has it is in the
+  // queues of the admins, an admin who reads, answers or closes the chat clears it
   adminUnreadSince   DateTime?
-  // when the bot handed the chat to the admins; the chat waits in the queue until an admin opens,
-  // reads, answers or closes it
+  // when the bot handed the chat to the admins; the chat waits in the queue until an admin reads,
+  // answers or closes it
   adminRequestedAt   DateTime?
   // the first 120 characters of the latest message
   lastMessagePreview String?

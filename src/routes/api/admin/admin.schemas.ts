@@ -1184,7 +1184,9 @@ const getAlertsSchema = {
     'null) until the actor writes them: the server gives none. Each kind names the request to the list of the app with its cases ' +
     '(`list`): the page of an admin shows a few of its rows and sorts them the way that list ' +
     'sorts, a click leads to the list or to a case. The cases the actor put aside are left out ' +
-    'of `count` and counted in `dismissed`. The frontend asks again at the interval the admin ' +
+    'of `count` and counted in `dismissed`. A read clears from Redis the marks of the cases ' +
+    'put aside that are over, and the mark of the delivery provider that stopped answering once ' +
+    'it is out of date. The frontend asks again at the interval the admin ' +
     'chose and notifies when the counts changed.',
 
   querystring: { $ref: 'adminAlertsQuerySchema#' },
@@ -1399,7 +1401,8 @@ const getAlertDismissalsSchema = {
   description:
     'The cases of the alerts the actor put aside that still wait, the latest first. A case ' +
     'that is over (the order shipped, the chat read, the batch written off) is no longer aside: ' +
-    'it alerts again if it comes back. They live in Redis.',
+    'it alerts again if it comes back. They live in Redis; a read clears the marks of the cases ' +
+    'that are over.',
 
   response: {
     200: {

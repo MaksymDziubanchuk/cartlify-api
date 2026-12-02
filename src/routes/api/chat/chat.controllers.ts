@@ -1,3 +1,5 @@
+import type { FastifyRequest } from 'fastify';
+
 import type { ControllerRouter } from 'types/controller.js';
 import { chatWsBroadcaster } from './ws/chatWs.broadcaster.js';
 import { chatWsConnectionManager } from './ws/chatWs.connectionManager.js';
@@ -13,12 +15,14 @@ import type {
     CloseChatThreadBodyDto,
     CloseChatThreadDto,
     CloseChatThreadResponseDto,
-    GetCurrentChatDto,
+    CurrentChatDto,
     CurrentChatResponseDto,
     FindAdminChatThreadDto,
     FindAdminChatThreadsDto,
     GetChatThreadMessagesDto,
     GetChatTranscriptDto,
+    MarkChatThreadReadDto,
+    MarkChatThreadReadResponseDto,
 } from 'types/dto/chats.dto.js';
 import type { User } from 'types/user.js';
 
@@ -26,18 +30,30 @@ import { requestLocaleOf } from '@helpers/locale.js';
 import pickDefined from '@helpers/parameterNormalize.js';
 import { chatsServices } from './chat.services.js';
 
+// the customer, with the language of the page
+const currentChatArgsOf = (req: FastifyRequest): CurrentChatDto => {
+    const { id: actorId, role: actorRole } = req.user as User;
+
+    return pickDefined<CurrentChatDto>(
+        { actorId, actorRole },
+        { requestLocale: requestLocaleOf(req.headers['accept-language']) ?? undefined },
+    );
+};
+
 const getCurrentChat: ControllerRouter<{}, {}, {}, CurrentChatResponseDto> = async (
     req,
     reply,
 ) => {
-    const { id: actorId, role: actorRole } = req.user as User;
+    const result = await chatsServices.getCurrentChatService(currentChatArgsOf(req));
+    return reply.code(200).send(result);
+};
 
-    const args = pickDefined<GetCurrentChatDto>(
-        { actorId, actorRole },
-        { requestLocale: requestLocaleOf(req.headers['accept-language']) ?? undefined },
-    );
-
-    const result = await chatsServices.getCurrentChatService(args);
+// the customer opens the chat: the open one, a new one with the bot when there is none
+const openCurrentChat: ControllerRouter<{}, {}, {}, CurrentChatResponseDto> = async (
+    req,
+    reply,
+) => {
+    const result = await chatsServices.openCurrentChatService(currentChatArgsOf(req));
     return reply.code(200).send(result);
 };
 
@@ -126,6 +142,28 @@ const getAdminChatThread: ControllerRouter<
     return reply.code(200).send(result);
 };
 
+// an admin read the chat: nothing in it waits any more
+const readAdminChatThread: ControllerRouter<
+    ChatThreadIdParamsDto,
+    {},
+    {},
+    MarkChatThreadReadResponseDto
+> = async (req, reply) => {
+    const { id: actorId, role: actorRole } = req.user as User;
+
+    const args = pickDefined<MarkChatThreadReadDto>(
+        { actorId, actorRole, threadId: req.params.threadId },
+        {},
+    );
+
+    const result = await chatsServices.markChatThreadReadService(args);
+
+    // the chat hears it, the same as when the socket marks it
+    chatWsBroadcaster.broadcastThreadRead(result.thread, args);
+
+    return reply.code(200).send(result);
+};
+
 const closeAdminChatThread: ControllerRouter<
     ChatThreadIdParamsDto,
     CloseChatThreadBodyDto,
@@ -149,7 +187,7 @@ const closeAdminChatThread: ControllerRouter<
     const result = await chatsServices.closeAdminChatThreadService(args);
 
     // the chat sees that it is closed; the customer starts a new one with the assistant
-    // (GET /api/chat/thread/current). How it ended is for the staff: the socket names only the chat
+    // (POST /api/chat/thread/current). How it ended is for the staff: the socket names only the chat
     // and when it closed
     chatWsBroadcaster.broadcastToThread(threadId, {
         type: 'message:new',
@@ -196,9 +234,11 @@ const callAdminChat: ControllerRouter<
 export const chatController = {
     callAdminChat,
     getCurrentChat,
+    openCurrentChat,
     getChatThreadMessages,
     getChatTranscript,
     getAdminChatThreads,
     getAdminChatThread,
+    readAdminChatThread,
     closeAdminChatThread,
 };

@@ -17,9 +17,6 @@ import {
 
 type RuleBlock = NewsletterProductsRuleBlockDto | NewsletterProductsBestsellersBlockDto;
 
-// the most products a block by hand names (the schema of the content holds the same limit)
-export const MANUAL_PRODUCTS_MAX = 12;
-
 // The sale list of the catalog has the variants on sale first and the rest of the catalog after them,
 // and a product may come with several of its variants: to fill a block more rows are read than it has
 // cards (a row is cheap), up to this many

@@ -89,7 +89,7 @@ Cartlify/
 │   │   ├── root/
 │   │   ├── newsletters/        # the subscription, the pages behind the mail links, campaigns, subscribers, the blocklist, the webhook of the mail provider
 │   │   ├── shopSettings/       # the data of the shop root changes without a deploy (public, admin and root routes)
-│   │   ├── system/             # health, readiness, project info
+│   │   ├── system/             # health, readiness
 │   │   ├── chat/
 │   │   └── legal/
 │   ├── schemas/                # shared AJV schemas and DTO schemas

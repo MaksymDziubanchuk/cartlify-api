@@ -43,6 +43,47 @@ describe('isUniqueViolationOn', () => {
     expect(isUniqueViolationOn(new Error('_position_key'), '_position_key')).toBe(false);
     expect(isUniqueViolationOn(null, '_position_key')).toBe(false);
   });
+
+  // the unique index of the article number, which two requests at once meet at the write
+  describe('with the errors of prisma', () => {
+    const SKU = 'product_variants_sku_catalog_uidx';
+    const prismaError = (code: string, meta: Record<string, unknown>, message = 'failed') =>
+      new Prisma.PrismaClientKnownRequestError(message, { code, clientVersion: 'test', meta });
+
+    it('finds the index in the details of the error, and takes no other index', () => {
+      const details = { driverAdapterError: { cause: { constraint: { index: SKU } } } };
+
+      expect(isUniqueViolationOn(prismaError('P2002', details), SKU)).toBe(true);
+      expect(isUniqueViolationOn(prismaError('P2002', { target: ['id'] }), SKU)).toBe(false);
+    });
+
+    // a raw query fails with P2010 and the code of postgres inside (getPgCode)
+    it('takes the unique error of postgres from a raw query', () => {
+      const raw = prismaError('P2010', {
+        driverAdapterError: {
+          cause: {
+            originalCode: '23505',
+            originalMessage: `duplicate key value violates "${SKU}"`,
+          },
+        },
+      });
+
+      expect(isUniqueViolationOn(raw, SKU)).toBe(true);
+    });
+
+    it('finds the index named in the text of the error when the details do not name it', () => {
+      const text = `Unique constraint failed on the constraint: \`${SKU}\``;
+
+      expect(isUniqueViolationOn(prismaError('P2002', {}, text), SKU)).toBe(true);
+    });
+
+    it('takes no other error of prisma, and no error that only looks like one', () => {
+      expect(isUniqueViolationOn(prismaError('P2003', { constraint: SKU }), SKU)).toBe(false);
+      expect(isUniqueViolationOn(Object.assign(new Error(SKU), { code: 'P2002' }), SKU)).toBe(
+        false,
+      );
+    });
+  });
 });
 
 describe('isForeignKeyViolation', () => {

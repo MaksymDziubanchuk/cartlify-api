@@ -7,7 +7,6 @@ import { setActorContext } from '@db/dbContext.service.js';
 import {
     BadRequestError,
     ConflictError,
-    ForbiddenError,
     InternalError,
     isAppError,
     NotFoundError,
@@ -17,6 +16,11 @@ import {
 import { chatBotService } from './bot/chatBot.service.js';
 import type { ChatBotLogger } from './bot/chatBotAi.service.js';
 import { customerLocaleOf, writeSystemMessage } from './helpers/chatSupport.helper.js';
+import {
+    assertMayWrite,
+    toUserId,
+    type LockedChatThreadDto,
+} from './helpers/messageSender.helper.js';
 
 import type {
     ChatMessageItemDto,
@@ -42,17 +46,6 @@ interface SendChatMessageDto {
     onSaved?: (saved: SendChatMessageResultDto) => void;
 }
 
-interface LockedChatThreadDto {
-    id: string;
-    userId: number | null;
-    guestId: string | null;
-    type: 'bot' | 'admin';
-    status: 'open' | 'closed';
-    adminRequestedAt: Date | null;
-    adminUnreadSince: Date | null;
-    adminJoinedAt: Date | null;
-}
-
 interface SendChatMessageResultDto {
     thread: ChatThreadItemDto;
     // the server wrote before the first message of an admin that an agent joined, with the number
@@ -69,17 +62,6 @@ interface SendChatMessageResultDto {
 // the chats the bot answers now, in this server process: one turn of the bot at a time in a chat,
 // two would be two paid calls of the model for one conversation and answers in any order
 const botTurnsRunning = new Set<string>();
-
-// normalizes actor id for DB comparisons and senderId writes
-function toUserId(actorId: string | number): number {
-    const id = typeof actorId === 'number' ? actorId : Number(actorId);
-
-    if (!Number.isInteger(id) || id <= 0) {
-        throw new BadRequestError('USER_ID_INVALID');
-    }
-
-    return id;
-}
 
 // validates and trims customer/admin message content
 function normalizeContent(content: string): string {
@@ -99,15 +81,6 @@ function normalizeContent(content: string): string {
     }
 
     return normalized;
-}
-
-// resolves stored chat sender type from actor role
-function getSenderType(actorRole: Role): ChatSenderType {
-    if (actorRole === 'GUEST') return 'guest';
-    if (actorRole === 'USER') return 'user';
-    if (actorRole === 'ADMIN' || actorRole === 'ROOT') return 'admin';
-
-    throw new ForbiddenError('CHAT_SENDER_FORBIDDEN');
 }
 
 // decides whether this message should start one bot turn
@@ -157,48 +130,12 @@ async function createChatMessage({
                 throw new NotFoundError('CHAT_THREAD_NOT_FOUND');
             }
 
-            // blocks writing into closed threads
-            if (lockedThread.status === 'closed') {
-                throw new ConflictError('CHAT_THREAD_CLOSED');
-            }
-
-            // checks guest ownership
-            if (actorRole === 'GUEST' && lockedThread.guestId !== String(actorId)) {
-                throw new ForbiddenError('CHAT_THREAD_FORBIDDEN');
-            }
-
-            // checks user ownership
-            if (actorRole === 'USER' && lockedThread.userId !== toUserId(actorId)) {
-                throw new ForbiddenError('CHAT_THREAD_FORBIDDEN');
-            }
-
-            // allows only valid chat actors
-            if (
-                actorRole !== 'GUEST' &&
-                actorRole !== 'USER' &&
-                actorRole !== 'ADMIN' &&
-                actorRole !== 'ROOT'
-            ) {
-                throw new ForbiddenError('CHAT_THREAD_FORBIDDEN');
-            }
-
-            // resolves message sender type after access checks
-            const senderType = getSenderType(actorRole);
+            const senderType = assertMayWrite(lockedThread, actorId, actorRole);
 
             // marks customer messages to bot as read immediately because bot processes them right away
             const isReadByRecipient =
                 lockedThread.type === 'bot' &&
                 (senderType === 'guest' || senderType === 'user');
-
-            // prevents admins from writing into bot-only threads
-            if (senderType === 'admin' && lockedThread.type !== 'admin') {
-                throw new ConflictError('CHAT_THREAD_NOT_ESCALATED');
-            }
-
-            // prevents guests from writing into admin threads
-            if (senderType === 'guest' && lockedThread.type === 'admin') {
-                throw new ForbiddenError('CHAT_GUEST_ADMIN_FORBIDDEN');
-            }
 
             // the first answer of an admin: the customer sees first that an agent joined, with the
             // number of the chat

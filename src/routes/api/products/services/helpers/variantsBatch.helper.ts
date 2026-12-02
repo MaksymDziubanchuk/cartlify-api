@@ -7,17 +7,6 @@ import { knownVariantDbError, lockGalleryImages, movedOrder } from './variantWri
 
 type Tx = Prisma.TransactionClient;
 
-// the variants given more than once, each once, in the order they first come back
-export function repeatedVariantIds(ids: readonly number[]): number[] {
-  const seen = new Set<number>();
-  const repeated = new Set<number>();
-  for (const id of ids) {
-    if (seen.has(id)) repeated.add(id);
-    seen.add(id);
-  }
-  return [...repeated];
-}
-
 // ---- the pictures of the variants of a batch ----
 
 // Locks the pictures that the items name in the galleries of their products (asked: the product to

@@ -5,16 +5,18 @@ import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
 
 import { accessCookie, signIn } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
-import { getCsrf } from '../../../helpers/csrf.js';
+import { getCsrf, withCsrf } from '../../../helpers/csrf.js';
 import {
   closeSessions,
   createAccountLog,
   createProduct,
   createUser,
   createVariant,
+  deleteProductFromCatalog,
   type TestUser,
 } from '../../../helpers/factories.js';
 import { testTx } from '../../../helpers/db.js';
+import { markVariantDeleted } from '../../../helpers/variants.js';
 
 // the journals an admin reads (GET /api/admin/audit-log, /price-log, /account-log): each sorts by any
 // simple column both ways, reads a period, takes some events and some columns, gives a csv file,
@@ -750,24 +752,6 @@ describe('what the journals say of root', () => {
     expect(byAccountForRoot.total).toBe(1);
   });
 
-  it('hides who root is in the history of the price of a product from an admin, the role stays', async () => {
-    const product = await createProduct({ price: 10 });
-    await priceLine(root, product.variantId, PRICE_LINES[0]!);
-    const history = (actor: TestUser) =>
-      app.inject({
-        method: 'GET',
-        url: `/api/products/${product.id}/price-history`,
-        headers: { cookie: accessCookie(actor) },
-      });
-
-    const seenByAdmin = (await history(admin)).json().items[0];
-    const seenByRoot = (await history(root)).json().items[0];
-
-    expect(seenByAdmin.actor).toMatchObject({ id: 0, role: 'ROOT', deleted: false });
-    nameHidden(seenByAdmin.actor.name);
-    expect(seenByRoot.actor).toMatchObject({ id: root.id, role: 'ROOT' });
-  });
-
   // the logins of root stay in the list of an admin, who root is hidden, but an admin picks none of
   // them by the account, the email or the role
   it('hides who root is in the log of logins from an admin, who picks none of its logins', async () => {
@@ -857,6 +841,45 @@ describe('GET /api/admin/price-log and the variants', () => {
     expect(ofVariant.items.map((item) => item.event)).toEqual(['price.set_batch']);
     // the two filters together keep the lines that fit both
     expect(ofBoth.total).toBe(0);
+  });
+
+  // a variant goes out of sale and a product out of the catalog, their prices stay
+  it('keeps the lines of a variant out of sale and of a product out of the catalog', async () => {
+    const owner = await newUser({ role: 'ADMIN' });
+    const product = await createProduct({ price: 10 });
+    const gone = await createVariant(product.id, { price: 20 });
+    await priceLine(owner, product.variantId, PRICE_LINES[0]!);
+    await priceLine(owner, gone.id, PRICE_LINES[1]!);
+    await markVariantDeleted(gone.id);
+    await deleteProductFromCatalog(product.id);
+
+    const ofProduct = await all('price-log', `productId=${product.id}`);
+    const ofVariant = await all('price-log', `variantId=${gone.id}`);
+
+    expect(ofProduct.items.map((item) => item.variantId)).toEqual([gone.id, product.variantId]);
+    expect(ofVariant.items).toEqual([
+      expect.objectContaining({ variant: expect.objectContaining({ id: gone.id, position: 2 }) }),
+    ]);
+  });
+
+  // the email of an account of the list is null only for a deleted one
+  it('gives the line of a deleted account without its email', async () => {
+    const owner = await newUser({ role: 'ADMIN' });
+    const product = await createProduct({ price: 10 });
+    await priceLine(owner, product.variantId, PRICE_LINES[0]!);
+    const actorOf = async () => (await all('price-log', `productId=${product.id}`)).items[0]!.actor;
+
+    const before = await actorOf();
+    const deletion = await app.inject({
+      method: 'DELETE',
+      url: `/api/users/${owner.id}`,
+      headers: withCsrf(csrf, accessCookie(root)),
+    });
+    expect(deletion.statusCode).toBe(200);
+    const after = await actorOf();
+
+    expect(before).toMatchObject({ id: owner.id, role: 'ADMIN', email: owner.email });
+    expect(after).toMatchObject({ id: owner.id, role: 'ADMIN', email: null });
   });
 
   it('gives the name and the article number of the variant in the csv', async () => {

@@ -4,17 +4,19 @@ import { describe, expect, it } from '@jest/globals';
 import { parseCharacteristicFilter } from '@helpers/characteristicFilter.js';
 import { decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
 import {
-  BUYER_SORTS,
   buildProductAggregatesQuery,
   buildProductIdsQuery,
   buildSuggestionsQuery,
   buildTotalQuery,
-  listModeOf,
   makeNextCursor,
+} from '@routes/api/products/services/helpers/getAllProducts.helper.js';
+import {
+  BUYER_SORTS,
+  listModeOf,
   normalizeFindAllProductsInput,
   type ListMode,
   type ProductListQuery,
-} from '@routes/api/products/services/helpers/getAllProducts.helper.js';
+} from '@routes/api/products/services/helpers/productListInput.helper.js';
 
 import type {
   FindAllProductsDto,

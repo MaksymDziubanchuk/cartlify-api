@@ -12,7 +12,7 @@ import {
 import { asTexts, givenTextsOf, mergeTexts, sameTexts, type Texts } from '@helpers/texts.js';
 import { BadRequestError, ConflictError, NotFoundError } from '@utils/errors.js';
 
-import { assertValuesAccepted } from '@routes/api/products/services/helpers/variantValues.helper.js';
+import { assertValuesAccepted } from '@routes/api/products/services/helpers/variantAcceptance.helper.js';
 
 import {
   inAdminTx,

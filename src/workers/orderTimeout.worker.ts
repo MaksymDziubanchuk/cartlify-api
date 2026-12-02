@@ -2,12 +2,12 @@ import env from '@config/env.js';
 import { failureCodeOf, failureOf } from '@helpers/failureOf.js';
 import { asAutomation, writeSystemFailure } from '@db/systemLog.helper.js';
 import { isRedisReady } from '@redis/client.js';
+import { countQueuedOrderReservationJobs } from '../routes/api/orders/services/helpers/index.js';
 import {
-  countQueuedOrderReservationJobs,
   processClaimedOrderReservationBase,
   processClaimedOrderReservationExpiries,
   processMissedOrderReservationExpiries,
-} from '../routes/api/orders/services/helpers/index.js';
+} from '../routes/api/orders/services/helpers/orderTimeoutJobs.helper.js';
 
 type WorkerLogger = {
   info: (obj: unknown, msg?: string) => void;

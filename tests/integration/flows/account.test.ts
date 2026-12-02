@@ -5,6 +5,7 @@ import { logIn, refreshWith, sessionCookie } from '../../helpers/actors.js';
 import { startApp, stopApp } from '../../helpers/app.js';
 import { cookieHeader, cookieJar } from '../../helpers/cookies.js';
 import { getCsrf, withCsrf, type Csrf } from '../../helpers/csrf.js';
+import { openCurrentChat } from '../../helpers/currentChat.js';
 import { asAdmin } from '../../helpers/db.js';
 import { closeSessions, createProduct, uniqueEmail } from '../../helpers/factories.js';
 import { linkParams, watchMail } from '../../helpers/mail.js';
@@ -85,11 +86,7 @@ describe('an account from the first visit to the logout', () => {
     });
     expect(unliked.json()).toEqual({ variantId: other.variantId, isFavorite: false });
     expect(await guestFavorites()).toEqual([product.variantId]);
-    const guestChat = await app.inject({
-      method: 'GET',
-      url: '/api/chat/thread/current',
-      headers: { cookie: guest },
-    });
+    const guestChat = await openCurrentChat(app, guest, { csrf });
     expect(guestChat.statusCode).toBe(200);
     const chatId = guestChat.json().thread.id as string;
 

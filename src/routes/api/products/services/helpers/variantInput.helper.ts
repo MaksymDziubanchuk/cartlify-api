@@ -313,8 +313,6 @@ export type VariantUpdateFields = VariantChangeFields & {
   images?: unknown;
 };
 
-export type VariantUpdatePlan = ReturnType<typeof planVariantUpdate>;
-
 // the fields sent, read and checked as far as the request alone tells; a change with nothing to
 // change is refused
 export function planVariantUpdate(fields: VariantUpdateFields) {

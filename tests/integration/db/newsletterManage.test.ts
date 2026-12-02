@@ -260,7 +260,7 @@ describe('the link of a request', () => {
 
 describe('"this was not me"', () => {
   const notMe = (db: DbSession, actor: Actor | null, hash: string | null) =>
-    attemptAs<{ done: boolean }>(db, actor, SQL.notMe, hash, IP, AGENT);
+    attemptAs<{ done: boolean }>(db, actor, SQL.notMe, hash);
 
   const blockOf = (db: DbSession, hmac: string) =>
     callAs<{ byPerson: boolean; blockedById: number | null; reason: string | null }>(

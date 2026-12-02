@@ -2,11 +2,10 @@ import { Prisma } from '@prisma/client';
 
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
-import { decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
+import { cursorIsoDate, decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
 import { returnCodeOf } from '@helpers/returns.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import { utcTime } from '@routes/api/admin/services/helpers/accountingSql.helper.js';
-import { BadRequestError } from '@utils/errors.js';
 
 import {
   moneyRefundConditions,
@@ -25,22 +24,18 @@ import type {
 // the statements, of what is left after a dispute, of the late payments and the ones made by hand
 // in the dashboard of the provider, with where each stands, the oldest state first, a page at a time
 // with a cursor and the total of the filter. The alerts of the refunds name this list with the
-// filters of their cases (alerts.service.ts), so the count of an alert is the total of its list
+// filters of their cases (alertLists.helper.ts), so the count of an alert is the total of its list
 
 // a page after the row: the time it came to its state and its id order the rows, the cursor holds
 // both
 const cursorOf = (row: MoneyRefundRow) => encodeCursor({ id: row.id, v: row.at.toISOString() });
-
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 // the cursor comes back from the client: one of this list, with a time that fits
 function cursorWhere(cursor: string | undefined): Prisma.Sql {
   if (!cursor) return Prisma.sql`true`;
 
   const { id, v } = decodeCursor(cursor);
-  const date = typeof v === 'string' && ISO.test(v) ? new Date(v) : null;
-
-  if (!date || Number.isNaN(date.getTime())) throw new BadRequestError('CURSOR_INVALID');
+  const date = cursorIsoDate(v);
 
   return Prisma.sql`(t."at", t.id) > (${utcTime(date)}, ${id}::int)`;
 }

@@ -3,19 +3,12 @@ import { prisma } from '@db/client.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { variantNamesOf } from '@db/variantNames.helper.js';
-import { returnCodeOf } from '@helpers/returns.js';
 import { asTexts, textIn } from '@helpers/texts.js';
 import {
   newsletterSubscriptionsOf,
   type ExportedNewsletterSubscription,
 } from './helpers/exportNewsletter.helper.js';
-import { itemNameOf } from '@routes/api/orders/services/helpers/itemName.helper.js';
-import {
-  lastLineOfRow,
-  readReturnMoneyLines,
-  rowSharesOf,
-  sentAtOf,
-} from '@routes/api/returns/services/helpers/returnMoneyLines.helper.js';
+import { exportedOrderOf, isCart, readExportOrders } from './helpers/exportOrders.helper.js';
 import { InternalError, isAppError, NotFoundError } from '@utils/errors.js';
 
 import type { Role } from 'types/user.js';
@@ -73,30 +66,6 @@ export type ExportPersonResponseDto = {
 // name others) but the one of money sent outside the app. What the cleanups of the retention terms
 // have emptied is not given. A request by the route of root leaves a line in the journal of the
 // admins
-// the parcel the goods of a statement went back to the shop in, as the export gives it: when it was
-// told, the carrier, the number and the link, and what the person paid the carrier; all empty while
-// no parcel was told
-function proofOf(
-  parcel:
-    | {
-        // a parcel of a statement is sent from the start (order_shipments_state_chk), never empty
-        shippedAt: Date | null;
-        carrier: string | null;
-        trackingNumber: string | null;
-        trackingUrl: string | null;
-        buyerPaid: { toString(): string } | null;
-      }
-    | undefined,
-) {
-  return {
-    providedAt: parcel?.shippedAt ?? null,
-    carrier: parcel?.carrier ?? null,
-    trackingNumber: parcel?.trackingNumber ?? null,
-    trackingUrl: parcel?.trackingUrl ?? null,
-    buyerPaid: parcel?.buyerPaid ? parcel.buyerPaid.toString() : null,
-  };
-}
-
 export async function exportPerson({
   subjectId: userId,
   actorId,
@@ -128,221 +97,7 @@ export async function exportPerson({
       // the mark of the deletion decides what the newsletter has to say; it is no field of the profile
       const { deletedAt, ...profile } = row;
 
-      const orderRows = await tx.order.findMany({
-        where: { userId },
-        orderBy: { id: 'asc' },
-        select: {
-          id: true,
-          status: true,
-          total: true,
-          createdAt: true,
-          paidAt: true,
-          cancelledAt: true,
-          delivery: {
-            select: {
-              method: true,
-              recipientFirstName: true,
-              recipientLastName: true,
-              recipientPhone: true,
-              country: true,
-              postalCode: true,
-              city: true,
-              street: true,
-              house: true,
-              apartment: true,
-              note: true,
-              price: true,
-            },
-          },
-          items: {
-            orderBy: { id: 'asc' },
-            select: {
-              productId: true,
-              variantId: true,
-              quantity: true,
-              unitPrice: true,
-              totalPrice: true,
-              productName: true,
-              product: { select: { name: true } },
-            },
-          },
-        },
-      });
-
-      // what the buyer is told of a send; what it cost the shop is no data of the person. A query
-      // reads at most two relations side by side, so the sends are read apart
-      const sends = await tx.orderShipment.findMany({
-        where: { orderId: { in: orderRows.map((order) => order.id) }, returnId: null },
-        orderBy: { id: 'asc' },
-        select: {
-          orderId: true,
-          carrier: true,
-          trackingNumber: true,
-          trackingUrl: true,
-          shippedAt: true,
-          rolledBackAt: true,
-        },
-      });
-
-      // the statements of return of these orders and their rows: what is the person's own (their
-      // words, their data, their money, the parcel they sent)
-      const statements = await tx.orderReturn.findMany({
-        where: { orderId: { in: orderRows.map((order) => order.id) } },
-        orderBy: { id: 'asc' },
-        select: {
-          id: true,
-          orderId: true,
-          number: true,
-          extendsId: true,
-          statedAt: true,
-          source: true,
-          basis: true,
-          reason: true,
-          description: true,
-          contactName: true,
-          contactEmail: true,
-          ip: true,
-          userAgent: true,
-          closeCode: true,
-          closedAt: true,
-        },
-      });
-      // the parcels the goods of the statements went back to the shop in
-      const statementParcels = await tx.orderShipment.findMany({
-        where: {
-          returnId: { in: statements.map((statement) => statement.id) },
-          direction: 'to_shop',
-        },
-        select: {
-          returnId: true,
-          shippedAt: true,
-          carrier: true,
-          trackingNumber: true,
-          trackingUrl: true,
-          buyerPaid: true,
-        },
-      });
-      const statementRows = await tx.orderReturnItem.findMany({
-        where: { returnId: { in: statements.map((statement) => statement.id) } },
-        orderBy: { id: 'asc' },
-        select: {
-          id: true,
-          returnId: true,
-          quantity: true,
-          goods: true,
-          money: true,
-          amount: true,
-          splitFromId: true,
-          refusedCode: true,
-          notAcceptedReason: true,
-          orderItem: {
-            select: {
-              productId: true,
-              variantId: true,
-              productName: true,
-              product: { select: { name: true } },
-            },
-          },
-        },
-      });
-
-      // what the money of the statements did: their lines of the money journal, oldest first
-      const statementMoney = await readReturnMoneyLines(
-        tx,
-        statements.map((statement) => statement.id),
-      );
-
-      // a form without a code can come from anybody who knows the number and the name of the
-      // recipient: what its sender wrote (the contact, the address, the browser, the words) is the
-      // person's only when the shop took it for theirs (money went back for it) or its email is the
-      // one of the account, and never when root closed it as not of the buyer
-      const accountEmail = profile.email.toLowerCase();
-      const own = new Set(
-        statements
-          .filter(
-            (statement) =>
-              statement.source !== 'form_manual' ||
-              (statement.closeCode !== 'not_buyer' &&
-                (statement.contactEmail.toLowerCase() === accountEmail ||
-                  statementRows.some(
-                    (row) => row.returnId === statement.id && row.money === 'refunded',
-                  ))),
-          )
-          .map((statement) => statement.id),
-      );
-
-      const orders = orderRows.map((order) => ({
-        ...order,
-        shipments: sends
-          .filter((send) => send.orderId === order.id)
-          .map(({ orderId: _orderId, ...send }) => send),
-        returns: statements
-          .filter((statement) => statement.orderId === order.id)
-          .map(
-            ({
-              orderId: _orderId,
-              number,
-              contactName,
-              contactEmail,
-              ip,
-              userAgent,
-              description,
-              closeCode: _closeCode,
-              ...statement
-            }) => {
-              const lines = statementMoney.get(statement.id) ?? [];
-              const shares = rowSharesOf(lines);
-
-              return {
-                ...statement,
-                code: returnCodeOf(statement.basis, order.id, number),
-                // the words of an admin on a statement of the shop are a note of the shop; the address
-                // and the browser of it are of the admin
-                description:
-                  own.has(statement.id) && statement.source !== 'admin' ? description : null,
-                contact: own.has(statement.id) ? { name: contactName, email: contactEmail } : null,
-                ip: own.has(statement.id) && statement.source !== 'admin' ? ip : null,
-                userAgent: own.has(statement.id) && statement.source !== 'admin' ? userAgent : null,
-                // the parcel the goods went back in: the carrier, the number and the link, and
-                // what the person paid the carrier
-                proof: proofOf(statementParcels.find((parcel) => parcel.returnId === statement.id)),
-                items: statementRows
-                  .filter((row) => row.returnId === statement.id)
-                  .map((row) => {
-                    // the line that put the money of the row where it stands
-                    const line = lastLineOfRow(lines, statementRows, row);
-                    const share = shares.get(row.id);
-
-                    return {
-                      productId: row.orderItem.productId,
-                      variantId: row.orderItem.variantId,
-                      name: itemNameOf(row.orderItem),
-                      quantity: row.quantity,
-                      money: row.money,
-                      amount: row.amount.toString(),
-                      // the delivery that went back with the row, and the cost of the way back taken
-                      // off its money
-                      deliveryShare: String(share?.delivery ?? 0),
-                      shippingDeduction: String(share?.deduction ?? 0),
-                      refundedAt: row.money === 'refunded' ? sentAtOf(line) : null,
-                      // why the money was refused, as the order of the buyer says it: the goods not
-                      // accepted, or not arrived (with the code root closed the row with)
-                      refusal:
-                        row.money !== 'refused'
-                          ? null
-                          : row.goods === 'not_accepted'
-                            ? row.notAcceptedReason
-                            : (row.refusedCode ?? 'not_arrived'),
-                      outside:
-                        row.money === 'refunded' && line?.event === 'money.outside' && line.method
-                          ? { method: line.method, note: line.note }
-                          : null,
-                    };
-                  }),
-              };
-            },
-          ),
-      }));
+      const orders = await readExportOrders(tx, userId, profile.email);
 
       const favorites = await tx.favorite.findMany({
         where: { userId },
@@ -481,7 +236,7 @@ export async function exportPerson({
       // the names the variants have now: a cart and the favorites show them
       const liveNames = await variantNamesOf(tx, [
         ...orders
-          .filter((order) => order.status === 'pending' || order.status === 'unconfirmed')
+          .filter((order) => isCart(order.status))
           .flatMap((order) => order.items.map((item) => item.variantId)),
         ...favorites.map((favorite) => favorite.variantId),
       ]);
@@ -489,22 +244,7 @@ export async function exportPerson({
       return {
         exportedAt: new Date(),
         profile,
-        orders: orders.map(({ total, items, delivery, ...order }) => ({
-          ...order,
-          total: total.toString(),
-          delivery: delivery && { ...delivery, price: delivery.price.toString() },
-          // a position is a variant of a product: both ids, the name of the variant and the prices
-          // the confirmation kept (the name and the price of now for a cart)
-          items: items.map(({ product, productName, unitPrice, totalPrice, ...item }) => ({
-            ...item,
-            name:
-              order.status === 'pending' || order.status === 'unconfirmed'
-                ? (liveNames.get(item.variantId)?.name ?? product.name)
-                : itemNameOf({ productName, variantId: item.variantId, product }),
-            unitPrice: unitPrice.toString(),
-            totalPrice: totalPrice.toString(),
-          })),
-        })),
+        orders: orders.map((order) => exportedOrderOf(order, liveNames)),
         // a favorite is a variant of a product: both ids and the name of the variant
         favorites: favorites.map(({ product, ...favorite }) => ({
           ...favorite,

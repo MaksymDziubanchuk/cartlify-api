@@ -24,7 +24,7 @@ jest.unstable_mockModule('@routes/api/payments/services/helpers/settlePaidPage.h
 }));
 
 const { processMissedOrderReservationExpiries } =
-  await import('@routes/api/orders/services/helpers/orderTimeoutQueue.helper.js');
+  await import('@routes/api/orders/services/helpers/orderTimeoutJobs.helper.js');
 
 const NOW = new Date('2026-10-24T12:00:00.000Z');
 

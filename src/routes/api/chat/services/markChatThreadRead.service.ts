@@ -12,19 +12,10 @@ import {
     ResourceBusyError,
 } from '@utils/errors.js';
 
-import type { ChatThreadItemDto } from 'types/dto/chats.dto.js';
-import type { UserId } from 'types/ids.js';
-import type { Role } from 'types/user.js';
-
-interface MarkChatThreadReadDto {
-    actorId: UserId;
-    actorRole: Role;
-    threadId: string;
-}
-
-interface MarkChatThreadReadResponseDto {
-    thread: ChatThreadItemDto;
-}
+import type {
+    MarkChatThreadReadDto,
+    MarkChatThreadReadResponseDto,
+} from 'types/dto/chats.dto.js';
 
 interface LockedChatThreadDto {
     id: string;

@@ -31,21 +31,6 @@ export type LinkedInIdTokenPayload = {
   locale?: string;
 };
 
-export type LinkedInUserInfoResponse = {
-  // OIDC UserInfo
-  sub: string;
-
-  // optional identity data
-  name?: string;
-  given_name?: string;
-  family_name?: string;
-  picture?: string;
-  locale?: string;
-
-  email?: string;
-  email_verified?: boolean;
-};
-
 const { LINKEDIN_STATE_SECRET, LINKEDIN_CLIENT_ID, LINKEDIN_REDIRECT_URI, LINKEDIN_CLIENT_SECRET } =
   env;
 

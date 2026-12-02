@@ -70,6 +70,13 @@ const openChat = (threadId: string, actor: TestUser = admin) =>
     headers: { cookie: accessCookie(actor) },
   });
 
+const readChat = (threadId: string, actor: TestUser = admin) =>
+  app.inject({
+    method: 'POST',
+    url: `/api/chat/admin/threads/${threadId}/read`,
+    headers: withCsrf(csrf, accessCookie(actor)),
+  });
+
 const closeChat = (
   threadId: string,
   actor: TestUser = admin,
@@ -142,9 +149,9 @@ describe('GET /api/chat/admin/threads', () => {
     expect(await queueOf('active')).not.toContain(chat.id);
   });
 
-  it('moves a chat an admin opened to the active queue', async () => {
+  it('moves a chat an admin read to the active queue', async () => {
     const chat = await createChatThread((await customer()).id);
-    expect((await openChat(chat.id)).statusCode).toBe(200);
+    expect((await readChat(chat.id)).statusCode).toBe(200);
 
     expect(await queueOf('active')).toContain(chat.id);
     expect(await queueOf('waiting')).not.toContain(chat.id);
@@ -165,7 +172,7 @@ describe('GET /api/chat/admin/threads', () => {
     const first = await createChatThread((await customer()).id);
     const second = await createChatThread((await customer()).id);
     const read = await createChatThread((await customer()).id);
-    expect((await openChat(read.id)).statusCode).toBe(200);
+    expect((await readChat(read.id)).statusCode).toBe(200);
     const undescribed = await escalatedChat((await customer()).id);
     const bot = await createChatThread((await customer()).id, { type: 'bot' });
 
@@ -183,7 +190,7 @@ describe('GET /api/chat/admin/threads', () => {
     const chat = await createChatThread((await customer()).id);
     expect(await queueOf('unread')).toContain(chat.id);
 
-    expect((await openChat(chat.id)).statusCode).toBe(200);
+    expect((await readChat(chat.id)).statusCode).toBe(200);
 
     expect(await queueOf('active')).toContain(chat.id);
     expect(await queueOf('unread')).not.toContain(chat.id);
@@ -245,21 +252,29 @@ describe('GET /api/chat/admin/threads', () => {
 });
 
 describe('GET /api/chat/admin/threads/:threadId', () => {
-  it('opens a waiting chat: the messages of the customer become read, nothing waits any more', async () => {
+  // a list that opens its links ahead or a scanner may read it: the chat still waits
+  it('shows a waiting chat with its messages and changes nothing of it', async () => {
     const chat = await createChatThread((await customer()).id);
+    const before = await threadOf(chat.id);
 
     const res = await openChat(chat.id);
     const body = res.json();
 
     expect(res.statusCode).toBe(200);
-    expect(body.thread).toMatchObject({ id: chat.id, status: 'open', unreadCount: 0 });
-    expect(body.thread.adminRequestedAt).toBeNull();
-    expect(body.messages.map((m: { content: string }) => m.content)).toEqual([
-      'Where is my order?',
+    expect(body.thread).toMatchObject({
+      id: chat.id,
+      status: 'open',
+      unreadCount: 1,
+      adminRequestedAt: expect.any(String),
+    });
+    expect(body.messages).toEqual([
+      expect.objectContaining({ content: 'Where is my order?', isRead: false }),
     ]);
+    expect(await threadOf(chat.id)).toEqual(before);
     expect(await messagesOf(chat.id)).toEqual([
-      { senderType: 'user', isRead: true, content: 'Where is my order?' },
+      { senderType: 'user', isRead: false, content: 'Where is my order?' },
     ]);
+    expect(await queueOf('waiting')).toContain(chat.id);
   });
 
   // the admin goes into a chat from the profile of the customer (openChatThreadId) at any time
@@ -270,9 +285,6 @@ describe('GET /api/chat/admin/threads/:threadId', () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.json().thread).toMatchObject({ id: chat.id, type: 'admin', status: 'open' });
-    // the admin took it: it waits in no queue any more, it is one of the active chats
-    expect(await queueOf('active')).toContain(chat.id);
-    expect(await queueOf('waiting')).not.toContain(chat.id);
   });
 
   it('gives the closed chats of the same customer before it', async () => {
@@ -322,6 +334,102 @@ describe('GET /api/chat/admin/threads/:threadId', () => {
     const chat = await createChatThread(user.id);
 
     const res = await openChat(chat.id, user);
+
+    expect({ status: res.statusCode, code: res.json().errorCode }).toEqual({
+      status: 403,
+      code: 'INSUFFICIENT_ROLE',
+    });
+  });
+});
+
+describe('POST /api/chat/admin/threads/:threadId/read', () => {
+  it('marks the messages of the customer as read, nothing waits any more, and the chat hears it', async () => {
+    const user = await customer();
+    const chat = await createChatThread(user.id);
+    const socket = await socketOf(user);
+    await socket.join(chat.id);
+
+    const res = await readChat(chat.id);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().thread).toMatchObject({
+      id: chat.id,
+      status: 'open',
+      unreadCount: 0,
+      adminRequestedAt: null,
+      adminUnreadSince: null,
+    });
+    expect(await messagesOf(chat.id)).toEqual([
+      { senderType: 'user', isRead: true, content: 'Where is my order?' },
+    ]);
+    expect((await socket.take('thread:read')).payload).toMatchObject({
+      thread: { id: chat.id, unreadCount: 0 },
+      readerId: admin.id,
+      readerRole: 'ADMIN',
+    });
+  });
+
+  it('takes a chat whose customer has not described the problem yet out of the waiting ones', async () => {
+    const chat = await escalatedChat((await customer()).id);
+
+    const res = await readChat(chat.id);
+
+    expect(res.statusCode).toBe(200);
+    // the admin took it: it waits in no queue any more, it is one of the active chats
+    expect(await queueOf('active')).toContain(chat.id);
+    expect(await queueOf('waiting')).not.toContain(chat.id);
+  });
+
+  it('changes nothing when it is called again', async () => {
+    const chat = await createChatThread((await customer()).id);
+    await readChat(chat.id);
+    const messages = await messagesOf(chat.id);
+
+    const again = await readChat(chat.id);
+
+    expect(again.statusCode).toBe(200);
+    expect(again.json().thread).toMatchObject({ unreadCount: 0, adminRequestedAt: null });
+    expect(await messagesOf(chat.id)).toEqual(messages);
+  });
+
+  it('refuses a closed chat and leaves it as it is', async () => {
+    const chat = await createChatThread((await customer()).id, { status: 'closed' });
+    const before = await threadOf(chat.id);
+
+    const res = await readChat(chat.id);
+
+    expect({ status: res.statusCode, code: res.json().errorCode }).toEqual({
+      status: 409,
+      code: 'CHAT_THREAD_CLOSED',
+    });
+    expect(await threadOf(chat.id)).toEqual(before);
+  });
+
+  it('refuses a chat with the bot: it is the customer alone', async () => {
+    const chat = await createChatThread((await customer()).id, { type: 'bot' });
+
+    const res = await readChat(chat.id);
+
+    expect({ status: res.statusCode, code: res.json().errorCode }).toEqual({
+      status: 403,
+      code: 'CHAT_THREAD_FORBIDDEN',
+    });
+  });
+
+  it('answers 404 for no such chat', async () => {
+    const res = await readChat(randomUUID());
+
+    expect({ status: res.statusCode, code: res.json().errorCode }).toEqual({
+      status: 404,
+      code: 'CHAT_THREAD_NOT_FOUND',
+    });
+  });
+
+  it('refuses a user', async () => {
+    const user = await customer();
+    const chat = await createChatThread(user.id);
+
+    const res = await readChat(chat.id, user);
 
     expect({ status: res.statusCode, code: res.json().errorCode }).toEqual({
       status: 403,

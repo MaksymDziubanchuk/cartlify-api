@@ -6,7 +6,6 @@ import {
   checkNewsletterContent,
   disabledLocalesOf,
   emptyNewsletterContent,
-  languagesOfContent,
   localesForContent,
   missingInContent,
   type NewsletterContentContext,
@@ -636,16 +635,6 @@ describe('emptyNewsletterContent', () => {
 
   it('is a new object every time', () => {
     expect(emptyNewsletterContent()).not.toBe(emptyNewsletterContent());
-  });
-});
-
-describe('languagesOfContent', () => {
-  it('lists the languages that have a subject, in the order they were given', () => {
-    expect(languagesOfContent(check(base({ subject: { uk: 'a', en: 'b' } })))).toEqual([
-      'uk',
-      'en',
-    ]);
-    expect(languagesOfContent(emptyNewsletterContent())).toEqual([]);
   });
 });
 

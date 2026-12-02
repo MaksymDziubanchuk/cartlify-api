@@ -8,7 +8,7 @@ import { failureOf } from '@helpers/failureOf.js';
 import { deliveryProvider } from '@providers/delivery/index.js';
 import { ConflictError, NotFoundError } from '@utils/errors.js';
 
-import { mapOrderRowToResponse, orderContextOf, readOrderResponse } from './helpers/index.js';
+import { readAdminOrder } from './helpers/adminOrder.helper.js';
 
 import type { OrderResponseDto } from 'types/dto/orders.dto.js';
 import type { UserId } from 'types/ids.js';
@@ -134,15 +134,6 @@ export async function voidPendingParcels(
     if (pending.length < batch) return voided;
     after = pending[pending.length - 1]!.id;
   }
-}
-
-async function readAdminOrder(actor: Actor, orderId: number): Promise<OrderResponseDto> {
-  return tx(async (db) => {
-    await setUserContext(db, { userId: actor.actorId, role: actor.actorRole });
-    const row = await readOrderResponse(db, orderId);
-    if (!row) throw new NotFoundError('ORDER_NOT_FOUND', { orderId });
-    return mapOrderRowToResponse(row, await orderContextOf(db, [row], 'admin'), 'admin');
-  });
 }
 
 // POST /api/orders/:orderId/parcels/void: an admin made the parcels wrong and makes them again; each

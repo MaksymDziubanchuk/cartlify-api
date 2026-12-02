@@ -24,6 +24,85 @@ import {
 
 import type { RegisterDto, RegisterResponseDto } from 'types/dto/auth.dto.ts';
 
+// the account the registration fills in: a new one, or the one of the address that nobody verified.
+// What follows in the transaction runs as its user
+async function writeAccount(
+  tx: Prisma.TransactionClient,
+  person: {
+    email: string;
+    passwordHash: string;
+    name: string | undefined;
+    locale: string | undefined;
+    guestId: RegisterDto['userId'];
+  },
+): Promise<number> {
+  const { email, passwordHash, name, locale, guestId } = person;
+
+  // an account of the address already there: the system reads it, a guest sees no users
+  await setAdminContext(tx);
+  const [existing] = await tx.$queryRaw<
+    { id: number; isVerified: boolean; authProvider: string; role: Role }[]
+  >`
+    select id, "isVerified", "authProvider", role
+    from cartlify.users
+    where email = ${email}
+  `;
+
+  let id: number;
+
+  if (existing) {
+    // a verified account, one of a provider or of an admin belongs to someone
+    if (existing.isVerified || existing.authProvider !== 'LOCAL' || existing.role !== 'USER') {
+      throw new ConflictError('EMAIL_ALREADY_IN_USE');
+    }
+
+    id = existing.id;
+    await setUserContext(tx, { userId: id, role: 'USER' });
+
+    await tx.user.update({
+      where: { id },
+      data: {
+        passwordHash,
+        ...(name ? { name } : {}),
+        ...(locale ? { locale } : {}),
+        updatedAt: new Date(),
+      },
+      select: { id: true },
+    });
+
+    // the links mailed for the account before end, the new one is the only way in
+    await tx.userToken.updateMany({
+      where: { userId: id, type: 'VERIFY_EMAIL', usedAt: null },
+      data: { usedAt: new Date() },
+    });
+  } else {
+    await setGuestContext(tx, guestId);
+
+    // create user row; a guest may create only a USER
+    await tx.$executeRaw`
+      insert into cartlify.users (email, "passwordHash", role, "isVerified", name, locale)
+      values (
+        ${email},
+        ${passwordHash},
+        'USER'::cartlify."Role",
+        false,
+        ${name ?? null},
+        ${locale ?? null}
+      )
+    `;
+
+    // read new user id
+    [{ id }] = await tx.$queryRaw<{ id: number }[]>`
+      select currval(pg_get_serial_sequence('cartlify.users', 'id'))::int as id
+    `;
+
+    // everything below runs as this user
+    await setUserContext(tx, { userId: id, role: 'USER' });
+  }
+
+  return id;
+}
+
 // local register flow
 // create user + verify token. The data of the guest stays with the guest: nobody proved the
 // email yet, a mistyped address would take the chats and favorites of the browser into the
@@ -72,67 +151,13 @@ export async function register({
 
   try {
     result = await prisma.$transaction(async (tx) => {
-      // an account of the address already there: the system reads it, a guest sees no users
-      await setAdminContext(tx);
-      const [existing] = await tx.$queryRaw<
-        { id: number; isVerified: boolean; authProvider: string; role: Role }[]
-      >`
-        select id, "isVerified", "authProvider", role
-        from cartlify.users
-        where email = ${cleanEmail}
-      `;
-
-      let id: number;
-
-      if (existing) {
-        // a verified account, one of a provider or of an admin belongs to someone
-        if (existing.isVerified || existing.authProvider !== 'LOCAL' || existing.role !== 'USER') {
-          throw new ConflictError('EMAIL_ALREADY_IN_USE');
-        }
-
-        id = existing.id;
-        await setUserContext(tx, { userId: id, role: 'USER' });
-
-        await tx.user.update({
-          where: { id },
-          data: {
-            passwordHash,
-            ...(cleanName ? { name: cleanName } : {}),
-            ...(cleanLocale ? { locale: cleanLocale } : {}),
-            updatedAt: new Date(),
-          },
-          select: { id: true },
-        });
-
-        // the links mailed for the account before end, the new one is the only way in
-        await tx.userToken.updateMany({
-          where: { userId: id, type: 'VERIFY_EMAIL', usedAt: null },
-          data: { usedAt: new Date() },
-        });
-      } else {
-        await setGuestContext(tx, guestId);
-
-        // create user row; a guest may create only a USER
-        await tx.$executeRaw`
-          insert into cartlify.users (email, "passwordHash", role, "isVerified", name, locale)
-          values (
-            ${cleanEmail},
-            ${passwordHash},
-            'USER'::cartlify."Role",
-            false,
-            ${cleanName ?? null},
-            ${cleanLocale ?? null}
-          )
-        `;
-
-        // read new user id
-        [{ id }] = await tx.$queryRaw<{ id: number }[]>`
-          select currval(pg_get_serial_sequence('cartlify.users', 'id'))::int as id
-        `;
-
-        // everything below runs as this user
-        await setUserContext(tx, { userId: id, role: 'USER' });
-      }
+      const id = await writeAccount(tx, {
+        email: cleanEmail,
+        passwordHash,
+        name: cleanName,
+        locale: cleanLocale,
+        guestId,
+      });
 
       // the versions in force, each one accepted; none while root has published none
       const current = versionsOf(await currentConsentDocuments(tx));

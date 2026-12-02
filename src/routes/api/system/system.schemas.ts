@@ -38,12 +38,6 @@ const systemReadyErrorResponseExample = {
     timestamp: '2026-01-01T10:00:00.000Z',
 };
 
-const systemInfoResponseExample = {
-    name: 'cartlify',
-    version: '1.0.0',
-    env: 'development',
-};
-
 // Schema for application health status
 const healthSchema = {
     operationId: 'getSystemHealth',
@@ -81,27 +75,11 @@ const readySchema = {
     },
 } satisfies FastifySchema;
 
-// Schema for public project information
-const infoSchema = {
-    operationId: 'getSystemInfo',
-    summary: 'Get project information',
-    description: 'Returns public project metadata: the name and the version of the package and the mode of the server.',
-
-    response: {
-        200: {
-            description: 'Project information was returned successfully.',
-            $ref: 'SystemInfoResponse#',
-            examples: [systemInfoResponseExample],
-        },
-    },
-} satisfies FastifySchema;
-
 // Group system routes under the system Swagger tag
 export const systemSchemas = withOpenApiTag(
     {
         healthSchema,
         readySchema,
-        infoSchema,
     },
     'system',
 );

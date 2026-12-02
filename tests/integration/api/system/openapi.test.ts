@@ -435,17 +435,6 @@ describe('the product routes', () => {
     });
   });
 
-  it('asks the variant in the query of the price history of a product', () => {
-    const query = operation('get', '/api/products/{productId}/price-history').parameters ?? [];
-
-    expect(
-      query
-        .filter((parameter) => parameter.in === 'query')
-        .map((p) => p.name)
-        .sort(),
-    ).toEqual(['cursor', 'limit', 'variantId']);
-  });
-
   it('shows the sale of a variant next to its price, only while it lasts', () => {
     const answerOf = (path: string) =>
       resolve(

@@ -4,20 +4,9 @@ import { describe, expect, it } from '@jest/globals';
 import {
   orderAfterMoves,
   refuseWrite,
-  repeatedVariantIds,
   takenAsks,
 } from '@routes/api/products/services/helpers/variantsBatch.helper.js';
 import { ConflictError } from '@utils/errors.js';
-
-describe('repeatedVariantIds', () => {
-  it('names each variant given more than once, once, in the order they come back', () => {
-    expect(repeatedVariantIds([4, 2, 4, 9, 2, 4])).toEqual([4, 2]);
-  });
-
-  it('is empty when each variant comes once', () => {
-    expect(repeatedVariantIds([1, 2, 3])).toEqual([]);
-  });
-});
 
 // a write the database refused names its variant
 describe('refuseWrite', () => {

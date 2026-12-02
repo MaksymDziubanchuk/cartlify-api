@@ -25,7 +25,7 @@ export const SQL = {
   // the request mail the provider refused: the mark of the day is taken back
   mailFailed: 'select cartlify.newsletter_request_mail_failed($1, $2) as done',
   confirm: 'select * from cartlify.newsletter_confirm($1, $2, $3)',
-  notMe: 'select cartlify.newsletter_not_me($1, $2, $3) as done',
+  notMe: 'select cartlify.newsletter_not_me($1) as done',
   manageGet: 'select * from cartlify.newsletter_manage_get($1)',
   manageSetLocale: 'select cartlify.newsletter_manage_set_locale($1, $2, $3, $4) as done',
   manageUnsubscribe:
