@@ -26,6 +26,8 @@ on:
           # db/data/* (the clear scripts) wipe data: they are run only by hand from a local machine,
           # never through this workflow, on dev neither
 
+permissions: {}
+
 concurrency:
   # prevent parallel db mutations per target
   group: db-sql-${{ inputs.target_db }}
@@ -34,6 +36,9 @@ concurrency:
 jobs:
   run_sql:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
 
     # prod only from develop, the branch its migrations come from too
     if: inputs.target_db != 'prod' || github.ref == 'refs/heads/develop'
@@ -42,10 +47,17 @@ jobs:
     # (Settings -> Environments -> prod -> Required reviewers)
     environment: ${{ inputs.target_db }}
 
+    # the inputs reach the scripts as variables, never pasted into their text
+    env:
+      SQL_FILE: ${{ inputs.sql_file }}
+      TARGET_DB: ${{ inputs.target_db }}
+
     steps:
       # get repo files so runner can access db scripts; nothing connects before the masking
       - name: Checkout repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # the repo is public and so are its logs: psql and prisma print parts of a database
       # address, github hides only whole secrets; every part is masked before anything connects
@@ -63,7 +75,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          SCRIPT="${{ inputs.sql_file }}"
+          SCRIPT="$SQL_FILE"
 
           # allow only .sql files
           case "$SCRIPT" in
@@ -122,14 +134,14 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ "${{ inputs.target_db }}" = "dev" ]; then
+          if [ "$TARGET_DB" = "dev" ]; then
             URL="$DEV_URL"
           else
             URL="$PROD_URL"
           fi
 
           psql -v ON_ERROR_STOP=1 -tAc "select 1" "$URL" > /dev/null
-          echo "target: ${{ inputs.target_db }}, script: ${{ inputs.sql_file }}, connection ok"
+          echo "target: $TARGET_DB, script: $SQL_FILE, connection ok"
 
       # run selected sql on dev db; a script waits at most 5 s for a busy table (lock_timeout)
       # and rolls back, so it runs again, up to 3 times
@@ -137,7 +149,7 @@ jobs:
         if: inputs.target_db == 'dev'
         env:
           DATABASE_URL: ${{ secrets.DEV_DB_URL }}
-        run: bash .github/scripts/run-sql-with-retry.sh "${{ inputs.sql_file }}"
+        run: bash .github/scripts/run-sql-with-retry.sh "$SQL_FILE"
 
       # run selected sql on prod db; a script waits at most 5 s for a busy table (lock_timeout)
       # and rolls back, so it runs again, up to 3 times
@@ -145,11 +157,11 @@ jobs:
         if: inputs.target_db == 'prod'
         env:
           DATABASE_URL: ${{ secrets.PROD_DB_URL }}
-        run: bash .github/scripts/run-sql-with-retry.sh "${{ inputs.sql_file }}"
+        run: bash .github/scripts/run-sql-with-retry.sh "$SQL_FILE"
 
       # node and prisma client are needed only for the structure check below
       - name: Setup Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: npm
@@ -186,6 +198,7 @@ jobs:
   deny_prod_from_other_branches:
     name: Deny prod runs outside develop
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     if: inputs.target_db == 'prod' && github.ref != 'refs/heads/develop'
     steps:
       - run: |

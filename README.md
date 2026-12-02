@@ -4,7 +4,7 @@
 
 **The backend of an online shop for the EU market: outside services you can swap, money that always adds up, rules the database itself enforces, and every path of every role walked by tests.**
 
-[![Tests](https://github.com/MaksymDziubanchuk/Cartlify/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/MaksymDziubanchuk/Cartlify/actions/workflows/tests.yml)
+[![Tests](https://github.com/MaksymDziubanchuk/cartlify-api/actions/workflows/ci-tests.yml/badge.svg?branch=main)](https://github.com/MaksymDziubanchuk/cartlify-api/actions/workflows/ci-tests.yml)
 ![Node.js](https://img.shields.io/badge/Node.js-24-5FA04E?logo=nodedotjs&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)
 ![Fastify](https://img.shields.io/badge/Fastify-5-000000?logo=fastify&logoColor=white)
@@ -55,8 +55,8 @@ Also in use: Stripe, ShippyPro, fiskaly, Cloudinary, SendGrid, OpenAI, Cloudflar
 ## 🚀 Quick Start
 
 ```bash
-git clone https://github.com/MaksymDziubanchuk/Cartlify.git
-cd Cartlify
+git clone https://github.com/MaksymDziubanchuk/cartlify-api.git
+cd cartlify-api
 npm ci
 cp .env.example .env
 ```
@@ -93,6 +93,7 @@ Every command: [commands](docs/commands.md).
 | [Configuration](docs/configuration.md)       | every environment variable                                                    |
 | [Local setup](docs/setup.md)                 | the database, Redis and the app on your machine                               |
 | [Commands](docs/commands.md)                 | build, start, migrations, tests, demo data, a copy of prod for dev            |
+| [CI](docs/ci.md)                             | the checks of GitHub Actions, the tests in groups, real services by hand      |
 | [Status](docs/status.md)                     | where the project stands                                                      |
 
 ## License

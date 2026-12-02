@@ -42,7 +42,7 @@ Cartlify was built to demonstrate backend engineering decisions that are relevan
 | Internationalization          | i18next, a dictionary file per language (`src/locales/`)                                                                                                                           | Implemented |
 | Lint / formatting             | ESLint, Prettier                                                                                                                                                                   | Implemented |
 | Testing                       | Jest unit and integration tests, PostgreSQL and Redis in Docker                                                                                                                    | Implemented |
-| CI utilities                  | GitHub Actions for tests, DB migration, SQL execution and the check of the DB structure against its snapshot                                                                       | Implemented |
+| CI utilities                  | GitHub Actions: code, tests in groups, vulnerabilities, secrets (Gitleaks), the workflows (zizmor), the DB against its snapshot; DB migration and SQL by hand                      | Implemented |
 
 ## Project Structure
 
@@ -107,7 +107,7 @@ Cartlify/
 │   ├── coverage/               # generated coverage report (gitignored)
 │   └── run.mjs                 # test launcher behind npm test
 ├── docker-compose.test.yml     # disposable PostgreSQL and Redis for integration tests
-├── .github/workflows/          # tests, DB migration, SQL execution and DB structure check workflows
+├── .github/workflows/          # the checks (ci-*.yml), the manual tests and DB workflows, docs/ci.md
 └── package.json
 ```
 
@@ -148,4 +148,4 @@ Current production-oriented pieces already present:
 - OAuth support
 - structured backend module boundaries
 - Swagger/OpenAPI documentation deployed with the running API
-- unit and integration tests on every push in GitHub Actions
+- the checks of GitHub Actions on every push and pull request: code, tests in three groups, vulnerabilities, secrets, the workflows, the database against its snapshot ([CI](ci.md))

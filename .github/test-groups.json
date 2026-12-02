@@ -1,0 +1,29 @@
+{
+  "1": [
+    "unit",
+    "api:admin",
+    "api:orders",
+    "api:returns",
+    "api:users",
+    "api:system",
+    "api:root",
+    "api:delivery",
+    "config",
+    "api:parties",
+    "api:reviews",
+    "api:auth",
+    "api:attributes",
+    "api:withdrawals",
+    "api:favorites"
+  ],
+  "2": [
+    "api:products",
+    "db",
+    "api:payments",
+    "api:chat",
+    "api:categories",
+    "api:legal",
+    "providers"
+  ],
+  "3": ["flows", "api:newsletters", "worker", "api:shopSettings", "api:documents"]
+}

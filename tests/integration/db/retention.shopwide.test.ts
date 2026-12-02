@@ -96,6 +96,12 @@ const daysAgo = (days: number, minutes = 0) =>
 
 const NOW = `(now() at time zone 'UTC')`;
 
+// the rows a transaction makes are dated by its start (now()), a version of the policy by the clock,
+// and both columns keep milliseconds: a version published within the first millisecond of the
+// transaction takes the date of its rows and counts as the version in force when they were made.
+// A test with two versions waits past that millisecond before the first one
+const pastFirstMillisecond = (db: DbSession) => db.rows('select 1 from pg_sleep(0.002)');
+
 type Terms = {
   loginAddresses: number;
   guestData: number;
@@ -667,6 +673,7 @@ describe('cartlify.cleanup_deleted_accounts_chats', () => {
 
   it('cleans at once with a term of one day, and keeps the chats of an account deleted today with a term of two', async () => {
     const left = await inRolledBackTx(async (db) => {
+      await pastFirstMillisecond(db);
       await publishPolicy(db, { deletedChats: 1 });
       const once = await chatOf(db, leaver);
       await markDeleted(db, leaver, daysAgo(0, 1));
@@ -1903,6 +1910,7 @@ describe('cartlify.cleanup_deleted_accounts_recipients', () => {
 
   it('cleans at once with a term of one day, and keeps the orders of an account deleted today with a term of two', async () => {
     const result = await inRolledBackTx(async (db) => {
+      await pastFirstMillisecond(db);
       await publishPolicy(db, { recipient: 1 });
       const once = await waitingFor(db, leaver);
       await markDeleted(db, leaver, daysAgo(0, 1));

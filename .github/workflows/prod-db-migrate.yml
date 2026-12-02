@@ -3,6 +3,8 @@ name: PROD DB — Prisma migrate deploy (develop only)
 on:
   workflow_dispatch:
 
+permissions: {}
+
 concurrency:
   group: prod-db-migrations
   cancel-in-progress: false
@@ -11,6 +13,9 @@ jobs:
   migrate_prod:
     name: Apply Prisma migrations to PROD database
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
 
     if: github.ref == 'refs/heads/develop'
 
@@ -20,9 +25,10 @@ jobs:
     steps:
       # nothing connects before the masking below
       - name: Checkout develop
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: develop
+          persist-credentials: false
 
       # the repo is public and so are its logs: prisma prints parts of the database address,
       # github hides only whole secrets; every part is masked before anything connects
@@ -32,7 +38,7 @@ jobs:
         run: bash .github/scripts/mask-db-urls.sh
 
       - name: Setup Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: npm
@@ -53,6 +59,7 @@ jobs:
   deny_non_develop:
     name: Deny run on non-develop branches
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     if: github.ref != 'refs/heads/develop'
     steps:
       - run: |

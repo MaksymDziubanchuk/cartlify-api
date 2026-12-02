@@ -21,4 +21,5 @@
 | [Configuration](configuration.md)       | every environment variable                                                                                |
 | [Local setup](setup.md)                 | the database, Redis and the app on your machine                                                           |
 | [Commands](commands.md)                 | build, start, migrations, tests, demo data, a copy of prod for dev                                        |
+| [CI](ci.md)                             | the checks of GitHub Actions, the tests in groups, real services by hand, Dependabot                      |
 | [Status](status.md)                     | where the project stands                                                                                  |

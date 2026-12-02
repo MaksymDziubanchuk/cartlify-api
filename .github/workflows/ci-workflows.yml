@@ -1,0 +1,44 @@
+name: CI — Workflows
+
+# zizmor over .github: the faults of the workflows themselves (an action not pinned by its commit,
+# broader rights than a job needs, a credential left in the checkout, an input pasted into a
+# script, a dependabot update without a cooldown). Offline: it asks nothing of the network. The
+# image is pinned by its digest
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+  pull_request:
+    branches:
+      - develop
+      - main
+
+permissions: {}
+
+# a newer push to the same branch makes the older run pointless
+concurrency:
+  group: ci-workflows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workflows:
+    name: Workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # zizmor 1.33.1 (MIT)
+      - name: Check the workflows
+        run: >-
+          docker run --rm -v "$PWD:/repo:ro"
+          ghcr.io/zizmorcore/zizmor@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516
+          --offline --format plain /repo/.github
