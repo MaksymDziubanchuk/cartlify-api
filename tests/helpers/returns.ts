@@ -187,6 +187,12 @@ export async function withdrawalStatementIn(
   quantity: number,
 ): Promise<number> {
   await db.as({ role: 'ADMIN', userId: adminId });
+  // the goods are with the buyer: a paid order is sent first, as the goods of an order not sent are on
+  // the shelf and come back at once (decision 3 of the check of the logic)
+  await db.rows(
+    `update cartlify.orders set status = 'shipped' where id = $1 and status = 'paid' returning id`,
+    orderId,
+  );
   const [row] = await db.rows<{ id: number }>(
     `select cartlify.create_return(
        $1::int, $2::jsonb, 'admin'::cartlify."ReturnSource", 'withdrawal'::cartlify."ReturnBasis",

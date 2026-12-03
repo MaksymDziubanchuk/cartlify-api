@@ -2,7 +2,10 @@ import { Prisma } from '@prisma/client';
 import { tx, isRetryableTxError, getPgMessage } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
-import { holdReasonsOf } from '@helpers/orderHolds.js';
+import { takeReturnSteps, writeReturnAuditLog } from '@db/returnLog.helper.js';
+import { failureOf } from '@helpers/failureOf.js';
+import { holdReasonsOf, type OrderHoldReason } from '@helpers/orderHolds.js';
+import { giveMoneyBack } from '@routes/api/returns/services/refundReturn.service.js';
 import {
   ConflictError,
   ForbiddenError,
@@ -19,6 +22,7 @@ import {
   readOrderResponse,
 } from './helpers/index.js';
 import { boxDataOf, itemsToSendOf } from './helpers/parcelItems.helper.js';
+import { parcelHoldingBackDelivery } from './helpers/parcelCases.helper.js';
 import { sendOrderNoticeEmail } from './helpers/sendOrderNoticeEmail.helper.js';
 import {
   sendOrderStatusEmail,
@@ -85,16 +89,21 @@ const STEP_EVENTS: Record<'manual' | 'pickup', StepEvents> = {
 // hand root has not decided on, a warning or a review of the provider) is not sent: the guard of
 // orders refuses it and the admin is told the reasons. A step back of a manual order takes the send
 // back, and the admin says whether the cost of it stays owed (the carrier was used) or was a
-// mistake (the journal corrects it to nothing). Every step goes to the admin log in the name of the
-// admin with what it did; the buyer is mailed after the commit unless the account is deleted. A
-// second request of the same step (a double click) finds the order moved on and is 409 with no
-// second mail
+// mistake (the journal corrects it to nothing); the goods the open statements wait for are on the
+// shelf again, so they are taken in with the step and their money goes back after the commit.
+// Every step goes to the admin log in the name of the
+// admin with what it did; the buyer is mailed after the commit unless the account is deleted. The
+// step goes only from the status the page saw (`from`): an order in another status now is 409
+// ORDER_STATUS_CHANGED with the status it is in, before any other refusal of the step, so a page
+// out of date (another admin moved the order, a second request of the same step, a double click)
+// changes nothing and mails nobody
 export async function updateOrderStatus(
   {
     actorId,
     actorRole,
     orderId,
     status,
+    from,
     shipments,
     keepShippingCost,
     deliveredAt,
@@ -129,7 +138,7 @@ export async function updateOrderStatus(
   const orderIdRaw = Number(orderId);
 
   try {
-    const from = await tx(
+    const { back } = await tx(
       async (db) => {
         // set rls session context
         await setUserContext(db, { userId: actorId, role: actorRole });
@@ -157,6 +166,16 @@ export async function updateOrderStatus(
           },
         });
         if (!current) throw new NotFoundError('ORDER_NOT_FOUND', { orderId: orderIdRaw });
+
+        // the step goes only from the status the page of the admin saw, before any other refusal of
+        // the step: a page out of date (another admin moved the order meanwhile, a page loaded
+        // before the order was delivered) changes nothing and is told the status now
+        if (current.status !== from) {
+          throw new ConflictError('ORDER_STATUS_CHANGED', {
+            orderId: orderIdRaw,
+            status: current.status,
+          });
+        }
 
         if (!ALLOWED_FROM[status].includes(current.status)) {
           throw new ConflictError('ORDER_STATUS_TRANSITION_INVALID', {
@@ -198,7 +217,20 @@ export async function updateOrderStatus(
             ? await itemsToSendOf(db, orderIdRaw)
             : [];
         if (status === 'shipped' && current.status === 'paid' && carrierOrder) {
-          await assertParcelsHoldAll(db, current.shipments, items);
+          await assertParcelsHoldAll(db, orderIdRaw, current.shipments);
+        }
+
+        // delivered by hand only as an event of the carrier delivers it: a parcel going back, back
+        // at the shop or lost with a unit no statement holds keeps the order sent, the admin tells
+        // what became of it first (the alerts parcels_coming_back and parcels_lost)
+        if (status === 'delivered' && carrierOrder) {
+          const back = await parcelHoldingBackDelivery(db, orderIdRaw);
+          if (back) {
+            throw new ConflictError('PARCEL_STATE_INVALID', {
+              shipmentId: back.id,
+              state: back.state,
+            });
+          }
         }
 
         const parcels = parcelsToSend(sends, items);
@@ -206,18 +238,26 @@ export async function updateOrderStatus(
           assertParcelsLaidOut(parcels, items);
         }
 
-        // the step only from the status it was read in: a request that read the order before
-        // another one moved it changes nothing (the update waits for the row, then finds the new
-        // status); rls holds the same rule
+        // the step only from the status the page saw, the one it was read in: of two requests that
+        // both read it so (two admins at once), the update of the second waits for the row and
+        // finds the status the first one gave it, so it changes nothing; rls holds the same rule
         const moved = await db.order.updateMany({
-          where: { id: orderIdRaw, status: current.status },
+          where: { id: orderIdRaw, status: from },
           data: {
             status,
             ...(deliveredAt !== undefined ? { deliveredAt: new Date(deliveredAt) } : {}),
           },
         });
         if (moved.count !== 1) {
-          throw new ConflictError('ORDER_STATUS_CHANGED', { orderId: orderIdRaw });
+          // the status the other request committed: a statement of its own sees it
+          const now = await db.order.findUnique({
+            where: { id: orderIdRaw },
+            select: { status: true },
+          });
+          throw new ConflictError('ORDER_STATUS_CHANGED', {
+            orderId: orderIdRaw,
+            status: now?.status ?? null,
+          });
         }
 
         const changes: { field: string; old: unknown; new: unknown }[] = [
@@ -234,13 +274,23 @@ export async function updateOrderStatus(
 
         if (carrierOrder) {
           changes.push(
-            ...(await moveCarrierParcels(db, current.shipments, current.status, status)),
+            ...(await moveCarrierParcels(
+              db,
+              current.shipments,
+              current.status,
+              status,
+              deliveredAt !== undefined ? new Date(deliveredAt) : undefined,
+            )),
           );
         }
 
         if (status === 'paid' && onTheirWay.length) {
           changes.push(...(await takeBackParcels(db, onTheirWay, keepShippingCost)));
         }
+
+        // the goods are on the shelf again: what the open statements wait for comes back at once
+        const back =
+          status === 'paid' ? await goodsBackOnShelf(db, actorId, actorRole, orderIdRaw) : [];
 
         await writeAdminAuditLog(db, {
           actorId,
@@ -254,7 +304,7 @@ export async function updateOrderStatus(
           changes,
         });
 
-        return current.status;
+        return { back };
       },
       {
         // keep default isolation and retry only transient lock/conflict errors
@@ -265,6 +315,16 @@ export async function updateOrderStatus(
       },
     );
 
+    // the statements whose goods came back with the step back: their money goes back now, in the
+    // name of the admin; a refund that cannot start is logged, the rows wait for the admin
+    for (const returnId of back) {
+      try {
+        await giveMoneyBack({ returnId, actor: { id: actorId, role: actorRole }, log });
+      } catch (err) {
+        log.error({ ...failureOf(err), returnId }, 'return refund was not started');
+      }
+    }
+
     // the answer is read after the step, in a transaction of its own
     const result = await readOrder(actorId, actorRole, orderIdRaw);
 
@@ -272,19 +332,29 @@ export async function updateOrderStatus(
     if (status === 'shipped' && from === 'paid')
       await sendOrderStatusEmail(orderIdRaw, 'shipped', log);
     else if (status === 'delivered') await sendOrderStatusEmail(orderIdRaw, 'delivered', log);
-    else if (status === 'paid') await sendOrderNoticeEmail(orderIdRaw, 'details_changed', log);
-    else await sendOrderNoticeEmail(orderIdRaw, 'delivery_corrected', log);
+    else if (status === 'paid') {
+      // a step back that put every unit on the shelf cancelled the order: its statements tell the
+      // buyer, the order is no paid one whose details changed
+      if (result.status === 'paid') await sendOrderNoticeEmail(orderIdRaw, 'details_changed', log);
+    } else await sendOrderNoticeEmail(orderIdRaw, 'delivery_corrected', log);
 
     return result;
   } catch (err) {
     if (isAppError(err)) throw err;
 
-    // something holds the order from its sending (the guard of orders, db/05): the admin is told why
+    // something holds the order from its sending, or a pickup ready from its hand-over (the guard
+    // of orders, db/05): the admin is told why
     if (getPgMessage(err) === 'ORDER_ON_HOLD') {
       throw new ConflictError('ORDER_ON_HOLD', {
         orderId: orderIdRaw,
         holds: await holdReasonsOfOrder(actorId, actorRole, orderIdRaw),
       });
+    }
+
+    // a parcel of the delivery provider the carrier took holds units the send by hand names (an
+    // order of a carrier made manual while that parcel waited for its void, taken after all)
+    if (getPgMessage(err) === 'SHIPMENT_BOX_ITEMS_EXCEED') {
+      throw new ConflictError('PARCELS_EXIST', { orderId: orderIdRaw });
     }
 
     // a parcel the buyer refused is on its way back (the guard of orders, db/05)
@@ -305,6 +375,35 @@ export async function updateOrderStatus(
   }
 }
 
+// the step back put the goods on the shelf: the open statements of the order that waited for them
+// take them in at once (return_goods_back_on_step_back, db/05), each with a line of the admin log
+// that names its steps; the ids of those statements
+async function goodsBackOnShelf(
+  db: Prisma.TransactionClient,
+  actorId: UpdateOrderStatusDto['actorId'],
+  actorRole: UpdateOrderStatusDto['actorRole'],
+  orderId: number,
+): Promise<number[]> {
+  const [row] = await db.$queryRaw<{ ids: number[] }[]>`
+    select cartlify.return_goods_back_on_step_back(${orderId}::int) as ids
+  `;
+  const ids = row?.ids ?? [];
+  if (!ids.length) return ids;
+
+  const steps = await takeReturnSteps(db);
+  for (const returnId of ids) {
+    await writeReturnAuditLog(db, {
+      actorId,
+      actorRole,
+      orderId,
+      returnId,
+      event: 'return.receive',
+      steps: steps.filter((step) => step.returnId === returnId),
+    });
+  }
+  return ids;
+}
+
 // the reasons that hold the order, each once, read after the guard refused the step
 async function holdReasonsOfOrder(
   actorId: UpdateOrderStatusDto['actorId'],
@@ -314,7 +413,20 @@ async function holdReasonsOfOrder(
   return tx(async (db) => {
     await setUserContext(db, { userId: actorId, role: actorRole });
 
-    const order = await db.order.findUnique({ where: { id: orderId }, select: { holds: true } });
+    const order = await db.order.findUnique({
+      where: { id: orderId },
+      select: { holds: true, status: true },
+    });
+
+    // a pickup ready at the shop holds nothing in its list: the reasons that would hold it were it
+    // waiting, the ones the guard asked (order_pickup_holds, db/05)
+    if (order?.status === 'shipped') {
+      const [row] = await db.$queryRaw<{ reasons: OrderHoldReason[] }[]>`
+        select cartlify.order_pickup_holds(${orderId}::int) as reasons
+      `;
+      return row?.reasons ?? [];
+    }
+
     return holdReasonsOf(order?.holds);
   });
 }

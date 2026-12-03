@@ -41,6 +41,18 @@ describe('the kind of an event of ShippyPro', () => {
     ]);
   });
 
+  const byExtended = (extendedCode: string, code: number) =>
+    kindOf(shippyProWebhookBody('tracking', parcel, { code, extendedCode }));
+
+  // destroyed is lost for the buyer; a code ShippyPro could not map is read by its code; damaged
+  // is no state the shop acts on yet
+  it('reads destroyed as lost, a code it could not map by its code, and drops damaged', () => {
+    expect(byExtended('5340', 5)).toBe('lost');
+    expect(byExtended('9999', 6)).toBe('delivered');
+    expect(byExtended('9999', 5)).toBeNull();
+    expect(byExtended('5320', 5)).toBeNull();
+  });
+
   it('has none for an event the shop does not act on', () => {
     expect(kindOf({ Event: 'ORDER_ARCHIVED', OrderID: 1234, TransactionID: '7-1' })).toBeNull();
   });

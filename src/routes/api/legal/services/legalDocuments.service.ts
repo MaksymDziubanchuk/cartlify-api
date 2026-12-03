@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 
-import { prisma } from '@db/client.js';
+import { prisma, tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
@@ -123,7 +123,7 @@ export async function publishLegalDocument(
   }
   const fields = kindFieldsOf(args);
 
-  const row = await prisma.$transaction(async (db) => {
+  const row = await tx(async (db) => {
     await setUserContext(db, { userId: args.actorId, role: args.actorRole });
     const created = await db.legalDocument.create({
       data: {
@@ -173,7 +173,7 @@ export async function addLegalDocumentLocale(
   const content = args.content;
   if (!title || !content.trim()) throw new BadRequestError('LEGAL_DOCUMENT_EMPTY');
 
-  const row = await prisma.$transaction(async (db) => {
+  const row = await tx(async (db) => {
     await setUserContext(db, { userId: args.actorId, role: args.actorRole });
     // two languages added at once go one after another: the second is added to the texts the
     // first left
@@ -227,7 +227,7 @@ export async function listLegalDocuments(
     ...(after !== undefined ? { id: { lt: after } } : {}),
   };
 
-  const rows = await prisma.$transaction(async (db) => {
+  const rows = await tx(async (db) => {
     await setUserContext(db, { userId: args.actorId, role: args.actorRole });
     return db.legalDocument.findMany({
       where,
@@ -269,7 +269,7 @@ export async function listLegalDocuments(
 
 // the latest version of each kind, terms first; none before root publishes one
 export async function getCurrentLegalDocuments(): Promise<{ items: LegalDocumentDto[] }> {
-  const rows = await prisma.$transaction((db) => currentDocuments(db));
+  const rows = await tx((db) => currentDocuments(db));
   return { items: rows.map((row) => legalDocumentOf(row)) };
 }
 

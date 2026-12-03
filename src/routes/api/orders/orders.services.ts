@@ -19,6 +19,7 @@ import { updateOrdersStatus } from './services/updateOrdersStatus.service.js';
 
 import { updateShipment } from './services/updateShipment.service.js';
 import { recordCarrierMoney } from './services/recordCarrierMoney.service.js';
+import { correctCarrierMoney } from './services/correctCarrierMoney.service.js';
 
 import { updateOrderDelivery } from './services/updateOrderDelivery.service.js';
 
@@ -45,6 +46,7 @@ export const ordersServices = {
   updateOrdersStatus,
   updateShipment,
   recordCarrierMoney,
+  correctCarrierMoney,
   updateOrderDelivery,
 
   cancelOrderPayment,

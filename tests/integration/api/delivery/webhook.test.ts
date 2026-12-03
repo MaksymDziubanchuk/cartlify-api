@@ -17,7 +17,7 @@ import {
 } from '../../../helpers/factories.js';
 import { takeLogs } from '../../../helpers/logs.js';
 import { watchMail } from '../../../helpers/mail.js';
-import { holdForReview, releaseReview } from '../../../helpers/orders.js';
+import { holdForReview, releaseReview, seenStatusOf } from '../../../helpers/orders.js';
 import { deliveryHarness } from '../../../helpers/providers.js';
 import { resetShopSettings, setShopSettings } from '../../../helpers/shopSettings.js';
 
@@ -164,6 +164,52 @@ describe('POST the webhook of the delivery provider', () => {
     ]);
   });
 
+  // a parcel that ended stays as it ended: a later "back" or "lost" of a delivered parcel moves
+  // nothing (the admin handles a carrier that contradicts itself by hand)
+  it('keeps a delivered parcel delivered when the carrier later says it is back or lost', async () => {
+    const { orderId, parcels } = await orderWithParcels();
+    await event('collected', parcels[0]!);
+    await event('delivered', parcels[0]!);
+    const delivered = await orderOf(orderId);
+    expect(delivered.status).toBe('delivered');
+
+    expect((await event('returned', parcels[0]!)).statusCode).toBe(200);
+    expect((await event('lost', parcels[0]!)).statusCode).toBe(200);
+
+    expect((await stateOf(parcels[0]!.id)).state).toBe('delivered');
+    expect(await orderOf(orderId)).toEqual(delivered);
+  });
+
+  // the carrier of a parcel of the provider is the one its label was made with
+  it('refuses another carrier for a parcel of the provider, and takes another number', async () => {
+    const { orderId, parcels } = await orderWithParcels();
+    await event('collected', parcels[0]!);
+    const before = await asAdmin((tx) =>
+      tx.orderShipment.findUniqueOrThrow({
+        where: { id: parcels[0]!.id },
+        select: { carrier: true },
+      }),
+    );
+
+    const carrier = await asStaff('PATCH', `/api/orders/${orderId}/shipments/${parcels[0]!.id}`, {
+      carrier: 'Another carrier',
+    });
+    const numbered = await asStaff('PATCH', `/api/orders/${orderId}/shipments/${parcels[0]!.id}`, {
+      trackingNumber: 'X1',
+    });
+
+    expect(carrier.statusCode).toBe(409);
+    expect(carrier.json()).toMatchObject({ errorCode: 'SHIPMENT_NOT_EDITABLE' });
+    expect(numbered.statusCode).toBe(200);
+    const after = await asAdmin((tx) =>
+      tx.orderShipment.findUniqueOrThrow({
+        where: { id: parcels[0]!.id },
+        select: { carrier: true },
+      }),
+    );
+    expect(after.carrier).toBe(before.carrier);
+  });
+
   it('waits for every parcel: shipped when both are taken, delivered when both are', async () => {
     const { orderId, parcels } = await orderWithParcels(true);
 
@@ -176,6 +222,28 @@ describe('POST the webhook of the delivery provider', () => {
     expect((await orderOf(orderId)).status).toBe('shipped');
     await event('delivered', parcels[0]!);
     expect((await orderOf(orderId)).status).toBe('delivered');
+  });
+
+  // the period of withdrawal counts from the last parcel that reached the buyer (decision 16 of the
+  // check of the logic), whatever order the events come in
+  it('delivers the order at the latest delivery of its parcels, not at the last event', async () => {
+    const { orderId, parcels } = await orderWithParcels(true);
+    // both moments by the clock of the database, after the payment and before now, more than a
+    // second apart: the carrier tells a moment to the second
+    await new Promise((resolve) => setTimeout(resolve, 4_500));
+    const [{ now }] = await asAdmin(
+      (tx) => tx.$queryRaw<{ now: Date }[]>`select (now() at time zone 'UTC') as now`,
+    );
+    const earlier = new Date(now.getTime() - 3_000);
+    const later = new Date(now.getTime() - 1_000);
+
+    await event('delivered', parcels[1]!, later);
+    await event('delivered', parcels[0]!, earlier);
+
+    const order = await orderOf(orderId);
+    expect(order.status).toBe('delivered');
+    expect(Math.abs(order.deliveredAt!.getTime() - later.getTime())).toBeLessThan(1_000);
+    expect(order.deliveredAt!.getTime()).toBeGreaterThan(earlier.getTime() + 1_000);
   });
 
   it('takes a delivery that came without the pickup: both steps at once', async () => {
@@ -233,9 +301,15 @@ describe('POST the webhook of the delivery provider', () => {
 
   it('takes nothing late once the admin moved the order by hand, and mails nobody again', async () => {
     const { orderId, parcels } = await orderWithParcels();
-    await asStaff('PATCH', `/api/orders/${orderId}/status`, { status: 'shipped' });
+    await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
+      status: 'shipped',
+    });
     const shipped = await stateOf(parcels[0]!.id);
-    await asStaff('PATCH', `/api/orders/${orderId}/status`, { status: 'delivered' });
+    await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
+      status: 'delivered',
+    });
     const delivered = await orderOf(orderId);
     const mails = watchMail();
 
@@ -251,7 +325,10 @@ describe('POST the webhook of the delivery provider', () => {
   // never before it
   it('delivers at the send an order the admin sent by hand after the carrier had delivered it', async () => {
     const { orderId, parcels } = await orderWithParcels();
-    await asStaff('PATCH', `/api/orders/${orderId}/status`, { status: 'shipped' });
+    await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
+      status: 'shipped',
+    });
     const { shippedAt } = await stateOf(parcels[0]!.id);
 
     const res = await event('delivered', parcels[0]!, new Date(Date.now() - 3 * 3600_000));
@@ -262,16 +339,23 @@ describe('POST the webhook of the delivery provider', () => {
 
   it('makes the parcel of an order stepped back only made again, and moves both when the carrier delivers it', async () => {
     const { orderId, parcels } = await orderWithParcels();
-    await asStaff('PATCH', `/api/orders/${orderId}/status`, { status: 'shipped' });
+    await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
+      status: 'shipped',
+    });
 
     // the label lives at the carrier: no choice about its cost, the parcel is not taken back
     const choice = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
       status: 'paid',
       keepShippingCost: true,
     });
     expect(choice.statusCode).toBe(400);
     expect(choice.json()).toMatchObject({ errorCode: 'KEEP_SHIPPING_COST_NOT_ALLOWED' });
-    const back = await asStaff('PATCH', `/api/orders/${orderId}/status`, { status: 'paid' });
+    const back = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
+      status: 'paid',
+    });
     expect(back.statusCode).toBe(200);
     expect(await stateOf(parcels[0]!.id)).toEqual({ state: 'created', shippedAt: null });
 
@@ -288,7 +372,10 @@ describe('POST the webhook of the delivery provider', () => {
     await event('collected', parcels[1]!);
     await event('delivered', parcels[0]!);
 
-    const back = await asStaff('PATCH', `/api/orders/${orderId}/status`, { status: 'paid' });
+    const back = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
+      status: 'paid',
+    });
 
     expect(back.statusCode).toBe(409);
     expect(back.json()).toMatchObject({
@@ -315,7 +402,10 @@ describe('POST the webhook of the delivery provider', () => {
     const taken = await stateOf(parcels[0]!.id);
     expect((await orderOf(orderId)).status).toBe('paid');
 
-    const res = await asStaff('PATCH', `/api/orders/${orderId}/status`, { status: 'shipped' });
+    const res = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
+      status: 'shipped',
+    });
 
     expect(res.statusCode).toBe(200);
     expect(await stateOf(parcels[0]!.id)).toEqual(taken);
@@ -329,9 +419,13 @@ describe('POST the webhook of the delivery provider', () => {
     expect((await orderOf(orderId)).status).toBe('paid');
     await releaseReview(orderId, reviewId);
 
-    const shipped = await asStaff('PATCH', `/api/orders/${orderId}/status`, { status: 'shipped' });
+    const shipped = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
+      status: 'shipped',
+    });
     expect(shipped.statusCode).toBe(200);
     const delivered = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
       status: 'delivered',
     });
     expect(delivered.statusCode).toBe(200);

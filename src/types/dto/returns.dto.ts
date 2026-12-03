@@ -409,6 +409,7 @@ export interface AcceptReturnDto {
   actorId: UserId;
   actorRole: Role;
   returnId: number;
+  log: FastifyBaseLogger;
 }
 
 // POST /api/returns/:returnId/refund
@@ -446,9 +447,12 @@ export interface RefundReturnOutsideDto extends RefundReturnOutsideBodyDto {
   log: FastifyBaseLogger;
 }
 
-// POST /api/returns/:returnId/money-received: money the buyer gave back outside the app for rows
+// POST /api/returns/:returnId/money-received: money the buyer gave back outside the app for rows,
+// for the delivery and for the way back that went with the statement
 export interface RecordMoneyReceivedBodyDto {
-  items: { itemId: number; amount: number }[];
+  items?: { itemId: number; amount: number }[];
+  delivery?: number;
+  wayBack?: number;
   method: OutsideMethod;
   note: string;
   // the day the money really came, never before the statement or of the future
@@ -459,6 +463,28 @@ export interface RecordMoneyReceivedDto extends RecordMoneyReceivedBodyDto {
   actorId: UserId;
   actorRole: Role;
   returnId: number;
+}
+
+// POST /api/returns/:returnId/money-received/:moneyLogId/correction: a sum of money the buyer gave
+// back written wrong
+export interface ReturnMoneyLineParamsDto {
+  returnId: number | string;
+  moneyLogId: number | string;
+}
+
+export interface CorrectMoneyReceivedBodyDto {
+  // a line of rows: the sum of each row named
+  items?: { itemId: number; amount: number }[];
+  // a line of the delivery or the way back: its sum
+  amount?: number;
+  note: string;
+}
+
+export interface CorrectMoneyReceivedDto extends CorrectMoneyReceivedBodyDto {
+  actorId: UserId;
+  actorRole: Role;
+  returnId: number;
+  moneyLogId: number;
 }
 
 // POST /api/returns/:returnId/close

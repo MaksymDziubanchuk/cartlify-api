@@ -17,7 +17,7 @@ import {
   type TestProduct,
   type TestUser,
 } from '../../../helpers/factories.js';
-import { placeOrder } from '../../../helpers/orders.js';
+import { placeOrder, seenStatusOf } from '../../../helpers/orders.js';
 import { moveClock } from '../../../helpers/payments.js';
 import { returnFlows } from '../../../helpers/returnFlows.js';
 import { beginReturnRefund, failReturnRefund, refundReturn } from '../../../helpers/returns.js';
@@ -517,6 +517,7 @@ describe('shipped_without_tracking', () => {
   async function sent(buyer: TestUser, shipment: Record<string, unknown>) {
     const orderId = await placeOrder(app, csrf, buyer, product, 'paid');
     const res = await change(admin, 'PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
       status: 'shipped',
       shipments: [shipment],
     });
@@ -565,17 +566,20 @@ describe('shipped_without_tracking', () => {
     // sent without a number, then delivered: not shipped any more
     const delivered = await sent(buyer, { carrier: 'DHL' });
     const done = await change(admin, 'PATCH', `/api/orders/${delivered.orderId}/status`, {
+      from: await seenStatusOf(delivered.orderId),
       status: 'delivered',
     });
     expect(done.statusCode).toBe(200);
     // sent without a number, taken back and sent again with one: the send taken back does not count
     const again = await sent(buyer, { carrier: 'DHL' });
     const back = await change(admin, 'PATCH', `/api/orders/${again.orderId}/status`, {
+      from: await seenStatusOf(again.orderId),
       status: 'paid',
       keepShippingCost: false,
     });
     expect(back.statusCode).toBe(200);
     const resent = await change(admin, 'PATCH', `/api/orders/${again.orderId}/status`, {
+      from: await seenStatusOf(again.orderId),
       status: 'shipped',
       shipments: [{ carrier: 'UPS', trackingNumber: 'C3' }],
     });
@@ -583,6 +587,7 @@ describe('shipped_without_tracking', () => {
     // sent without a number and taken back, not sent again
     const taken = await sent(buyer, { carrier: 'DHL' });
     const takenBack = await change(admin, 'PATCH', `/api/orders/${taken.orderId}/status`, {
+      from: await seenStatusOf(taken.orderId),
       status: 'paid',
       keepShippingCost: false,
     });
@@ -960,6 +965,26 @@ describe('returns_proof_waiting', () => {
 describe('returns_goods_not_sent', () => {
   const kind = 'returns_goods_not_sent';
   const days = DEFAULT_DAYS.returns_goods_not_sent;
+
+  // a statement of the form without the code: its person is told to send nothing until an admin
+  // accepts it, so its days start with the acceptance (decision 4 of the check of the logic)
+  it('counts a statement of the form without the code from the moment an admin accepted it', async () => {
+    const someone = await newAdmin();
+    const buyer = await newBuyer();
+    const byHand = await fromForm(buyer, false);
+
+    runClock(days * DAY + HOUR);
+    await expectCases(someone, kind, buyer, [], [byHand]);
+
+    runClock(0);
+    await flows.acceptStatement(byHand);
+
+    runClock(days * DAY - HOUR);
+    await expectListed(someone, kind, buyer, [], [byHand]);
+
+    runClock(days * DAY + HOUR);
+    await expectListed(someone, kind, buyer, [byHand], []);
+  });
 
   it('counts the open statements whose goods are expected and whose buyer told nothing of the parcel, stated more than the days ago', async () => {
     const someone = await newAdmin();

@@ -5,6 +5,7 @@ import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { asAdmin } from '../../../helpers/db.js';
+import { afterAHeldWrite } from '../../../helpers/interleave.js';
 import {
   closeSessions,
   createProduct,
@@ -146,6 +147,33 @@ describe('DELETE /api/products/:productId', () => {
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({ errorCode: 'PRODUCT_ALREADY_DELETED' });
     expect(await journalOf('product', product.id)).toHaveLength(1);
+  });
+
+  // two admins at once: the second waits for the first and finds the product taken out; the time
+  // it went stays the one of the first (its variants are restored by it)
+  it('answers the second of two deletes at once 409 and keeps the time of the first', async () => {
+    const product = await newProduct();
+    const at = new Date(Date.now() - 1000);
+
+    const res = await afterAHeldWrite(
+      async (db) => {
+        await db.as({ role: 'ADMIN', userId: admin.id });
+        await db.rows(
+          'update cartlify.products set "deletedAt" = $2 where id = $1 returning id',
+          product.id,
+          at,
+        );
+      },
+      'products',
+      () => removeProduct(product.id),
+    );
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ errorCode: 'PRODUCT_ALREADY_DELETED' });
+    const row = await asAdmin((tx) =>
+      tx.product.findUniqueOrThrow({ where: { id: product.id }, select: { deletedAt: true } }),
+    );
+    expect(row.deletedAt?.getTime()).toBe(at.getTime());
   });
 
   it('answers 404 for a product that does not exist', async () => {

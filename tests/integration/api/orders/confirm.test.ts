@@ -1,7 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/globals';
 
-import { accessCookie } from '../../../helpers/actors.js';
+import env from '@config/env.js';
+
+import { accessCookie, sessionCookie, signIn } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { asAdmin } from '../../../helpers/db.js';
@@ -27,7 +29,9 @@ import {
   deliveryBody,
   loseReservation,
   placeOrder,
+  seenItemsTotal,
   shippingData,
+  seenStatusOf,
 } from '../../../helpers/orders.js';
 import { markVariantDeleted, stripVariantImages } from '../../../helpers/variants.js';
 
@@ -61,14 +65,20 @@ const newCart = async () => {
 };
 
 // the confirmation as the page sends it; a test that does not name the price of the delivery the
-// page showed is one where it costs nothing
-const confirm = (user: TestUser, payload: Record<string, unknown>) =>
+// page showed is one where it costs nothing, one that does not name the sum of the items sends the
+// one the read of the order shows
+const confirm = async (user: TestUser, payload: Record<string, unknown>) =>
   app.inject({
     method: 'POST',
     url: '/api/orders/current/confirm',
     headers: withCsrf(csrf, accessCookie(user)),
-    payload:
-      'expectedDeliveryPrice' in payload ? payload : { ...payload, expectedDeliveryPrice: 0 },
+    payload: {
+      ...('expectedItemsTotal' in payload
+        ? {}
+        : { expectedItemsTotal: await seenItemsTotal(app, user, payload.orderId) }),
+      ...('expectedDeliveryPrice' in payload ? {} : { expectedDeliveryPrice: 0 }),
+      ...payload,
+    },
   });
 
 const orderOf = (id: number) => asAdmin((tx) => tx.order.findUniqueOrThrow({ where: { id } }));
@@ -828,7 +838,12 @@ describe('POST /api/orders/current/confirm, the order itself', () => {
     const added = await addItem(user, product.variantId, 1);
     await deleteProductFromCatalog(product.id);
 
-    const res = await confirm(user, { orderId: added.json().id, ...shippingData });
+    // the page showed the cart with the item
+    const res = await confirm(user, {
+      orderId: added.json().id,
+      expectedItemsTotal: added.json().itemsTotal,
+      ...shippingData,
+    });
 
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({
@@ -882,7 +897,11 @@ describe('POST /api/orders/current/confirm, the order itself', () => {
     await deleteProductFromCatalog(gone.id);
     await placeOrder(app, csrf, await newUser(), scarce, 'waiting', 1);
 
-    const res = await confirm(user, { orderId: added.json().id, ...shippingData });
+    const res = await confirm(user, {
+      orderId: added.json().id,
+      expectedItemsTotal: added.json().itemsTotal,
+      ...shippingData,
+    });
 
     expect(res.statusCode).toBe(409);
     const items = res.json().details.items as { variantId: number; reason: string }[];
@@ -902,7 +921,11 @@ describe('POST /api/orders/current/confirm, the order itself', () => {
     const added = await addItem(user, sibling.id, 1);
     await markVariantDeleted(product.variantId);
 
-    const res = await confirm(user, { orderId: added.json().id, ...shippingData });
+    const res = await confirm(user, {
+      orderId: added.json().id,
+      expectedItemsTotal: added.json().itemsTotal,
+      ...shippingData,
+    });
 
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({
@@ -921,7 +944,11 @@ describe('POST /api/orders/current/confirm, the order itself', () => {
     const added = await addItem(user, product.variantId, 1);
     await stripVariantImages(product.variantId);
 
-    const res = await confirm(user, { orderId: added.json().id, ...shippingData });
+    const res = await confirm(user, {
+      orderId: added.json().id,
+      expectedItemsTotal: added.json().itemsTotal,
+      ...shippingData,
+    });
 
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({
@@ -978,7 +1005,11 @@ describe('POST /api/orders/current/confirm, the order itself', () => {
     const added = await addItem(user, sibling.id, 1);
     await setProductPrice({ variantId: sibling.id }, 9);
 
-    const res = await confirm(user, { orderId: added.json().id, ...shippingData });
+    const res = await confirm(user, {
+      orderId: added.json().id,
+      expectedItemsTotal: added.json().itemsTotal,
+      ...shippingData,
+    });
 
     expect(res.statusCode).toBe(409);
     const itemId = added
@@ -997,17 +1028,28 @@ describe('POST /api/orders/current/confirm, the order itself', () => {
     const added = await addItem(user, product.variantId, 2);
     await setProductPrice(product.id, 8);
 
-    const refused = await confirm(user, { orderId: added.json().id, ...shippingData });
+    const refused = await confirm(user, {
+      orderId: added.json().id,
+      expectedItemsTotal: added.json().itemsTotal,
+      ...shippingData,
+    });
     expect(refused.statusCode).toBe(409);
-    expect(refused.json()).toMatchObject({ errorCode: 'ORDER_PRICES_CHANGED' });
+    expect(refused.json()).toMatchObject({
+      errorCode: 'ORDER_PRICES_CHANGED',
+      details: { itemsTotal: 16 },
+    });
 
-    // the page reloads the cart: it gets the new prices
-    await app.inject({
+    // the page reads the cart again: it shows the new prices, and the buyer confirms that sum
+    const reread = await app.inject({
       method: 'GET',
       url: '/api/orders/current',
       headers: { cookie: accessCookie(user) },
     });
-    const res = await confirm(user, { orderId: added.json().id, ...shippingData });
+    const res = await confirm(user, {
+      orderId: added.json().id,
+      expectedItemsTotal: reread.json().itemsTotal,
+      ...shippingData,
+    });
 
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ total: 16 });
@@ -1110,12 +1152,124 @@ describe('the order answers after the confirmation', () => {
       method: 'PATCH',
       url: `/api/orders/${orderId}/status`,
       headers: withCsrf(csrf, accessCookie(admin)),
-      payload: { status: 'shipped' },
+      payload: { from: await seenStatusOf(orderId), status: 'shipped' },
     });
 
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ status: 'shipped', delivery: deliveryAnswer });
     expect(res.json()).not.toHaveProperty('paymentId');
     expect(res.json()).not.toHaveProperty('paymentProvider');
+  });
+});
+
+// a buyer holds the units of a few orders at once: one more confirmation waits until one of them
+// stops waiting
+describe('POST /api/orders/current/confirm: the orders of a buyer that wait for their payment', () => {
+  it('refuses one order more than the limit, and confirms it once one stops waiting', async () => {
+    const user = await newUser();
+    const product = await newProduct();
+    const waiting: number[] = [];
+    for (let i = 0; i < env.LIMIT_WAITING_ORDERS_PER_USER; i += 1) {
+      waiting.push(await placeOrder(app, csrf, user, product, 'waiting'));
+    }
+    const orderId = await placeOrder(app, csrf, user, product, 'cart');
+
+    const refused = await confirm(user, { orderId, ...shippingData });
+
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toMatchObject({
+      errorCode: 'ORDER_WAITING_LIMIT',
+      details: { limit: env.LIMIT_WAITING_ORDERS_PER_USER },
+    });
+    expect(await stockOf(product.id)).toMatchObject({
+      reservedStock: env.LIMIT_WAITING_ORDERS_PER_USER,
+    });
+
+    const cancelled = await app.inject({
+      method: 'POST',
+      url: `/api/orders/${waiting[0]}/cancel-payment`,
+      headers: withCsrf(csrf, accessCookie(user)),
+    });
+    expect(cancelled.statusCode).toBe(200);
+
+    const confirmed = await confirm(user, { orderId, ...shippingData });
+
+    expect(confirmed.statusCode).toBe(200);
+    expect(confirmed.json()).toMatchObject({ status: 'waiting' });
+  });
+
+  // the order whose payment was cancelled is one more to wait when it is confirmed again
+  it('counts an order confirmed again after its payment was cancelled', async () => {
+    const user = await newUser();
+    const product = await newProduct();
+    const first = await placeOrder(app, csrf, user, product, 'waiting');
+    const cancelled = await app.inject({
+      method: 'POST',
+      url: `/api/orders/${first}/cancel-payment`,
+      headers: withCsrf(csrf, accessCookie(user)),
+    });
+    expect(cancelled.statusCode).toBe(200);
+    for (let i = 0; i < env.LIMIT_WAITING_ORDERS_PER_USER; i += 1) {
+      await placeOrder(app, csrf, user, product, 'waiting');
+    }
+
+    const again = await confirm(user, { orderId: first });
+
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({ errorCode: 'ORDER_WAITING_LIMIT' });
+  });
+});
+
+// a person clicks "Confirm" twice, or two tabs send it at once: the order is confirmed once
+describe('POST /api/orders/current/confirm twice at once', () => {
+  it('confirms once and reserves the units once', async () => {
+    const user = await newUser();
+    const product = await newProduct();
+    const orderId = await placeOrder(app, csrf, user, product, 'cart', 2);
+    const expectedItemsTotal = await seenItemsTotal(app, user, orderId);
+    const body = { orderId, expectedItemsTotal, ...shippingData };
+
+    const answers = await Promise.all([confirm(user, body), confirm(user, body)]);
+
+    expect(answers.map((res) => res.statusCode).sort()).toEqual([200, 409]);
+    const refused = answers.find((res) => res.statusCode === 409)!;
+    expect(['ORDER_ALREADY_CONFIRMED', 'ORDER_STATUS_NOT_ALLOWED', 'RESOURCE_BUSY']).toContain(
+      refused.json().errorCode,
+    );
+    expect(await stockOf(product.id)).toMatchObject({ reservedStock: 2 });
+  });
+});
+
+// the session was closed in another tab (a logout of every device) while the page of the cart stayed
+// open: its access token ran out, the closed refresh token renews nothing
+describe('a confirmation from a session closed meanwhile', () => {
+  it('asks to log in and leaves the cart a cart, nothing reserved', async () => {
+    const user = await newUser();
+    const product = await newProduct();
+    const orderId = await placeOrder(app, csrf, user, product, 'cart');
+    const page = await signIn(app, csrf, user);
+    const other = await signIn(app, csrf, user);
+    const loggedOut = await app.inject({
+      method: 'POST',
+      url: '/api/auth/logout',
+      headers: withCsrf(csrf, sessionCookie(other)),
+      payload: { allDevices: true },
+    });
+    expect(loggedOut.statusCode).toBeLessThan(300);
+    const expectedItemsTotal = await seenItemsTotal(app, user, orderId);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/orders/current/confirm',
+      headers: withCsrf(csrf, sessionCookie({ refreshToken: page.refreshToken })),
+      payload: { orderId, expectedItemsTotal, ...shippingData },
+    });
+
+    expect(res.statusCode).toBe(401);
+    expect(await stockOf(product.id)).toMatchObject({ reservedStock: 0 });
+    const row = await asAdmin((tx) =>
+      tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { confirmed: true } }),
+    );
+    expect(row.confirmed).toBe(false);
   });
 });

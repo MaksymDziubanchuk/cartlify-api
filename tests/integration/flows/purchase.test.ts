@@ -87,7 +87,8 @@ describe('a purchase from the cart to the review', () => {
         method: 'PATCH',
         url: `/api/orders/${orderId}/status`,
         headers: withCsrf(csrf, accessCookie(admin)),
-        payload: { status },
+        // the status the page of the admin saw: the one before the step
+        payload: { from: status === 'shipped' ? 'paid' : 'shipped', status },
       });
       expect(res.statusCode).toBe(200);
     }
@@ -164,7 +165,8 @@ describe('a purchase from the cart to the review', () => {
         method: 'PATCH',
         url: `/api/orders/${orderId}/status`,
         headers: withCsrf(csrf, accessCookie(admin)),
-        payload: { status },
+        // the status the page of the admin saw: the one before the step
+        payload: { from: status === 'shipped' ? 'paid' : 'shipped', status },
       });
       expect(res.statusCode).toBe(200);
     }

@@ -64,7 +64,7 @@ let activeMock: StripeMock | null = null;
 function mockOfRefunds(): StripeMock {
   if (!activeMock) {
     throw new Error(
-      'this end of a refund or of a dispute can be made by the mock only, not by Stripe',
+      'this end of a refund, a dispute or a review can be made by the mock only, not by Stripe',
     );
   }
   return activeMock;
@@ -477,32 +477,13 @@ export async function earlyFraudWarningOf(
   };
 }
 
-// a review of a payment Radar holds for the shop to look at, the object of review.opened and
-// review.closed (docs.stripe.com/api/radar/reviews): open, or closed with the reason it ended
-// (approved, refunded, refunded_as_fraud, disputed, redacted, canceled, ...). Only the mock run
-// sees one: the sandbox opens a review only by a rule of Radar the shop sets
-export async function paymentReviewOf(
-  paymentId: string,
-  opts: { id?: string; closedReason?: Stripe.Review.ClosedReason; openedReason?: string } = {},
-): Promise<Stripe.Review> {
-  const openedReason = opts.openedReason ?? 'rule';
-  return {
-    id: opts.id ?? idOf('prv_', 28),
-    object: 'review',
-    billing_zip: null,
-    charge: await chargeOf(paymentId),
-    closed_reason: opts.closedReason ?? null,
-    created: Math.floor(Date.now() / 1000),
-    ip_address: null,
-    ip_address_location: null,
-    livemode: false,
-    open: !opts.closedReason,
-    opened_reason: openedReason,
-    payment_intent: paymentId,
-    reason: opts.closedReason ?? openedReason,
-    session: null,
-  };
-}
+// Radar holds a payment for the shop to look at (review.opened) and lets it go (review.closed,
+// with the reason it ended); mock only: the sandbox opens a review only by a rule of Radar the
+// shop sets
+export const openReview = (paymentId: string, opening?: { openedReason?: string }) =>
+  mockOfRefunds().openReview(paymentId, opening);
+export const closeReview = (reviewId: string, reason: Stripe.Review.ClosedReason) =>
+  mockOfRefunds().closeReview(reviewId, reason);
 
 // a payment of the amount (in cents) with a test card (pm_card_visa unless given), without a payment
 // page: an order an admin cancels needs a payment Stripe really took. Returns the payment

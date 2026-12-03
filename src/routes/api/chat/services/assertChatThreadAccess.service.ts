@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setActorContext } from '@db/dbContext.service.js';
 import {
   BadRequestError,
@@ -34,7 +34,7 @@ export async function assertChatThreadAccessService({
   threadId,
 }: AssertChatThreadAccessDto) {
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       // set rls session context
       await setActorContext(tx, {
         actorId,

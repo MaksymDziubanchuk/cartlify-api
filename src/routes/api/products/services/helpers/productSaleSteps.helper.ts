@@ -85,16 +85,16 @@ const DAY_MS = 86_400_000;
 // the variant, read in the transaction of the step, and the price it sells at right now. The log is
 // read from the line that tells the state the 30 days began with: the start of a sale still on
 // then, else the last change before them; with neither, the first line of the 30 days tells the
-// price before it. So the lines older than that are not needed and may go with the term of the log
-// (JOURNAL_PRICE_KEEP_DAYS): only a term shorter than the 30 days and the longest sale makes the
-// price wrong (docs/journals.md). Now is the
+// price before it. The term of the log (JOURNAL_PRICE_KEEP_DAYS) keeps that line and the ones after
+// it, whatever the term is (cleanup_price_change_log, db/05): the history of the prices is state the
+// law asks for, the one exception to a journal read as state (docs/journals.md). Now is the
 // later of two clocks: the one of the app, which the other times of a sale follow, and the one of
 // the database, which the lines of the log take their time from (a column without a time zone, as
 // its default writes it). The app may run behind the database (another machine): by its clock
 // alone a line this transaction wrote, a price changed together with the sale, would be left out
 async function lowestPriorPrice(ctx: SaleStepContext, variant: VariantSaleState) {
   const [{ now: dbNow }] = await ctx.db.$queryRaw<{ now: Date }[]>`
-    select clock_timestamp()::timestamp(3) as now
+    select (clock_timestamp() at time zone 'UTC')::timestamp(3) as now
   `;
   const to = new Date(Math.max(Date.now(), dbNow.getTime()));
   const from = new Date(to.getTime() - SALE_PRIOR_PRICE_DAYS * DAY_MS);
@@ -328,7 +328,3 @@ export async function applySales(
 
   return results;
 }
-
-// a request all of whose variants stayed as they were: there was nothing to do
-export const nothingChanged = (results: Iterable<VariantSaleResultDto>): boolean =>
-  [...results].every((result) => result.status === 'unchanged');

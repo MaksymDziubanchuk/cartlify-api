@@ -298,6 +298,8 @@ describe('the delete and the restore of a product, and its variants', () => {
     const product = await newProduct();
     const gone = await createVariant(product.id);
     const kept = await createVariant(product.id);
+    // live variants differ in their values: the restore checks the ones that come back
+    await tellApart([product.variantId, gone.id, kept.id]);
     await markVariantDeleted(gone.id, new Date(Date.now() - 3_600_000));
     const goneAt = await deletedAtOf(gone.id);
     await send('DELETE', `/api/products/${product.id}`);

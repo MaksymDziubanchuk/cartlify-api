@@ -121,8 +121,9 @@ export type DeliveryParcel = {
   // asked for only with as many boxes of the same weight
   weightGrams: number | null;
   // what the provider priced the parcel at, in the currency of the shop: the cost of the send the
-  // shop records
-  cost: number;
+  // shop records; null when the provider no longer tells it (a parcel found again), the admin writes
+  // it in by the alert shipped_without_cost
+  cost: number | null;
 };
 
 // What the provider reports about a parcel, in our words; every other event of the provider is

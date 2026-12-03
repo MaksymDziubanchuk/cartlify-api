@@ -69,7 +69,7 @@ export async function buildVatReport(args: {
       )
       select case
                when c.event = 'money.payment' then 'sales'
-               when c.event in ('money.refund_failed', 'money.received') then 'failures'
+               when c.event in ('money.refund_failed', 'money.received', 'money.correction') then 'failures'
                else 'returns'
              end as section,
              s ->> 'rule' as rule,

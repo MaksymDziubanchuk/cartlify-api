@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 
-import { getPgCode, getPgMessage, prisma } from '@db/client.js';
+import { getPgCode, getPgMessage, tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { freeUnits } from '@db/expiredStock.helper.js';
 import { variantNamesOf } from '@db/variantNames.helper.js';
@@ -70,7 +70,7 @@ export async function withVariantIds<T extends object>(
     items.flatMap((item) => (item.barcode === undefined ? [] : [item.barcode])),
   );
 
-  const rows = await prisma.$transaction(async (tx) => {
+  const rows = await tx(async (tx) => {
     await setUserContext(tx, { userId: actor.actorId, role: actor.actorRole });
     return tx.$queryRaw<
       {

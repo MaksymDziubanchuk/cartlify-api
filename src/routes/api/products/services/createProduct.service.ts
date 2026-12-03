@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { assertTaxGroupsExist } from './helpers/productTax.helper.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
@@ -78,7 +78,7 @@ export async function createProduct(dto: CreateProductDto): Promise<CreateProduc
   try {
     // create product row, its gallery, its variants, log admin actions and place the images in
     // one tx
-    await prisma.$transaction(
+    await tx(
       async (tx) => {
         // set db session context for rls policies
         await setUserContext(tx, { userId: actorId, role: actorRole });

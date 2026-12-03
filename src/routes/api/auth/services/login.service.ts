@@ -1,5 +1,5 @@
 import type { AuthProvider, Role } from '@prisma/client';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 
 import {
   AppError,
@@ -49,7 +49,7 @@ export async function login({
   let failed: { userId: number } | 'unknown' | null = null;
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       // allow guest-scoped reads
       await setGuestContext(tx, guestId);
 

@@ -419,7 +419,10 @@ describe('cartlify.newsletter_admin_erase_address', () => {
       await erase(db, MANAGER(), address.live);
 
       const confirm = await attemptAs(db, GUEST(), SQL.confirm, old.confirm, IP, AGENT);
-      expect(confirm).toEqual({ ok: true, rows: [{ outcome: 'invalid', locale: null }] });
+      expect(confirm).toEqual({
+        ok: true,
+        rows: [{ outcome: 'invalid', locale: null, email: null }],
+      });
       expect(codeOf(await attemptAs(db, GUEST(), SQL.manageGet, old.manage))).toBe(
         'NEWSLETTER_LINK_INVALID',
       );

@@ -30,6 +30,7 @@ export default async function usersRouter(app: FastifyInstance) {
     {
       config: { personalData: { kind: 'none', why: 'the own data' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT', 'USER']), ...requestLimits.export],
+      onSend: requestLimits.exportDone,
       schema: usersSchema.getMeExportSchema,
     },
     usersController.getMeExport,

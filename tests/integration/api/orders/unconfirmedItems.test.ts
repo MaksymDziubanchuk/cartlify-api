@@ -19,6 +19,7 @@ import {
   placeOrder,
   placeUnconfirmedOrder,
   deliveryAnswer,
+  seenItemsTotal,
 } from '../../../helpers/orders.js';
 import { markVariantDeleted, stripVariantImages } from '../../../helpers/variants.js';
 
@@ -72,12 +73,16 @@ const removeItem = (user: TestUser, orderId: number, itemId: number) =>
     headers: withCsrf(csrf, accessCookie(user)),
   });
 
-const confirm = (user: TestUser, orderId: number) =>
+const confirm = async (user: TestUser, orderId: number) =>
   app.inject({
     method: 'POST',
     url: '/api/orders/current/confirm',
     headers: withCsrf(csrf, accessCookie(user)),
-    payload: { orderId, expectedDeliveryPrice: 0 },
+    payload: {
+      orderId,
+      expectedItemsTotal: await seenItemsTotal(app, user, orderId),
+      expectedDeliveryPrice: 0,
+    },
   });
 
 const firstItemOf = async (orderId: number) => (await orderRowOf(orderId)).items[0]!;

@@ -22,6 +22,7 @@ export const googleProvider: IdentityProvider = {
   label: 'Google',
   authProvider: 'GOOGLE',
 
+  enabled: () => Boolean(env.GOOGLE_CLIENT_ID),
   startUrl: buildGoogleAuthUrl,
   readState: verifyGoogleOAuthState,
 

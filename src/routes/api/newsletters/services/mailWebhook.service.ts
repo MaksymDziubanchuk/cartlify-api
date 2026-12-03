@@ -27,6 +27,7 @@ type Applied = 'applied' | 'unknown';
 // failure of one event rolls back only that event. The reason of a drop is the one the provider
 // gave, when it is one the database knows
 async function applyMailEvent({
+  campaignId,
   recipientId,
   event,
   dropReason,
@@ -35,7 +36,9 @@ async function applyMailEvent({
     await setAdminContext(db);
 
     return db.$queryRaw<Array<{ result: Applied }>>`
-      select cartlify.newsletter_apply_event(${recipientId}::int, ${event}, ${dropReason}::text) as result`;
+      select cartlify.newsletter_apply_event(
+        ${recipientId}::int, ${campaignId}::int, ${event}, ${dropReason}::text
+      ) as result`;
   });
 
   return rows[0]!.result;

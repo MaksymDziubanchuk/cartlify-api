@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 
 import { avatarOf } from '@utils/avatar.util.js';
@@ -36,7 +36,7 @@ export async function findUsers(dto: FindUsersDto): Promise<UsersListResponseDto
   const q = normalizeUsersListQuery(dto);
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       await setUserContext(tx, { userId: dto.actorId, role: dto.actorRole });
 
       const rows = await tx.$queryRaw<UsersListRow[]>(buildUsersPageQuery(q));

@@ -22,8 +22,9 @@ import {
 // latest message of an admin (the customer's answer ends it, the next message of an admin starts
 // a new one) for chatAutoCloseMinutes, and the customer is warned before it ends (5 minutes from a
 // wait of 15, 1 minute from 2 to 14, not at 1), once a wait. A chat is closed only as long after its
-// warning as the warning said, also when the warning came late. Each chat is its own step: its line
-// of the system log, its failure written on its own, the others go on
+// warning as the warning said (by the setting in force when it was given), also when the warning
+// came late or the setting changed since. Each chat is its own step: its line of the system log,
+// its failure written on its own, the others go on
 
 type Log = { error: (obj: unknown, msg?: string) => void };
 
@@ -36,6 +37,9 @@ type Wait = {
   lastSenderType: 'user' | 'admin' | null;
   lastAt: Date | null;
   warnedAt: Date | null;
+  // chatAutoCloseMinutes when the customer was warned: its row of that moment, the rows of the data
+  // of the shop are only added (db/03); null without a row then
+  warnedMinutes: number | null;
 };
 
 const MINUTE = 60_000;
@@ -79,6 +83,15 @@ async function waitOf(db: Prisma.TransactionClient, threadId: string): Promise<W
       t."userId",
       t.status,
       t."autoCloseWarnedAt" AS "warnedAt",
+      (
+        SELECT (s.value #>> '{}')::int
+        FROM cartlify.shop_settings AS s
+        WHERE s.key = 'chatAutoCloseMinutes'
+          AND jsonb_typeof(s.value) = 'number'
+          AND s."createdAt" <= t."autoCloseWarnedAt"
+        ORDER BY s.id DESC
+        LIMIT 1
+      ) AS "warnedMinutes",
       last."senderType" AS "lastSenderType",
       last."createdAt" AS "lastAt"
     FROM cartlify.chat_threads AS t
@@ -114,9 +127,13 @@ async function stepOf(
     const waited = now - wait.lastAt.getTime();
     const warned = wait.warnedAt !== null && wait.warnedAt.getTime() >= wait.lastAt.getTime();
 
+    // the warning said how many minutes were left, by the setting in force when it was given: a
+    // setting root changed since closes the chat no sooner than that
+    const promised = warned ? closeWarningMinutesOf(wait.warnedMinutes ?? minutes) : null;
+
     const due =
       waited >= minutes * MINUTE &&
-      (warnBefore === 0 || (warned && now - wait.warnedAt!.getTime() >= warnBefore * MINUTE));
+      (promised === null ? warnBefore === 0 : now - wait.warnedAt!.getTime() >= promised * MINUTE);
 
     if (due) {
       const close: ChatClose = {

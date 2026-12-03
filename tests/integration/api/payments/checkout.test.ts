@@ -16,7 +16,13 @@ import {
   type TestProduct,
 } from '../../../helpers/factories.js';
 import { takeLogs } from '../../../helpers/logs.js';
-import { loseReservation, orderRowOf, placeOrder, placeOrderOf } from '../../../helpers/orders.js';
+import {
+  loseReservation,
+  orderRowOf,
+  placeOrder,
+  placeOrderOf,
+  seenItemsTotal,
+} from '../../../helpers/orders.js';
 import { markVariantDeleted, stripVariantImages } from '../../../helpers/variants.js';
 import {
   CHECKOUT_URL,
@@ -400,7 +406,12 @@ describe('POST /api/payments/checkout/sessions', () => {
         currency: 'eur',
         mode: 'payment',
         client_reference_id: String(orderId),
-        metadata: { entityType: 'order', entityId: String(orderId), userId: String(user.id) },
+        metadata: {
+          entityType: 'order',
+          entityId: String(orderId),
+          userId: String(user.id),
+          items: expect.stringMatching(/^[0-9a-f]{64}$/),
+        },
       });
     });
 
@@ -526,7 +537,11 @@ describe('POST /api/payments/checkout/sessions', () => {
         method: 'POST',
         url: '/api/orders/current/confirm',
         headers: withCsrf(csrf, accessCookie(user)),
-        payload: { orderId, expectedDeliveryPrice: 0 },
+        payload: {
+          orderId,
+          expectedItemsTotal: await seenItemsTotal(app, user, orderId),
+          expectedDeliveryPrice: 0,
+        },
       });
       expect(confirmed.statusCode).toBe(200);
 

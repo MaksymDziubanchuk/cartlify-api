@@ -1,3 +1,4 @@
+import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
 import {
   noteTaxRefusal,
@@ -41,6 +42,7 @@ import {
   writeDeliveryOfCart,
 } from './helpers/confirmDelivery.helper.js';
 import {
+  confirmItemsTotal,
   readItemsToConfirm,
   refuseConfirmation,
   unavailableOf,
@@ -126,6 +128,7 @@ export async function confirmOrder({
   actorRole,
   orderId,
   delivery,
+  expectedItemsTotal,
   expectedDeliveryPrice,
   invoice,
   log,
@@ -139,6 +142,9 @@ export async function confirmOrder({
   // refuse early so nothing is confirmed in db while redis is down
   assertRedisReady();
 
+  // the order at the prices of now, its sum the one the page showed (its read keeps nothing)
+  await confirmItemsTotal(actorId, Number(orderId), expectedItemsTotal);
+
   const { carrier, checked } = await checkDeliveryOfCart(
     actorId,
     Number(orderId),
@@ -151,6 +157,19 @@ export async function confirmOrder({
       async (db) => {
         await setUserContext(db, { userId: actorId, role: actorRole });
         await db.$executeRawUnsafe(`SET LOCAL lock_timeout = '1500ms'`);
+
+        // a buyer holds the units of a few orders at once, never the stock of the shop: the orders
+        // that wait for their payment are counted under a lock of the buyer, so two confirmations at
+        // the same moment count each other; the order confirmed now is not one of them
+        await db.$executeRaw`select pg_advisory_xact_lock(hashtext(${`cartlify.waiting_orders:${actorId}`}))`;
+        const waiting = await db.order.count({
+          where: { userId: Number(actorId), status: 'waiting', id: { not: Number(orderId) } },
+        });
+        if (waiting >= env.LIMIT_WAITING_ORDERS_PER_USER) {
+          throw new ConflictError('ORDER_WAITING_LIMIT', {
+            limit: env.LIMIT_WAITING_ORDERS_PER_USER,
+          });
+        }
 
         // only a customer who accepted the versions of the terms and of the contract in force
         // confirms an order; the order keeps them for the mail after the payment

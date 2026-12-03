@@ -132,9 +132,13 @@ export const moneyRefundsOf = (purpose?: MoneyRefundPurpose) => Prisma.sql`(
         and not ${disputeOpenOf(Prisma.sql`s."paymentId"`)}
         and ${refundStillOwedOf(Prisma.sql`s."paymentId"`, Prisma.sql`s.amount::numeric`, Prisma.sql`s.purpose`, Prisma.sql`s.id`)}
     end as waiting,
-    (s.purpose = 'hand' and s.failure is null and s."moneyUse" is null and s.own) as unassigned,
+    (
+      s.purpose = 'hand' and s."moneyUse" is null and s.own
+      and (s.failure is null or (s."outsideAt" is not null and s."outsideUse" is null))
+    ) as unassigned,
     case
-      when s.purpose <> 'hand' or s.failure is not null or s."moneyUse" is not null or not s.own
+      when s.purpose <> 'hand' or (s.failure is not null and s."outsideAt" is null)
+        or s."moneyUse" is not null or s."outsideUse" is not null or not s.own
         then null
       when s."orderStatus" is distinct from 'paid' or exists (
         select 1 from cartlify.returns as r
@@ -155,7 +159,7 @@ export const moneyRefundsOf = (purpose?: MoneyRefundPurpose) => Prisma.sql`(
         ) then 'dispute_remainder'
         else h.purpose
       end as purpose,
-      f.failure, f."failureText", f."failedAt", x."outsideAt",
+      f.failure, f."failureText", f."failedAt", x."outsideAt", x."outsideUse",
       o.status::text as "orderStatus",
       -- a refund of the payment of its order: one of a payment the order could not take (a late
       -- one) is no money of its goods, nothing for root to say
@@ -205,7 +209,7 @@ export const moneyRefundsOf = (purpose?: MoneyRefundPurpose) => Prisma.sql`(
       limit 1
     ) as f on true
     left join lateral (
-      select x."createdAt" as "outsideAt"
+      select x."createdAt" as "outsideAt", x."moneyUse" as "outsideUse"
       from cartlify.money_log as x
       where x.event = 'money.outside' and x."coversId" = h.id
       order by x.id

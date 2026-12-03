@@ -45,7 +45,7 @@ const ticketOf = (req: FastifyRequest, stages: readonly TwoFactorStage[]) =>
 
 const actorOf = (req: FastifyRequest) => {
   const { id, role } = req.user as User;
-  return { id: Number(id), role };
+  return { id: Number(id), role, sessionId: req.sessionId };
 };
 
 // a pause of the second step gives the wait in retry-after too, as the pause of a password does
@@ -132,10 +132,8 @@ const deleteDevice: ControllerRouter<TrustedDeviceParamsDto, {}, {}, void> = asy
   const { deviceId } = req.params;
   await authServices.forgetTrustedDevice(actorOf(req), deviceId);
 
-  // the cookie of this browser goes with it
-  if (trustedDeviceCookieOf(cookiesOf(req))?.startsWith(`${deviceId}.`)) {
-    clearTrustedDeviceCookie(reply);
-  }
+  // every trusted browser is forgotten with the other sessions, this one too: its cookie goes
+  clearTrustedDeviceCookie(reply);
   return reply.code(204).send();
 };
 
@@ -177,6 +175,7 @@ const postReplaceConfirm: ControllerRouter<{}, TwoFactorCodeBodyDto, {}, void> =
     actorOf(req),
     ticketOf(req, ['replace']),
     req.body.code,
+    req.log,
   );
   clearTwoFactorTicketCookie(reply);
   // the new app forgets the trusted browsers, this one too

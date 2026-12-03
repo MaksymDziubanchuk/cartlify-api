@@ -13,6 +13,7 @@ import {
   readStripePaidPage,
 } from './stripeCheckout.helper.js';
 import { getStripeDispute, putStripeDisputeEvidence } from './stripeDispute.helper.js';
+import { getStripeReview, openStripeReviewOf } from './stripeReview.helper.js';
 import {
   findStripeRefund,
   getStripeRefund,
@@ -58,6 +59,7 @@ export const stripeProvider: PaymentProvider = {
     reservationExpiresAt,
     pageClosedAt,
     items,
+    itemsMark,
     deliveryPrice,
     shipping,
     customerEmail,
@@ -75,6 +77,7 @@ export const stripeProvider: PaymentProvider = {
           total,
           reservationExpiresAt,
           items,
+          itemsMark,
           deliveryPrice,
           shipping,
           customerEmail,
@@ -152,6 +155,15 @@ export const stripeProvider: PaymentProvider = {
 
   getDispute(disputeId) {
     return getStripeDispute(disputeId);
+  },
+
+  getPaymentReview(reviewId) {
+    return getStripeReview(reviewId);
+  },
+
+  // the payment id of a stripe order is its PaymentIntent
+  openReviewOf(paymentId) {
+    return openStripeReviewOf(paymentId);
   },
 
   putDisputeEvidence(disputeId, evidence) {

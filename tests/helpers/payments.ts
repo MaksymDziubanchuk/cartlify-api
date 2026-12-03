@@ -89,7 +89,7 @@ export async function placePaidOrderOf(
 
   const paid = await asAdmin(
     (tx) => tx.$queryRaw<{ result: string }[]>`
-      select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${paymentId}, ${total}::numeric) as result
+      select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${paymentId}, ${total}::numeric, 'eur', cartlify.order_items_mark(${orderId}::int)) as result
     `,
   );
   if (paid[0]?.result !== 'PAID') throw new Error(`paying the order answered ${paid[0]?.result}`);

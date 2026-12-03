@@ -615,6 +615,12 @@ describe('PATCH /api/products/:productId/variants/:variantId', () => {
           details: { imageIds: [imageId] },
         });
       }
+      // a number past the ids of int is no picture either, not a failure of the database
+      const past = await change(product.id, product.variantId, {
+        images: [{ imageId: 2_147_483_648, position: 1 }],
+      });
+      expect(past.statusCode).toBe(400);
+      expect(past.json()).toMatchObject({ errorCode: 'VARIANT_IMAGE_NOT_FOUND' });
       expect(await imagesOfVariant(product.variantId)).toEqual(before);
     });
 

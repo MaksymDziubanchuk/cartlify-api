@@ -6,7 +6,13 @@ import { startApp, stopApp } from '../../../helpers/app.js';
 import { takeLogs } from '../../../helpers/logs.js';
 import { cookieHeader, cookieJar, setCookies } from '../../../helpers/cookies.js';
 import { asAdmin } from '../../../helpers/db.js';
-import { closeSessions, createUser, uniqueEmail, uniqueTag } from '../../../helpers/factories.js';
+import {
+  closeSessions,
+  createResetToken,
+  createUser,
+  uniqueEmail,
+  uniqueTag,
+} from '../../../helpers/factories.js';
 import {
   callback,
   craftState,
@@ -280,6 +286,24 @@ describe('GET /api/auth/google/callback', () => {
       isVerified: true,
       passwordHash: null,
     });
+  });
+
+  it('closes the links of a password reset when it takes over an unverified local account', async () => {
+    const local = await createUser({ email: uniqueEmail('google-reset'), isVerified: false });
+    emails.push(local.email);
+    await createResetToken(local.id);
+
+    const { res } = await loginWith(account({ email: local.email }));
+
+    expect(landing(res).error).toBeNull();
+    const links = await asAdmin((tx) =>
+      tx.userToken.findMany({
+        where: { userId: local.id, type: 'RESET_PASSWORD' },
+        select: { usedAt: true },
+      }),
+    );
+    expect(links).toHaveLength(1);
+    expect(links[0]!.usedAt).not.toBeNull();
   });
 
   it('refuses a login started in another browser without redeeming its code', async () => {

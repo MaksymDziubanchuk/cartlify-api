@@ -167,6 +167,11 @@ model UserToken {
   // expiry); it equals usedAt then (db/06). A token closed only by its renewal has none: if that
   // one comes back it was copied, and every session of the account is closed
   revokedAt DateTime?
+  // the wrong codes of the second step typed in this session (a new set of recovery codes, a move
+  // to a new app) and the end of the pause the fifth sets: of the session only, the login keeps its
+  // own in user_two_factor; carried to the next token of the session at each renewal (db/06)
+  failedCodes      Int       @default(0)
+  codesPausedUntil DateTime?
 
   user User @relation(fields: [userId], references: [id])
 
@@ -834,6 +839,20 @@ model ProductBatch {
   @@map("product_batches")
 }
 
+// The ids of the deliveries and write-offs (deliveryId, writeOffId: the client's of the body, or the
+// server's): a repeat of the request finds the mark and takes in or writes off nothing (STOCK_DELIVERY_REPEATED,
+// STOCK_WRITE_OFF_REPEATED). Written only by cartlify.mark_stock_request (db/05) in the transaction
+// of the step, read by admin and root, never changed or removed
+model StockMark {
+  // delivery or write_off (stock_marks_kind_chk, db/06)
+  kind      String
+  id        String   @db.Uuid
+  createdAt DateTime @default(now())
+
+  @@id([kind, id])
+  @@map("stock_marks")
+}
+
 // The journal of the stock: a line for every change of the quantity of a variant (product_variants
 // stock), with the event that made it. Only added, nobody edits or deletes a line, and only admin and
 // root read. The lines are written by the functions of the database that move the stock (db/05, by
@@ -1004,6 +1023,10 @@ model Order {
   holds                Json                 @default("[]")
   // the provider warned the payment of an order already sent may be fraud: only for the alert
   fraudWarnedAt        DateTime?
+  // the warnings of fraud root decided on (the refs of the holds fraud_warning decide_order_hold
+  // took away): told again or updated, such a warning holds the order no more; only the database
+  // writes it
+  fraudDecided         Json                 @default("[]")
   // the buyer asked for an invoice at the confirmation (the shop makes one on request,
   // invoiceMode on_request); set by confirm_order only (db/05)
   invoiceRequested     Boolean              @default(false)
@@ -1162,6 +1185,16 @@ model OrderShipment {
   shippedAt    DateTime? @default(now())
   // when the status went back from shipped (a send of the order only)
   rolledBackAt DateTime?
+  // a parcel of the delivery provider: when it was delivered, only while it stands delivered (the
+  // moment of the event of the carrier, never of the future nor before its send; the day the admin
+  // gives with the step of the order, now when none); the order is delivered at the latest one of
+  // its parcels that reached the buyer. Only the database writes it (db/05, db/06)
+  deliveredAt  DateTime?
+  // a parcel of the delivery provider the carrier took while it waited for its void: when the shop
+  // learned it. What it holds may be on the shelf again, so it does not send its order by itself
+  // (the alert parcels_ahead_of_order, the admin sends it by hand); empty again once a step back
+  // makes it again. Only the database writes it (db/05, db/06)
+  revivedAt    DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @default(now()) @updatedAt
 
@@ -1801,8 +1834,6 @@ model PaymentDispute {
   closedAt  DateTime?
   // when the app put its draft of the evidence at the provider
   draftedAt DateTime?
-  // the last time the state was read from the provider
-  syncedAt  DateTime  @default(now())
 
   createdAt DateTime @default(now())
   updatedAt DateTime @default(now()) @updatedAt

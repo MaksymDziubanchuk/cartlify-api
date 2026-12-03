@@ -46,6 +46,7 @@ declare global {
       LIMIT_MAIL_PER_EMAIL?: string;
       LIMIT_CHECKOUT_PER_USER?: string;
       LIMIT_DELIVERY_PRICES_PER_USER?: string;
+      LIMIT_WAITING_ORDERS_PER_USER?: string;
       LIMIT_PASSWORD_CHANGE_PER_USER?: string;
       LIMIT_EXPORT_PER_USER?: string;
       LIMIT_REVIEW_PER_USER?: string;
@@ -618,6 +619,11 @@ export default {
   LIMIT_MAIL_PER_EMAIL: positiveInt('LIMIT_MAIL_PER_EMAIL', 1),
   LIMIT_CHECKOUT_PER_USER: positiveInt('LIMIT_CHECKOUT_PER_USER', 10),
   LIMIT_DELIVERY_PRICES_PER_USER: positiveInt('LIMIT_DELIVERY_PRICES_PER_USER', 30),
+  // the orders of a buyer that wait for their payment at once, each holding its units for the
+  // reservation: another confirmation is refused (ORDER_WAITING_LIMIT) until one is paid, its payment
+  // cancelled or its reservation over; not a limit of the rate of a route (REQUEST_LIMITS_SCALE
+  // leaves it)
+  LIMIT_WAITING_ORDERS_PER_USER: positiveInt('LIMIT_WAITING_ORDERS_PER_USER', 3),
   LIMIT_PASSWORD_CHANGE_PER_USER: positiveInt('LIMIT_PASSWORD_CHANGE_PER_USER', 10),
   LIMIT_EXPORT_PER_USER: positiveInt('LIMIT_EXPORT_PER_USER', 1),
   LIMIT_REVIEW_PER_USER: positiveInt('LIMIT_REVIEW_PER_USER', 30),

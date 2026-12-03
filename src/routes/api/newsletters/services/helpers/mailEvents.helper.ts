@@ -28,6 +28,8 @@ export const mailTagsOf = (campaignId: number, recipientId: number): Record<stri
 // what the database applies (newsletter_apply_event): the kind of the event, and for a drop the
 // reason the provider gave, when it is one the database knows
 export type MailEventToApply = {
+  // the campaign the mail was made for: the database checks the mail is of it
+  campaignId: number;
   recipientId: number;
   event: MailEventKind;
   dropReason: MailDropReason | null;
@@ -67,7 +69,7 @@ export function readMailEvents(
       continue;
     }
 
-    read.toApply.push({ recipientId, event: kind, dropReason });
+    read.toApply.push({ campaignId, recipientId, event: kind, dropReason });
   }
 
   return read;

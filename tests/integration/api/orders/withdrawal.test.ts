@@ -13,7 +13,7 @@ import {
   createUser,
   type TestUser,
 } from '../../../helpers/factories.js';
-import { placeOrderOf } from '../../../helpers/orders.js';
+import { placeOrderOf, seenStatusOf } from '../../../helpers/orders.js';
 import { moveClock } from '../../../helpers/payments.js';
 
 // when a buyer may withdraw from an order, as the answers of the orders give it: deliveredAt and
@@ -54,12 +54,12 @@ afterAll(async () => {
 let clock: ReturnType<typeof moveClock> | undefined;
 afterEach(() => clock?.restore());
 
-const setStatus = (orderId: number, status: string) =>
+const setStatus = async (orderId: number, status: string) =>
   app.inject({
     method: 'PATCH',
     url: `/api/orders/${orderId}/status`,
     headers: withCsrf(csrf, accessCookie(admin)),
-    payload: { status },
+    payload: { from: await seenStatusOf(orderId), status },
   });
 
 const read = async (orderId: number, actor: TestUser) => {

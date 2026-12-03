@@ -433,7 +433,7 @@ const usersListQuerySchema = {
       maxLength: 254,
       description:
         'A part of the email, in any case; spaces around it are cut, _ and % are the characters ' +
-        'themselves. A deleted account has the address deleted+<id>+...@<domain of the site>.',
+        'themselves. A deleted account has the address deleted+<id>@<domain of the site>.',
     },
     role: {
       type: 'string',
@@ -741,7 +741,8 @@ const exportMoneyLineSchema = {
       description:
         'What moved the money: money.payment, money.late_payment, money.refund (a compensation of ' +
         'the shop among them), money.refund_failed, money.outside, money.received (money the person ' +
-        'gave the shop back outside the app), money.dispute_withdrawn, money.dispute_reinstated.',
+        'gave the shop back outside the app), money.correction (a sum of it written wrong, corrected), ' +
+        'money.dispute_withdrawn, money.dispute_reinstated.',
     },
     part: {
       type: 'string',

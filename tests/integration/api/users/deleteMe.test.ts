@@ -13,12 +13,14 @@ import { startApp, stopApp } from '../../../helpers/app.js';
 import { setCookies } from '../../../helpers/cookies.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { asAdmin } from '../../../helpers/db.js';
+import { afterAHeldWrite } from '../../../helpers/interleave.js';
 import { resetShopSettings, setShopSettings } from '../../../helpers/shopSettings.js';
 import {
   closeSessions,
   createAccountLog,
   createProduct,
   createUser,
+  openTestSession,
   stockOf,
   uniqueTag,
   type TestProduct,
@@ -45,10 +47,13 @@ const newUser = async (opts: Parameters<typeof createUser>[0] = {}) => {
   return user;
 };
 
-// an account of google with a login the given time ago
+// an account of google whose session of this browser a login opened the given time ago (none: no
+// session of the account names the cookie)
 const newGoogleUser = async (loggedInAgoMs: number | null) => {
   const user = await newUser({ authProvider: 'GOOGLE', providerSub: `google-${uniqueTag()}` });
-  if (loggedInAgoMs !== null) await createAccountLog(user, new Date(Date.now() - loggedInAgoMs));
+  if (loggedInAgoMs !== null) {
+    user.sessionId = await openTestSession(user.id, { openedAgoMs: loggedInAgoMs });
+  }
   return user;
 };
 
@@ -69,7 +74,8 @@ const deleteMe = (cookie: string, payload: Record<string, unknown> = {}) =>
 const rowOf = (id: number) => asAdmin((tx) => tx.user.findUniqueOrThrow({ where: { id } }));
 const orderOf = (id: number) => asAdmin((tx) => tx.order.findUnique({ where: { id } }));
 
-const isDeleted = async (id: number) => (await rowOf(id)).email.startsWith(`deleted+${id}+`);
+const isDeleted = async (id: number) =>
+  (await rowOf(id)).email === `deleted+${id}@shop.example.com`;
 
 beforeAll(async () => {
   app = await startApp();
@@ -121,7 +127,8 @@ describe('a local account', () => {
     expect(cookies.accessToken?.cleared).toBe(true);
     expect(cookies.refreshToken?.cleared).toBe(true);
     expect(await rowOf(user.id)).toMatchObject({
-      email: expect.stringMatching(/^deleted\+\d+\+[a-z0-9_]+@shop\.example\.com$/),
+      // decision 33 of the check of the logic: the id alone, the address stays unique by it
+      email: `deleted+${user.id}@shop.example.com`,
       passwordHash: null,
       name: 'Guest',
       isVerified: false,
@@ -191,6 +198,35 @@ describe('a deleted account', () => {
 });
 
 describe('an oauth account', () => {
+  // the owner logged in on the laptop a minute ago: an old session on another device (perhaps a
+  // stolen one) is not made fresh by it
+  it('asks for a new login in an old session when the account logged in on another device just now', async () => {
+    const user = await newGoogleUser(30 * MINUTE);
+    await openTestSession(user.id);
+    await createAccountLog(user, new Date());
+
+    const res = await deleteMe(accessCookie(user), {});
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ errorCode: 'RECENT_LOGIN_REQUIRED' });
+    expect(await isDeleted(user.id)).toBe(false);
+  });
+
+  it('asks for a new login in a session that is closed', async () => {
+    const user = await newGoogleUser(MINUTE);
+    await asAdmin((tx) =>
+      tx.userToken.updateMany({
+        where: { userId: user.id, sessionId: user.sessionId!, usedAt: null },
+        data: { usedAt: new Date(), revokedAt: new Date() },
+      }),
+    );
+
+    const res = await deleteMe(accessCookie(user), {});
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ errorCode: 'RECENT_LOGIN_REQUIRED' });
+  });
+
   it('is deleted without a password when the last login is at most 10 minutes old', async () => {
     const user = await newGoogleUser(9 * MINUTE);
 
@@ -310,6 +346,29 @@ describe('open orders', () => {
     expect(await orderOf(waitingId)).toBeNull();
     expect(await orderOf(paidId)).toMatchObject({ status: 'paid', userId: user.id });
     expect(await stockOf(product)).toEqual({ stock: 4, reservedStock: 0 });
+  });
+
+  // the timer of the reservation ends the waiting order while the account goes: the deletion waits
+  // for it, finds the orders changed and changes nothing
+  it('changes nothing when the reservation of the waiting order ends while the account goes', async () => {
+    const user = await newUser();
+    const product = await newProduct();
+    const waitingId = await placeOrder(app, csrf, user, product, 'waiting');
+
+    // the timer of the reservation takes the order back and has not committed when the deletion does
+    const res = await afterAHeldWrite(
+      async (db) => {
+        await db.as({ role: 'ADMIN' });
+        await db.rows('select 1 as done from cartlify.unconfirm_order($1::int)', waitingId);
+      },
+      'unconfirm_order',
+      () => deleteMe(accessCookie(user), { password: user.password, confirmOpenOrders: true }),
+    );
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ errorCode: 'ACCOUNT_ORDERS_CHANGED' });
+    expect(await isDeleted(user.id)).toBe(false);
+    expect(await orderOf(waitingId)).toMatchObject({ status: 'unconfirmed', userId: user.id });
   });
 
   it('checks the password before it shows the orders', async () => {

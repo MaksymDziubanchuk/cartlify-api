@@ -441,9 +441,10 @@ const postRefresh: ControllerRouter<{}, {}, {}, void> = async (req, reply) => {
       rememberMe,
     } = await authServices.refresh(args);
 
-    // both tokens go to httpOnly cookies only, page scripts never see them
+    // both tokens go to httpOnly cookies only, page scripts never see them; a session another
+    // tab renewed a moment ago keeps the refresh cookie that tab set
     setAccessTokenCookie(reply, accessToken, getTtl(rememberMe, 'access') as number);
-    setRefreshTokenCookie(reply, newRefreshToken, refreshMaxAgeSec);
+    if (newRefreshToken) setRefreshTokenCookie(reply, newRefreshToken, refreshMaxAgeSec);
   } catch (err) {
     // an invalid, expired or reused refresh token will not work again: drop both cookies
     if (shouldClearRefreshCookieOnRefreshError(err)) clearAuthCookies(reply);

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { prisma } from '@db/client.js';
 
 import { inRolledBackTx, type Actor, type DbSession } from '../../helpers/db.js';
-import { paidOrderOf, type DeliveryRule } from '../../helpers/dbOrders.js';
+import { PICKUP, paidOrderOf, type DeliveryRule } from '../../helpers/dbOrders.js';
 import {
   DECIDE,
   DECIDE_USE,
@@ -62,7 +62,8 @@ import {
 //   held (a hold would keep it from being delivered): fraudWarnedAt is set to the time of the
 //   database, once (a later warning keeps the first time). Any other status: nothing. The answer:
 //   { found, orderId, userId, status, added, warned, firstCheck }; warned: this call set
-//   fraudWarnedAt.
+//   fraudWarnedAt. A warning root decided on (decide_order_hold, kept in orders.fraudDecided) holds
+//   and marks nothing again: told again, updated, or the mark of it after the next step back.
 // cartlify.decide_order_hold(p_order_id integer, p_reason text, p_decision text, p_note text)
 //     RETURNS jsonb
 //   Root with an account only (ORDER_HOLD_FORBIDDEN, the system too). Refusals in this order:
@@ -83,9 +84,12 @@ import {
 //   the hold of a dispute by sync_payment_dispute (disputes.test.ts).
 //
 // The guard of orders refuses paid -> shipped while the list is not empty (ORDER_ON_HOLD; with a list
-// the owner writes, orders.test.ts); here once with a hold a function put. shipped -> delivered never
-// meets a hold: a sent order holds none (orders_holds_chk) and each function that holds an order
-// leaves a sent one alone (tested with each of them).
+// the owner writes, orders.test.ts); here once with a hold a function put. A sent order holds none
+// (orders_holds_chk) and each function that holds an order leaves a sent one alone (tested with each
+// of them). A pickup ready at the shop (shipped) is the one sent order the guard keeps from delivered:
+// cartlify.order_pickup_holds(p_order_id integer) RETURNS text[] names what would hold it were it paid
+// (dispute open or lost, hand_refund not decided, fraud_warning root has not decided on), each once,
+// and shipped -> delivered is ORDER_ON_HOLD while it names any; empty for any other order.
 
 let buyer: TestUser;
 let admin: TestUser;
@@ -223,6 +227,104 @@ describe('a review of the payment by the provider', () => {
   });
 });
 
+// a pickup the admin made ready to be collected: shipped, its goods on the shelf of the shop
+async function readyPickup(db: DbSession) {
+  const orderId = await paidOrderOf(db, buyer.id, admin.id, [[product.variantId, 2]], {}, PICKUP);
+  const ready = await stepOf(db, admin.id, orderId, 'shipped');
+  if (!ready.ok) throw new Error(`the pickup was not made ready: ${ready.message}`);
+  return { orderId, paymentId: `pi_db_${orderId}` };
+}
+
+const PICKUP_HOLDS = `select cartlify.order_pickup_holds($1::int) as result`;
+
+describe('a pickup ready at the shop', () => {
+  it.each([
+    ['open', 'needs_response', false],
+    ['lost', 'lost', false],
+    ['won', 'won', true],
+  ] as const)(
+    'hands over a pickup whose payment has a dispute %s: %p',
+    async (_case, status, handed) => {
+      const result = await inRolledBackTx(async (db) => {
+        const order = await readyPickup(db);
+        await synced(db, {
+          providerDisputeId: newDisputeId(),
+          paymentId: order.paymentId,
+          status,
+          transactions: status === 'won' ? [] : [withdrawal(20)],
+        });
+        const reasons = await answerOf(db, SYSTEM, PICKUP_HOLDS, order.orderId);
+        const step = await stepOf(db, admin.id, order.orderId, 'delivered');
+        return { reasons, step, row: await orderOf(db, admin.id, order.orderId) };
+      });
+
+      if (handed) {
+        expect(result.reasons).toEqual([]);
+        expect(result.step.ok).toBe(true);
+      } else {
+        expect(result.reasons).toEqual(['dispute']);
+        expect(result.step).toMatchObject(refused('ORDER_ON_HOLD'));
+        expect(result.row.status).toBe('shipped');
+      }
+    },
+  );
+
+  it('is not handed over while a refund made by hand waits for root, and is once root decided on it at the step back', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const order = await readyPickup(db);
+      const hand = await handRefundOf(db, order.paymentId, 5);
+      const first = await stepOf(db, admin.id, order.orderId, 'delivered');
+      const back = await stepOf(db, admin.id, order.orderId, 'paid');
+      const held = await holdsOf(db, admin.id, order.orderId);
+      await answerOf(db, asRoot(), DECIDE, order.orderId, 'hand_refund', 'ship', NOTE);
+      await stepOf(db, admin.id, order.orderId, 'shipped');
+      const last = await stepOf(db, admin.id, order.orderId, 'delivered');
+      return { hand, first, back, held: reasonsOf(held), last };
+    });
+
+    expect(result.first).toMatchObject(refused('ORDER_ON_HOLD'));
+    expect(result.back.ok).toBe(true);
+    expect(result.held).toEqual([['hand_refund', result.hand.id]]);
+    expect(result.last.ok).toBe(true);
+  });
+
+  it('is not handed over while a warning of fraud waits for root, and is once root decided on it at the step back', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const order = await readyPickup(db);
+      const warned = await answerOf(db, SYSTEM, WARNING, order.paymentId, 'issfr_pickup_one');
+      const first = await stepOf(db, admin.id, order.orderId, 'delivered');
+      await stepOf(db, admin.id, order.orderId, 'paid');
+      await answerOf(db, asRoot(), DECIDE, order.orderId, 'fraud_warning', 'ship', NOTE);
+      await stepOf(db, admin.id, order.orderId, 'shipped');
+      const last = await stepOf(db, admin.id, order.orderId, 'delivered');
+      return { warned, first, last };
+    });
+
+    expect(result.warned).toMatchObject({ warned: true });
+    expect(result.first).toMatchObject(refused('ORDER_ON_HOLD'));
+    expect(result.last.ok).toBe(true);
+  });
+
+  it('leaves a manual order sent with an open dispute to be delivered', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const order = await sentOrder(db, 'shipped');
+      await synced(db, {
+        providerDisputeId: newDisputeId(),
+        paymentId: order.paymentId,
+        status: 'needs_response',
+        transactions: [withdrawal(25)],
+      });
+      return {
+        step: await stepOf(db, admin.id, order.orderId, 'delivered'),
+        reasons: await answerOf(db, SYSTEM, PICKUP_HOLDS, order.orderId),
+      };
+    });
+
+    expect(result.step.ok).toBe(true);
+    expect(result.reasons).toEqual([]);
+  });
+});
+
 describe('an early warning of fraud', () => {
   it('holds a paid order with the warning, and marks nothing', async () => {
     const result = await inRolledBackTx(async (db) => {
@@ -327,6 +429,36 @@ describe('an early warning of fraud', () => {
     expect(result.row.fraudWarnedAt).toBeNull();
     expect(result.holds).toEqual([]);
   });
+
+  it('holds nothing for a warning told again after root decided on it', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const order = await paidOrder(db);
+      await answerOf(db, SYSTEM, WARNING, order.paymentId, 'issfr_seven');
+      const decided = await answerOf(
+        db,
+        asRoot(),
+        DECIDE,
+        order.orderId,
+        'fraud_warning',
+        'ship',
+        NOTE,
+      );
+      return {
+        decided,
+        again: await answerOf(db, SYSTEM, WARNING, order.paymentId, 'issfr_seven'),
+        holds: await holdsOf(db, admin.id, order.orderId),
+      };
+    });
+
+    expect(result.decided).toBeTruthy();
+    expect(result.again).toMatchObject({
+      found: true,
+      added: false,
+      warned: false,
+      firstCheck: false,
+    });
+    expect(result.holds).toEqual([]);
+  });
 });
 
 describe('an order that a function holds', () => {
@@ -399,6 +531,35 @@ describe('an order that a function holds', () => {
     ]);
   });
 
+  // the bank decided the dispute for the buyer while the order was on its way: the send taken back,
+  // the order is one not sent that lost its dispute, held until the system cancels it
+  it('is held again when the send is taken back after a dispute was lost while it was sent', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const order = await sentOrder(db, 'shipped');
+      const dispute = await synced(db, {
+        providerDisputeId: newDisputeId(),
+        paymentId: order.paymentId,
+        status: 'lost',
+        transactions: [withdrawal(25)],
+      });
+      const whileSent = await holdsOf(db, admin.id, order.orderId);
+      const back = await stepOf(db, admin.id, order.orderId, 'paid');
+      const again = await stepOf(db, admin.id, order.orderId, 'shipped');
+      return {
+        whileSent,
+        back,
+        again,
+        disputeRowId: dispute.id,
+        holds: reasonsOf(await holdsOf(db, admin.id, order.orderId)),
+      };
+    });
+
+    expect(result.whileSent).toEqual([]);
+    expect(result.back.ok).toBe(true);
+    expect(result.again).toMatchObject(refused('ORDER_ON_HOLD'));
+    expect(result.holds).toEqual([['dispute', result.disputeRowId]]);
+  });
+
   // a warning of fraud that came while the order was on its way left only its mark; the send taken
   // back, root decides on it as on a warning of an order that waits
   it('is held again for a warning of fraud that came while it was sent', async () => {
@@ -420,6 +581,48 @@ describe('an order that a function holds', () => {
     expect(result.back.ok).toBe(true);
     expect(result.again).toMatchObject(refused('ORDER_ON_HOLD'));
     expect(result.reasons).toEqual(['fraud_warning']);
+  });
+
+  // the provider tells the same warning again (updated) after the step back and the decision of root
+  it('holds nothing and mails nothing for a warning that came while it was sent, told again after root decided on it', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const order = await sentOrder(db, 'shipped');
+      const warning = `issfr_${randomUUID()}`;
+      await answerOf(db, SYSTEM, WARNING, order.paymentId, warning);
+      await stepOf(db, admin.id, order.orderId, 'paid');
+      await answerOf(db, asRoot(), DECIDE, order.orderId, 'fraud_warning', 'ship', NOTE);
+      return {
+        again: await answerOf(db, SYSTEM, WARNING, order.paymentId, warning),
+        holds: await holdsOf(db, admin.id, order.orderId),
+      };
+    });
+
+    expect(result.again).toMatchObject({
+      found: true,
+      added: false,
+      warned: false,
+      firstCheck: false,
+    });
+    expect(result.holds).toEqual([]);
+  });
+
+  it('is not held again after the next step back for a warning root decided on', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const order = await sentOrder(db, 'shipped');
+      await answerOf(db, SYSTEM, WARNING, order.paymentId, `issfr_${randomUUID()}`);
+      await stepOf(db, admin.id, order.orderId, 'paid');
+      await answerOf(db, asRoot(), DECIDE, order.orderId, 'fraud_warning', 'ship', NOTE);
+      const sent = await stepOf(db, admin.id, order.orderId, 'shipped');
+      const back = await stepOf(db, admin.id, order.orderId, 'paid');
+      const holdsBack = await holdsOf(db, admin.id, order.orderId);
+      const again = await stepOf(db, admin.id, order.orderId, 'shipped');
+      return { sent, back, holdsBack, again };
+    });
+
+    expect(result.sent.ok).toBe(true);
+    expect(result.back.ok).toBe(true);
+    expect(result.holdsBack).toEqual([]);
+    expect(result.again.ok).toBe(true);
   });
 });
 

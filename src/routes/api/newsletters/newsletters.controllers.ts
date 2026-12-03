@@ -103,10 +103,13 @@ const postConfirm: ControllerRouter<
   {},
   ConfirmSubscriptionResponseDto
 > = async (req, reply) => {
-  const result = await newslettersServices.confirmSubscription({
-    token: req.body.token,
-    ...infoOf(req),
-  });
+  const result = await newslettersServices.confirmSubscription(
+    {
+      token: req.body.token,
+      ...infoOf(req),
+    },
+    req.log,
+  );
 
   return reply.code(200).send(result);
 };

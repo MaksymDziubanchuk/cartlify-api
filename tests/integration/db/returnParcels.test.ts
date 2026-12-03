@@ -304,7 +304,8 @@ describe('the admin confirms the parcel with who paid the carrier', () => {
     expect(out.parcel).toMatchObject({ confirmed: true, buyerPaid: null, cost: '4.20' });
   });
 
-  it('needs no sum when the buyer pays the way back, and keeps the hint of the buyer', async () => {
+  // the hint of the buyer is no sum the shop confirmed: without a receipt it is 0 (docs/returns.md)
+  it('needs no sum when the buyer pays the way back, and takes 0 without a receipt', async () => {
     const out = await inRolledBackTx(async (db) => {
       const returnId = await statement(db, 'account', 'buyer');
       await asBuyer(db);
@@ -314,7 +315,7 @@ describe('the admin confirms the parcel with who paid the carrier', () => {
     });
 
     expect(out.outcome.ok).toBe(true);
-    expect(out.parcel).toMatchObject({ confirmed: true, buyerPaid: '3.00' });
+    expect(out.parcel).toMatchObject({ confirmed: true, buyerPaid: '0.00' });
   });
 
   it.each([

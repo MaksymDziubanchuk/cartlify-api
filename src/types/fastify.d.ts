@@ -22,5 +22,7 @@ declare module 'fastify' {
     issuedRefreshToken?: string;
     // when the access token of the request runs out (ms), for a socket that must not outlive it
     accessTokenExpiresAt?: number;
+    // the session of the request: of its access token, or the one the guard renewed
+    sessionId?: string;
   }
 }

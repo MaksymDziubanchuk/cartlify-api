@@ -485,6 +485,15 @@ BEGIN
   END IF;
 END $$;
 
+-- one cart for a user, one position for a variant in an order: a double click on "add" that
+-- slipped past the check of the other request is refused here, and the app tries it again
+CREATE UNIQUE INDEX IF NOT EXISTS orders_one_cart_uidx
+  ON cartlify.orders ("userId")
+  WHERE status = 'pending';
+
+CREATE UNIQUE INDEX IF NOT EXISTS order_items_variant_uidx
+  ON cartlify.order_items ("orderId", "variantId");
+
 ----------------------------------------
 -- ORDERS: the status matches the confirmed flag, the reservation and the payment
 ----------------------------------------
@@ -923,6 +932,23 @@ BEGIN
   ALTER TABLE cartlify.order_shipments
     ADD CONSTRAINT order_shipments_customs_invoice_chk
     CHECK ("customsInvoice" IS NULL OR "providerParcelId" IS NOT NULL);
+
+  -- moments_chk: a parcel has the moment of its delivery exactly while it stands delivered (a
+  --   parcel of the delivery provider, state_chk), and is marked taken from its void (revivedAt)
+  --   only while the carrier has or had it; the trigger of the updates writes both (db/05).
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'order_shipments_moments_chk'
+  ) THEN
+    ALTER TABLE cartlify.order_shipments
+      DROP CONSTRAINT order_shipments_moments_chk;
+  END IF;
+
+  ALTER TABLE cartlify.order_shipments
+    ADD CONSTRAINT order_shipments_moments_chk
+    CHECK (
+      (("deliveredAt" IS NOT NULL) = (state = 'delivered'))
+      AND ("revivedAt" IS NULL OR state NOT IN ('created', 'void_pending', 'voided'))
+    );
 END $$;
 
 ----------------------------------------
@@ -1038,6 +1064,8 @@ END $$;
 -- their next renewal, so only new and changed rows are checked.
 -- user_tokens_revoked_closed_chk: a session is revoked at the moment it is closed, so revokedAt
 -- is empty or equal to usedAt.
+-- user_tokens_codes_chk: the count of wrong codes of the second step is not negative, and only a
+-- session (REFRESH_TOKEN) has a count or a pause.
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -1054,6 +1082,17 @@ BEGIN
     ALTER TABLE cartlify.user_tokens
       ADD CONSTRAINT user_tokens_revoked_closed_chk
       CHECK ("revokedAt" IS NULL OR ("usedAt" IS NOT NULL AND "revokedAt" = "usedAt"));
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'user_tokens_codes_chk'
+  ) THEN
+    ALTER TABLE cartlify.user_tokens
+      ADD CONSTRAINT user_tokens_codes_chk
+      CHECK (
+        "failedCodes" >= 0
+        AND (type = 'REFRESH_TOKEN' OR ("failedCodes" = 0 AND "codesPausedUntil" IS NULL))
+      );
   END IF;
 END $$;
 
@@ -1830,6 +1869,16 @@ CREATE INDEX IF NOT EXISTS stock_log_order_idx
   ON cartlify.stock_log ("orderId", id)
   WHERE "orderId" IS NOT NULL;
 
+-- the kinds of the marks of a delivery or a write-off the client named
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'stock_marks_kind_chk') THEN
+    ALTER TABLE cartlify.stock_marks
+      ADD CONSTRAINT stock_marks_kind_chk
+      CHECK (kind IN ('delivery', 'write_off'));
+  END IF;
+END $$;
+
 ----------------------------------------
 -- RETURN_LOG: the actor, the address, the changes
 ----------------------------------------
@@ -1984,7 +2033,7 @@ BEGIN
           WHEN 'money.received' THEN
             amount > 0 AND method IS NOT NULL AND "happenedAt" IS NOT NULL
             AND (
-              (purpose = 'return' AND part = 'goods' AND "returnId" IS NOT NULL)
+              (purpose = 'return' AND part IN ('goods', 'delivery', 'way_back') AND "returnId" IS NOT NULL)
               OR (purpose = 'shipping' AND part = 'whole' AND "orderShipmentId" IS NOT NULL AND "returnId" IS NULL)
             )
           ELSE true
@@ -2114,6 +2163,15 @@ BEGIN
           '$[*] ? (!(@.reason == "dispute" || @.reason == "hand_refund" || @.reason == "fraud_warning" || @.reason == "payment_review"))'
         )
       );
+  END IF;
+END $$;
+
+-- fraudDecided is a list of the refs of the warnings root decided on
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'orders_fraud_decided_chk') THEN
+    ALTER TABLE cartlify.orders
+      ADD CONSTRAINT orders_fraud_decided_chk CHECK (jsonb_typeof("fraudDecided") = 'array');
   END IF;
 END $$;
 

@@ -19,7 +19,7 @@ import {
   type TestProduct,
   type TestUser,
 } from '../../../helpers/factories.js';
-import { placeOrder, shippingData } from '../../../helpers/orders.js';
+import { placeOrder, shippingData, seenItemsTotal } from '../../../helpers/orders.js';
 import { moveClock } from '../../../helpers/payments.js';
 
 // a batch is over once its last good day is behind the day of the shop (SHOP_TIME_ZONE): its
@@ -233,7 +233,11 @@ describe('a batch that is over', () => {
       method: 'POST',
       url: '/api/orders/current/confirm',
       headers: withCsrf(csrf, accessCookie(user)),
-      payload: { orderId: cartId, ...shippingData },
+      payload: {
+        orderId: cartId,
+        expectedItemsTotal: await seenItemsTotal(app, user, cartId),
+        ...shippingData,
+      },
     });
 
     expect(res.statusCode).toBe(409);
@@ -255,7 +259,7 @@ describe('a batch that is over', () => {
 
     const [paid] = await asAdmin(
       (tx) => tx.$queryRaw<{ result: string }[]>`
-        select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${`pi_test_${orderId}`}, 20) as result
+        select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${`pi_test_${orderId}`}, 20, 'eur', cartlify.order_items_mark(${orderId}::int)) as result
       `,
     );
     const order = await asAdmin((tx) =>

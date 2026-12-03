@@ -1,7 +1,7 @@
 import { avatarIsDefaultField, avatarUrlsField } from '@schemas/avatarFields.js';
 import { canManageMoneyField } from '@schemas/moneyManagerField.js';
 import { canManageNewslettersField } from '@schemas/newsletterManagerField.js';
-import { idPathParam } from '@schemas/idPathParam.js';
+import { MAX_ID, idPathParam } from '@schemas/idPathParam.js';
 
 const rootAdminsGetQuerySchema = {
   $id: 'rootAdminsGetQuerySchema',
@@ -102,7 +102,7 @@ const rootAdminsAddBodySchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    userId: { type: 'number' },
+    userId: { type: 'integer', minimum: 1, maximum: MAX_ID },
   },
   required: ['userId'],
 } as const;

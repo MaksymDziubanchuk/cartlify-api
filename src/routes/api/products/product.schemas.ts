@@ -1065,10 +1065,9 @@ const patchProductSaleRouterSchema = {
     },
     409: {
       description:
-        'Done already, nothing is written: every variant has the same sale (the same sale price ' +
-        'and end) on (PRODUCT_SALE_ALREADY_SET, `details.variantIds`), none has a sale that is on ' +
-        'to take off (PRODUCT_SALE_ALREADY_REMOVED, `details.variantIds`). Or a variant is being ' +
-        'changed by another request (RESOURCE_BUSY), try again.',
+        'A variant is being changed by another request (RESOURCE_BUSY), try again. A request that ' +
+        'changes nothing (the same sale is on, or no sale to take off) is no refusal: 200, each ' +
+        'variant unchanged.',
       $ref: 'errorResponseSchema#',
     },
     500: {
@@ -1112,6 +1111,7 @@ const patchProductsTaxRouterSchema = {
           taxGroupId: {
             type: ['integer', 'null'],
             minimum: 1,
+            maximum: 2147483647,
             description: 'The products in this group; null: the products without a group.',
           },
           exceptionOf: {
@@ -1130,13 +1130,14 @@ const patchProductsTaxRouterSchema = {
       taxGroupId: {
         type: ['integer', 'null'],
         minimum: 1,
+        maximum: 2147483647,
         description: 'The group of the products; null: the main rate.',
       },
       exceptions: {
         type: 'object',
         maxProperties: 300,
         propertyNames: { pattern: '^[A-Z]{2}$' },
-        additionalProperties: { type: ['integer', 'null'], minimum: 1 },
+        additionalProperties: { type: ['integer', 'null'], minimum: 1, maximum: 2147483647 },
         description: 'The classes given, { country: group id, or null for the main rate }.',
       },
       removeExceptions: {
@@ -1458,7 +1459,8 @@ const restoreProductRouterSchema = {
       description:
         'The product is in the catalog (PRODUCT_NOT_DELETED), or a live variant of the catalog ' +
         'took the article number (PRODUCT_SKU_TAKEN) or the barcode (VARIANT_BARCODE_TAKEN) of one ' +
-        'of its variants meanwhile; nothing is changed.',
+        'of its variants meanwhile, or two variants that come back would have the same values ' +
+        '(VARIANT_DUPLICATE, `details.variants`); nothing is changed.',
       $ref: 'errorResponseSchema#',
     },
     500: {
@@ -1531,13 +1533,15 @@ const postStockDeliveryRouterSchema = {
     'names its variant by `variantId`, `sku` (its article number) or `barcode`, one of the ' +
     'three; the same variant may stand in several items, each makes a batch. The `unitCost` and ' +
     'the `expiresAt` of the delivery stand in for an item that has none of its own (an item with ' +
-    'a null `expiresAt` has no end). The stock of each variant grows by its batches; this is the ' +
-    'only way the stock grows, besides a cancel of a paid order that puts its units back. ' +
-    '`source` says where the goods come from: `supplier`, `surplus` (an inventory found more ' +
-    'than the stock says) or `customer_return` (a buyer brought goods back); the admin gives the ' +
+    'a null `expiresAt` has no end). The stock of each variant grows by its batches; it grows ' +
+    'too when a statement of return takes goods back (POST /api/returns/{returnId}/receive with ' +
+    '`to_stock`, or at once for an order not sent), into the batches they were sold from: goods ' +
+    'of a statement are taken in there, never here. `source` says where the goods come from: ' +
+    '`supplier`, `surplus` (an inventory found more than the stock says) or `customer_return` ' +
+    '(goods of a buyer with no statement of return); the admin gives the ' +
     'cost they count at. The stock log keeps a line (`stock.delivery`) of the variant for each ' +
     'batch in the name of the admin, with the batch and its cost, the supplier, the invoice and ' +
-    'the note, and the `deliveryId` the answer gives; the admin log keeps one line ' +
+    'the note, and the `deliveryId` the answer gives (the one of the body, when the client gave it); the admin log keeps one line ' +
     '`STOCK_DELIVERY` for the whole delivery with the same id (about the variant when the ' +
     'delivery touched one variant, about no thing when it touched more). ' +
     'All of the items or none. A sale takes the batch that ends first, then the ones without an ' +
@@ -1629,7 +1633,10 @@ const postStockDeliveryRouterSchema = {
       $ref: 'errorResponseSchema#',
     },
     409: {
-      description: 'The variants are busy with another change (RESOURCE_BUSY), try again.',
+      description:
+        'A delivery with the deliveryId given was taken in before (STOCK_DELIVERY_REPEATED, ' +
+        '`details.deliveryId`): nothing is taken in, the first one stands; the variants are busy ' +
+        'with another change (RESOURCE_BUSY), try again.',
       $ref: 'errorResponseSchema#',
     },
     500: {
@@ -1654,7 +1661,7 @@ const postStockWriteOffRouterSchema = {
     '`defective`, `expired`, `shortage` (an inventory did not find them), `returned_to_supplier`, ' +
     '`other` (with a note). The stock log keeps a line (`stock.write_off`) of the variant for ' +
     'each variant in the name of the admin, with the reason, the batches and their costs and the ' +
-    'note, and the `writeOffId` the answer gives; the admin log keeps one line `STOCK_WRITE_OFF` ' +
+    'note, and the `writeOffId` the answer gives (the one of the body, when the client gave it); the admin log keeps one line `STOCK_WRITE_OFF` ' +
     'for the whole write-off with the same id (about the variant when the write-off touched one ' +
     'variant, about no thing when it touched more). All of the items or none. This operation is restricted to privileged users.',
 
@@ -1725,7 +1732,8 @@ const postStockWriteOffRouterSchema = {
         '`details.variants`: variantId, available, requested, the lines of a variant counted ' +
         'together), or every batch short of units (BATCH_INSUFFICIENT, `details.batches`: ' +
         'batchId, remaining, requested); the variants are busy with another change ' +
-        '(RESOURCE_BUSY, try again). Nothing is written off.',
+        '(RESOURCE_BUSY, try again); a write-off with the writeOffId given was written before ' +
+        '(STOCK_WRITE_OFF_REPEATED, `details.writeOffId`). Nothing is written off.',
       $ref: 'errorResponseSchema#',
     },
     500: {

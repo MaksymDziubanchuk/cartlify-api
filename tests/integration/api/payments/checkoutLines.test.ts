@@ -17,7 +17,12 @@ import {
   setShopSettings,
   testZonePrice,
 } from '../../../helpers/shopSettings.js';
-import { deliveryBody, quotedDeliveryPrice, shippingData } from '../../../helpers/orders.js';
+import {
+  deliveryBody,
+  quotedDeliveryPrice,
+  shippingData,
+  seenItemsTotal,
+} from '../../../helpers/orders.js';
 import { openPaymentPage } from '../../../helpers/payments.js';
 import {
   closeOpenSessions,
@@ -71,7 +76,11 @@ describe('the payment page of an order', () => {
       method: 'POST',
       url: '/api/orders/current/confirm',
       headers: withCsrf(csrf, accessCookie(buyer)),
-      payload: { orderId, ...shippingData },
+      payload: {
+        orderId,
+        expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
+        ...shippingData,
+      },
     });
     expect(confirmed.statusCode).toBe(200);
 
@@ -99,7 +108,11 @@ describe('the payment page of an order', () => {
       method: 'POST',
       url: '/api/orders/current/confirm',
       headers: withCsrf(csrf, accessCookie(buyer)),
-      payload: { orderId, ...shippingData },
+      payload: {
+        orderId,
+        expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
+        ...shippingData,
+      },
     });
     expect(confirmed.statusCode).toBe(200);
     // the name of the product changes after the confirmation: the page names what was confirmed
@@ -134,6 +147,7 @@ describe('the delivery on the payment page of an order', () => {
       headers: withCsrf(csrf, accessCookie(buyer)),
       payload: {
         orderId,
+        expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
         delivery,
         expectedDeliveryPrice: await quotedDeliveryPrice(
           app,
@@ -193,6 +207,7 @@ describe('the delivery on the payment page of an order', () => {
       headers: withCsrf(csrf, accessCookie(buyer)),
       payload: {
         orderId,
+        expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
         delivery: deliveryBody,
         expectedDeliveryPrice: await quotedDeliveryPrice(
           app,

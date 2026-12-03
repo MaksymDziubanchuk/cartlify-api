@@ -1,10 +1,11 @@
 import { Prisma, Role } from '@prisma/client';
-import { getPgCode, prisma } from '@db/client.js';
+import { getPgCode, tx } from '@db/client.js';
 import { BadRequestError, ConflictError, InternalError } from '@utils/errors.js';
 import { makeVerifyToken } from '@helpers/makeTokens.js';
 import { hashToken } from '@helpers/tokenHash.js';
 import { hashPass } from '@helpers/safePass.js';
 import { assertEmail } from '@helpers/validateEmail.js';
+import { isDeletedEmail } from '@helpers/deletedEmail.js';
 import { canManageMoneyOf } from '@helpers/moneyManager.js';
 import { canManageNewslettersOf } from '@helpers/newsletterManager.js';
 import { enabledLocaleOf, mailLocaleOf } from '@helpers/locale.js';
@@ -136,6 +137,10 @@ export async function register({
 
   assertEmail(cleanEmail);
 
+  // the address a deleted account gets belongs to the shop: one registered ahead would make the
+  // deletion of that account fail on the taken address
+  if (isDeletedEmail(cleanEmail)) throw new ConflictError('EMAIL_ALREADY_IN_USE');
+
   // spaces at the edges of a password are dropped, the same at login and at password reset
   const cleanPassword = password?.trim() ?? '';
 
@@ -150,7 +155,7 @@ export async function register({
   let result: RegisterResponseDto;
 
   try {
-    result = await prisma.$transaction(async (tx) => {
+    result = await tx(async (tx) => {
       const id = await writeAccount(tx, {
         email: cleanEmail,
         passwordHash,

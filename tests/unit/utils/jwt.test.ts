@@ -13,7 +13,12 @@ import { AccessTokenExpiredError, UnauthorizedError } from '@utils/errors.js';
 
 import { thrownBy } from '../../helpers/errors.js';
 
-const accessPayload = { userId: 5, role: 'USER' as const, type: 'access' };
+const accessPayload = {
+  userId: 5,
+  role: 'USER' as const,
+  type: 'access',
+  sessionId: '0b7e4c1a-2d3f-4a5b-8c6d-7e8f9a0b1c2d',
+};
 const refreshPayload = {
   userId: 5,
   role: 'USER' as const,
@@ -116,6 +121,8 @@ describe('access tokens', () => {
     ['the role is missing', { userId: 5, type: 'access' }],
     // jwt allows a bare string as the payload
     ['the payload is a plain string', 'user-5'],
+    ['the session id is missing', { userId: 5, role: 'USER', type: 'access' }],
+    ['the session id is no uuid', { ...accessPayload, sessionId: 'x' }],
   ])('report ACCESS_TOKEN_PAYLOAD_INVALID when %s', (_case, payload) => {
     const token = signRaw(payload, env.JWT_ACCESS_SECRET);
     const err = thrownBy(() => verifyAccessToken(token));

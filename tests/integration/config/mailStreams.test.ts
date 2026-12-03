@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/glob
 
 import env from '@config/env.js';
 import { sendEmail } from '@routes/api/auth/services/helpers/sendEmail.helper.js';
-import { clearSpamReport } from '@providers/mail/sendgrid/sendGridSpamReports.js';
+import { clearSpamReport } from '@providers/mail/sendgrid/sendGridSuppressions.js';
 import { sendNewsletterEmail } from '@services/email/sendNewsletterEmail.js';
 
 import { startApp, stopApp } from '../../helpers/app.js';

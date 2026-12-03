@@ -25,7 +25,13 @@ export async function readPaymentWaits(db: Db, paymentId: string | null) {
             select 1 from cartlify.money_log as l
             where l."paymentId" = ${paymentId}
               and l.purpose = 'hand'::cartlify."MoneyPurpose"
-              and l.event = 'money.refund'
+              and (
+                l.event = 'money.refund'
+                -- the money sent another way for a refund made by hand that failed undecided
+                or (l.event = 'money.outside' and exists (
+                  select 1 from cartlify.money_log as r where r.id = l."coversId" and r."moneyUse" is null
+                ))
+              )
               and l."moneyUse" is null
               and not exists (
                 select 1 from cartlify.money_log as f

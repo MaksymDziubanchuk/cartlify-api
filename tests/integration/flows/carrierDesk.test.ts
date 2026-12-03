@@ -101,10 +101,12 @@ describe('the desk of the orders of a carrier', () => {
 
     // no event of the carrier comes: the admin moves the order by hand
     const shipped = await as(admin, 'PATCH', `/api/orders/${second.orderId}/status`, {
+      from: 'paid',
       status: 'shipped',
     });
     expect(shipped.statusCode).toBe(200);
     const delivered = await as(admin, 'PATCH', `/api/orders/${second.orderId}/status`, {
+      from: 'shipped',
       status: 'delivered',
     });
     expect(delivered.statusCode).toBe(200);

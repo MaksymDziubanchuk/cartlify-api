@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { prisma } from '@db/client.js';
 
 import { cancelPaidOrderIn } from '../../helpers/cancel.js';
-import { inRolledBackTx, type Actor } from '../../helpers/db.js';
+import { inRolledBackTx, type Actor, type DbSession } from '../../helpers/db.js';
 import {
   cartOf,
   confirm,
@@ -482,6 +482,71 @@ describe('cartlify.write_off_variant_stock', () => {
       ok: false,
       message: expect.stringContaining('STOCK_WRITE_OFF_FORBIDDEN'),
     });
+  });
+});
+
+// the mark of a delivery or a write-off the client named (deliveryId, writeOffId of the body)
+describe('cartlify.mark_stock_request', () => {
+  const mark = (db: DbSession, actor: Actor, kind: string, id: string) =>
+    db
+      .as(actor)
+      .then(() =>
+        db.attempt<{ taken: boolean }>(
+          `select cartlify.mark_stock_request($1, $2::uuid) as taken`,
+          kind,
+          id,
+        ),
+      );
+
+  it('marks an id once for each kind: the first mark is true, a repeat false', async () => {
+    const id = randomUUID();
+
+    const outcome = await inRolledBackTx(async (db) => [
+      await mark(db, asAdmin(), 'delivery', id),
+      await mark(db, { role: 'ROOT', userId: root.id }, 'delivery', id),
+      await mark(db, asAdmin(), 'write_off', id),
+    ]);
+
+    expect(outcome).toEqual([
+      { ok: true, rows: [{ taken: true }] },
+      { ok: true, rows: [{ taken: false }] },
+      { ok: true, rows: [{ taken: true }] },
+    ]);
+  });
+
+  it('refuses a kind it does not know', async () => {
+    const outcome = await inRolledBackTx((db) => mark(db, asAdmin(), 'sale', randomUUID()));
+
+    expect(outcome).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('STOCK_MARK_INVALID'),
+    });
+  });
+
+  it.each([
+    ['the system', () => asSystem()],
+    ['a user', (): Actor => ({ role: 'USER', userId: owner.id })],
+    ['a guest', (): Actor => ({ role: 'GUEST', guestId: randomUUID() })],
+  ])('refuses %s', async (_who, actor) => {
+    const outcome = await inRolledBackTx((db) => mark(db, actor(), 'delivery', randomUUID()));
+
+    expect(outcome).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('STOCK_MARK_FORBIDDEN'),
+    });
+  });
+
+  // the app role writes no mark itself: only the function does
+  it('lets no actor write or change a mark directly', async () => {
+    const outcome = await inRolledBackTx(async (db) => {
+      await db.as(asAdmin());
+      return db.attempt(
+        `insert into cartlify.stock_marks (kind, id) values ('delivery', $1::uuid)`,
+        randomUUID(),
+      );
+    });
+
+    expect(outcome).toMatchObject({ ok: false, code: '42501' });
   });
 });
 

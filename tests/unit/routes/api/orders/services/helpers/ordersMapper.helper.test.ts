@@ -102,6 +102,8 @@ const send = (patch: Record<string, unknown> = {}) => ({
   expense: true,
   shippedAt: new Date('2026-01-02T08:00:00Z'),
   rolledBackAt: null,
+  deliveredAt: null,
+  revivedAt: null,
   state: 'sent',
   labelUrl: null,
   boxes: [],

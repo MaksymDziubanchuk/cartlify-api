@@ -281,5 +281,7 @@ export interface DeleteMeDto {
   userId: UserId;
   password?: string;
   confirmOpenOrders?: boolean;
+  // the session of the request: an oauth account is confirmed by a login of this browser
+  sessionId?: string;
   log: AccountDeletionLogger;
 }

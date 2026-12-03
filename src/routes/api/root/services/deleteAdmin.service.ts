@@ -1,7 +1,8 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { closeAllSessions } from '@routes/api/auth/services/helpers/tokenRotation.helper.js';
+import { chatWsConnectionManager } from '@routes/api/chat/ws/chatWs.connectionManager.js';
 
 import {
   BadRequestError,
@@ -22,7 +23,7 @@ export async function removeAdmin(dto: DeleteAdminDto): Promise<DeleteAdminRespo
   }
 
   try {
-    await prisma.$transaction(async (tx) => {
+    await tx(async (tx) => {
       // set db session context for rls policies
       await setUserContext(tx, {
         userId: dto.actorId,
@@ -68,6 +69,10 @@ export async function removeAdmin(dto: DeleteAdminDto): Promise<DeleteAdminRespo
         changes: [{ field: 'role', old: before.role, new: 'USER' }],
       });
     });
+
+    // after the commit: the chat socket of the admin hears no chat of a customer from now on (a
+    // socket closed before the commit could connect again while the session still held)
+    chatWsConnectionManager.closeActor(adminId, 'ROLE_CHANGED');
 
     return { message: 'admin removed' };
   } catch (err) {

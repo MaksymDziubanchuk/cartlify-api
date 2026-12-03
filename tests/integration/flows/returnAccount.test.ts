@@ -109,7 +109,8 @@ describe('the buyer withdraws from their account', () => {
   it('after the order was sent: the parcel by the link of the mail, the money ahead of the goods, the goods in', async () => {
     const { buyer, product, orderId, paymentId } = await buyerWithOrder(2);
     expect(
-      (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' })).statusCode,
+      (await j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' }))
+        .statusCode,
     ).toBe(200);
     const before = await stockOf(product);
     const mails = watchMail();
@@ -175,7 +176,8 @@ describe('the buyer withdraws from their account', () => {
   it('writes the parcel on the page of the order in the account, and the admin sees it on the card', async () => {
     const { buyer, orderId } = await buyerWithOrder(1);
     expect(
-      (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' })).statusCode,
+      (await j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' }))
+        .statusCode,
     ).toBe(200);
     const mails = watchMail();
     const made = await j.post(buyer, `/api/orders/${orderId}/withdrawal`);

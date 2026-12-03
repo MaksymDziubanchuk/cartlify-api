@@ -188,6 +188,19 @@ export async function confirmTwoFactorSetup(
     });
   });
 
+  // the account has a second step now and whoever set it up knew the password: the owner learns of
+  // it. After the commit; a failure of the mail is only logged, the setup stands
+  await sendTwoFactorNoticeEmail(
+    {
+      kind: 'enabled',
+      to: session.result.email,
+      at: now,
+      userName: session.result.name ?? null,
+      locale: session.result.locale ?? null,
+    },
+    args.log,
+  );
+
   return { ...session, recoveryCodes: codes, ...(trusted ? { deviceCookie: trusted.cookie } : {}) };
 }
 

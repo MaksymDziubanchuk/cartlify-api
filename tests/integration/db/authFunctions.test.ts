@@ -409,3 +409,54 @@ describe('cartlify.migrate_guest_data_to_user', () => {
     });
   });
 });
+
+// the link of a password reset came to the mailbox of its account: taking it confirms the email
+// (decision 38 of the check of the logic)
+describe('cartlify.auth_take_reset_link', () => {
+  const TAKE = 'select cartlify.auth_take_reset_link($1) as result';
+
+  it('takes an open link once and confirms the email of its account', async () => {
+    const token = await createResetToken(pending.id);
+    const out = await inRolledBackTx(async (db) => {
+      const first = await call(db, { role: 'ADMIN' }, TAKE, hashToken(token));
+      const verifiedNow = await verifiedOf(db, pending.id);
+      const second = await call(db, { role: 'ADMIN' }, TAKE, hashToken(token));
+      return { first, verifiedNow, second };
+    });
+
+    expect(out.first).toEqual({ ok: true, rows: [{ result: pending.id }] });
+    expect(out.verifiedNow).toBe(true);
+    expect(out.second).toEqual({ ok: true, rows: [{ result: null }] });
+  });
+
+  it('gives null for a link past its deadline and confirms nothing', async () => {
+    const token = await createResetToken(pending.id, {
+      createdAt: new Date(Date.now() - 120_000),
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    const out = await inRolledBackTx(async (db) => ({
+      taken: await call(db, { role: 'ADMIN' }, TAKE, hashToken(token)),
+      verifiedNow: await verifiedOf(db, pending.id),
+    }));
+
+    expect(out.taken).toEqual({ ok: true, rows: [{ result: null }] });
+    expect(out.verifiedNow).toBe(false);
+  });
+
+  it('refuses a user and an admin with an id (PASSWORD_RESET_FORBIDDEN)', async () => {
+    const token = await createResetToken(pending.id);
+    const out = await inRolledBackTx(async (db) => ({
+      byUser: await call(db, asUser(pending), TAKE, hashToken(token)),
+      byAdmin: await call(db, { role: 'ADMIN', userId: admin.id }, TAKE, hashToken(token)),
+    }));
+
+    expect(out.byUser).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('PASSWORD_RESET_FORBIDDEN'),
+    });
+    expect(out.byAdmin).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('PASSWORD_RESET_FORBIDDEN'),
+    });
+  });
+});

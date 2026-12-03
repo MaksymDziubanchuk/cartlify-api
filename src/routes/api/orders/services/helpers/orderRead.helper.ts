@@ -92,6 +92,8 @@ export const orderShipmentSelect = {
   expense: true,
   shippedAt: true,
   rolledBackAt: true,
+  deliveredAt: true,
+  revivedAt: true,
   state: true,
   labelUrl: true,
   customsInvoice: true,

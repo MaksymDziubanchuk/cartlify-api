@@ -1,5 +1,7 @@
 import { jest } from '@jest/globals';
 
+import { isSendGridMockInPlace } from './mail.js';
+
 export type FetchCall = {
   url: string;
   method: string;
@@ -13,8 +15,15 @@ export type FetchCall = {
 // replace the global fetch for one test; every call is recorded, the handler gives the answer
 export function stubFetch(handler: (call: FetchCall) => Response | Promise<Response>) {
   const calls: FetchCall[] = [];
+  // the mails the step sends go on to the mail mock of the tests, when it is in place: a stub answers
+  // its provider, not the mail provider of the shop. Never to the network: without the mock (a unit
+  // test) the handler answers them too
+  const mailMock = isSendGridMockInPlace();
+  const before = globalThis.fetch.bind(globalThis);
 
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (mailMock && url.startsWith('https://api.sendgrid.com/')) return before(input, init);
     const call: FetchCall = {
       url: input instanceof Request ? input.url : String(input),
       method: init?.method ?? 'GET',

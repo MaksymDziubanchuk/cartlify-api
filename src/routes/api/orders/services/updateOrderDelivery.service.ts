@@ -36,6 +36,8 @@ import type { UserId } from 'types/ids.js';
 const PERSON_FIELDS = ['recipientFirstName', 'recipientLastName', 'recipientPhone'] as const;
 const ADDRESS_FIELDS = ['country', 'postalCode', 'city', 'street', 'house', 'apartment'] as const;
 const CARRIER_FIELDS = ['method', 'carrierName', 'carrierService', 'carrierConnection'] as const;
+// the carrier alone, without the method: what a parcel already taken does not carry for the rest
+const SERVICE_FIELDS: readonly string[] = ['carrierName', 'carrierService', 'carrierConnection'];
 
 // the carrier the admin picks is one of the prices of the delivery provider for the order to the
 // address (the new one, or the one it has); a provider that does not answer is 503
@@ -157,7 +159,8 @@ async function nextDeliveryOf(
 // shop that the apartment is wrong. The price stays, and the method (a buyer who wants another method
 // cancels and orders again), but for an order of a carrier of the delivery provider before its
 // parcels are made: another carrier of the prices of the provider now (the one the buyer picked is
-// gone, or refuses the address), or sent by hand outside the provider (manual). An address is sent whole and is checked the way the confirmation checks
+// gone, or refuses the address; also once no parcel is only made, for the units left), or sent by
+// hand outside the provider (manual). An address is sent whole and is checked the way the confirmation checks
 // it; the person can be changed alone. Every change goes to the admin log with the old and the new
 // value of each field and the buyer is mailed; a request that changes nothing writes no line and
 // sends no mail
@@ -208,15 +211,20 @@ export async function updateOrderDelivery(
 
         // the label of a parcel of the provider carries the person, the address and the carrier:
         // while the order has such a parcel that is not voided, only the note changes
-        // (PARCELS_EXIST: the admin voids the parcels first). A parcel a step back took away is
-        // no parcel of the order any more
+        // (PARCELS_EXIST: the admin voids the parcels first). The carrier alone changes once no
+        // parcel is only made: the parcels the carrier took keep their labels, and the units left
+        // go in a parcel of the new one (the one picked is gone after it took a parcel). A parcel
+        // a step back took away is no parcel of the order any more
         if (current.method === 'carrier' && diff.some((one) => one.field !== 'note')) {
+          const serviceOnly = diff.every(
+            (one) => one.field === 'note' || SERVICE_FIELDS.includes(one.field),
+          );
           const parcels = await db.orderShipment.count({
             where: {
               orderId,
               returnId: null,
               rolledBackAt: null,
-              state: { notIn: ['void_pending', 'voided'] },
+              state: serviceOnly ? 'created' : { notIn: ['void_pending', 'voided'] },
             },
           });
           if (parcels > 0) throw new ConflictError('PARCELS_EXIST', { orderId });

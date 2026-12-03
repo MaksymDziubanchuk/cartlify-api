@@ -10,8 +10,11 @@ import pg from 'pg';
 // (tests/setup/sequencer.mjs) puts such files last, so no other file waits for them
 const SHOP_STATE_LOCK = 72_401_031;
 
-// a shop-wide file may wait for the files before it as long as they run
-const WAIT_MS = 10 * 60_000;
+// a shop-wide file may wait for the files before it as long as they run: with the real TEST of
+// fiskaly a file before it waits for the queue of the receipts (tests/helpers/receipts.ts)
+const WAIT_MS = (process.env.TEST_REAL_SERVICES ?? '').split(',').includes('fiskaly')
+  ? 60 * 60_000
+  : 10 * 60_000;
 
 let client: pg.Client | null = null;
 

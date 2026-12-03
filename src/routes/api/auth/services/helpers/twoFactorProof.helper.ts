@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Prisma, type Role } from '@prisma/client';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { deviceLabel } from '@helpers/twoFactor/deviceLabel.js';
 import { recoveryCodeHash } from '@helpers/twoFactor/recoveryCodes.js';
@@ -110,11 +110,73 @@ export function trustDevice(devices: TrustedDevice[], userAgent: string | undefi
   return { devices: [...kept, device], cookie: `${device.id}.${token}` };
 }
 
-export function assertNotPaused(row: Row, now: Date) {
+export function assertNotPaused(row: Pick<Row, 'pausedUntil'>, now: Date) {
   if (row.pausedUntil && row.pausedUntil.getTime() > now.getTime()) {
     const retryAfterSeconds = Math.ceil((row.pausedUntil.getTime() - now.getTime()) / 1000);
     throw new TooManyRequestsError('TWO_FACTOR_PAUSED', { retryAfterSeconds });
   }
+}
+
+// The count of the wrong codes typed in a signed-in session (a new set of recovery codes, the move to
+// a new app) and the pause the fifth sets: the session's own, on its open token, carried to the next
+// token at each renewal (rotateFixedDeadlineTokens). The login keeps its own count on the row of the
+// account: a session that guesses pauses only itself, a paused login pauses no session
+export type SessionCount = { id: number; failedCodes: number; codesPausedUntil: Date | null };
+
+// the open token of the session, locked for the rest of the transaction (before the row of the
+// account, the order closeAllSessions takes them in)
+export async function lockSessionCount(
+  tx: Tx,
+  userId: number,
+  sessionId: string | undefined,
+): Promise<SessionCount> {
+  const rows = sessionId
+    ? await tx.$queryRaw<SessionCount[]>`
+        select id, "failedCodes", "codesPausedUntil"
+        from cartlify.user_tokens
+        where "userId" = ${userId}::int
+          and type = 'REFRESH_TOKEN'::cartlify."UserTokenType"
+          and "sessionId" = ${sessionId}::uuid
+          and "usedAt" is null
+        for update
+      `
+    : [];
+
+  // closed a moment ago (a logout in another tab): the guard of the request saw it open
+  const session = rows[0];
+  if (!session) throw new UnauthorizedError('LOGIN_REQUIRED');
+  return session;
+}
+
+export const assertSessionNotPaused = (session: SessionCount, now: Date) =>
+  assertNotPaused({ pausedUntil: session.codesPausedUntil }, now);
+
+// a proof typed in a signed-in session: what it takes of the codes (the step, a recovery code) is the
+// account's and goes to its row; the count of the wrong ones and the pause go to the session
+export async function takeSessionProof(
+  tx: Tx,
+  row: Row,
+  session: SessionCount,
+  proof: TwoFactorProof,
+  now: Date,
+  opts: { recovery: boolean },
+): Promise<ProofTaken> {
+  const taken = takeProof({ ...row, failedCodes: session.failedCodes }, proof, now, opts);
+  const { failedCodes, pausedUntil, ...ofAccount } = taken.data;
+
+  if (Object.keys(ofAccount).length) {
+    await tx.userTwoFactor.update({ where: { userId: row.userId }, data: ofAccount });
+  }
+  if (failedCodes !== undefined || pausedUntil !== undefined) {
+    await tx.userToken.update({
+      where: { id: session.id },
+      data: {
+        ...(failedCodes !== undefined ? { failedCodes: failedCodes as number } : {}),
+        ...(pausedUntil !== undefined ? { codesPausedUntil: pausedUntil as Date | null } : {}),
+      },
+    });
+  }
+  return taken;
 }
 
 type ProofTaken =
@@ -212,7 +274,7 @@ export async function asAccount<T>(
 ): Promise<T> {
   let outcome: T | AppError;
   try {
-    outcome = await prisma.$transaction(async (tx) => {
+    outcome = await tx(async (tx) => {
       await setUserContext(tx, { userId: user.id, role: user.role });
       return work(tx);
     });

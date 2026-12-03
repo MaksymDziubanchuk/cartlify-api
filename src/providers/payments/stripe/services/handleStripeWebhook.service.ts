@@ -197,7 +197,8 @@ async function fraudWarned(
     : { received: true };
 }
 
-// Stripe holds a payment for the shop to look at, or lets it go
+// Stripe holds a payment for the shop to look at, or lets it go: read from Stripe, whatever the
+// event and the order they come in
 async function reviewChanged(
   event: Stripe.Event,
   log: WebhookLogger,
@@ -208,10 +209,8 @@ async function reviewChanged(
   const paymentId = paymentIdOf(review.payment_intent);
   if (!paymentId) return skip(event, 'NOT_AN_ORDER', log, { reviewId: review.id });
 
-  const followed = await followPaymentReview(
-    { id: review.id, paymentId, open: event.type === 'review.opened' },
-    log,
-  );
+  // the review is read from Stripe: an event says only that it changed
+  const followed = await followPaymentReview('stripe', review.id, log);
   return followed.skipped
     ? skip(event, followed.skipped, log, { reviewId: review.id, paymentId })
     : { received: true };

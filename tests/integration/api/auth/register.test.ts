@@ -351,3 +351,22 @@ describe('POST /api/auth/register', () => {
     expect(res.json()).toMatchObject({ errorCode: 'INSUFFICIENT_ROLE' });
   });
 });
+
+// the deletion of an account gives it deleted+<id>@<domain of the site> (SITE_DOMAIN of the tests is
+// shop.example.com): an account registered on that address ahead would make the deletion fail
+describe('the address a deleted account gets', () => {
+  // an id no account of the run reaches; a refused registration takes no place in the limit of
+  // one email, so a run again finds the same answer
+  it('cannot be registered ahead, in any case, and leaves no row', async () => {
+    const email = `deleted+${2_000_000_000 + Math.floor(Math.random() * 100_000_000)}@shop.example.com`;
+    emails.push(email);
+
+    for (const typed of [email, email.toUpperCase()]) {
+      const res = await register({ email: typed, password: 'password123' });
+
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toMatchObject({ errorCode: 'EMAIL_ALREADY_IN_USE' });
+    }
+    expect(await asAdmin((tx) => tx.user.count({ where: { email } }))).toBe(0);
+  });
+});

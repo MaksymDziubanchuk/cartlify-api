@@ -4,6 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
+import { asAdmin } from '../../../helpers/db.js';
+import { afterAHeldWrite } from '../../../helpers/interleave.js';
 import {
   closeSessions,
   createProduct,
@@ -156,9 +158,9 @@ describe('GET /api/orders/current', () => {
     expect(res.json()).toMatchObject({ total: 21, items: [{ unitPrice: 7, totalPrice: 21 }] });
   });
 
-  // a product removed from the catalog can never be bought: the cart loses it for good, the way
-  // an unconfirmed order does, and shows only what can be confirmed
-  it('drops the items of products deleted from the catalog for good', async () => {
+  // a product removed from the catalog can never be bought: the cart shows only what can be
+  // confirmed; the read keeps nothing, the confirmation drops the item (readKeepsNothing.test.ts)
+  it('shows the cart without the items of products deleted from the catalog', async () => {
     const user = await newUser();
     const gone = await newProduct({ price: 10 });
     const kept = await newProduct({ price: 4 });
@@ -175,13 +177,14 @@ describe('GET /api/orders/current', () => {
     });
     expect(res.json().items).toHaveLength(1);
     expect((await orderRowOf(added.json().id)).items.map((item) => item.variantId)).toEqual([
+      gone.variantId,
       kept.variantId,
     ]);
   });
 
   // a variant a buyer does not see (taken out of sale, or showing no picture) can never be bought
-  // either: the cart loses the position, the other variant of the same product stays
-  it('drops the position of a variant taken out of sale and keeps its sibling', async () => {
+  // either: the cart shows it no more, the other variant of the same product stays
+  it('shows the cart without a variant taken out of sale and keeps its sibling', async () => {
     const user = await newUser();
     const product = await newProduct({ price: 10 });
     const sibling = await createVariant(product.id, { price: 6, stock: 5 });
@@ -195,6 +198,7 @@ describe('GET /api/orders/current', () => {
     expect(res.json()).toMatchObject({ total: 12, items: [{ variant: { id: sibling.id } }] });
     expect(res.json().items).toHaveLength(1);
     expect((await orderRowOf(added.json().id)).items.map((item) => item.variantId)).toEqual([
+      product.variantId,
       sibling.id,
     ]);
   });
@@ -297,6 +301,59 @@ describe('POST /api/orders/current/items', () => {
 
     expect(res.json().items).toHaveLength(1);
     expect(itemOf(res.json(), product.id).quantity).toBe(3);
+  });
+
+  // a double click, the first request still open when the second looks: one cart, one position
+  it('starts one cart for a double click on the first item', async () => {
+    const user = await newUser();
+    const product = await newProduct();
+
+    const second = await afterAHeldWrite(
+      async (db) => {
+        await db.as({ role: 'USER', userId: user.id });
+        await db.rows(
+          `insert into cartlify.orders ("userId", total, confirmed, status, "updatedAt")
+           values ($1, 0, false, 'pending', now()) returning id`,
+          user.id,
+        );
+      },
+      'orders',
+      () => addItem(user, { variantId: product.variantId, quantity: 1 }),
+    );
+
+    expect(second.statusCode).toBe(200);
+    expect(second.json().items).toEqual([expect.objectContaining({ quantity: 1 })]);
+    const carts = await asAdmin((tx) =>
+      tx.order.count({ where: { userId: user.id, status: 'pending' } }),
+    );
+    expect(carts).toBe(1);
+  });
+
+  it('keeps one position for a double click on a variant the cart has not got', async () => {
+    const user = await newUser();
+    const product = await newProduct();
+    const started = await addItem(user, { variantId: (await newProduct()).variantId, quantity: 1 });
+
+    const second = await afterAHeldWrite(
+      async (db) => {
+        await db.as({ role: 'USER', userId: user.id });
+        await db.rows(
+          `insert into cartlify.order_items
+             ("orderId", "productId", "variantId", quantity, "unitPrice", "totalPrice")
+           values ($1, $2, $3, 1, 10, 0) returning id`,
+          started.json().id,
+          product.id,
+          product.variantId,
+        );
+      },
+      'order_items',
+      () => addItem(user, { variantId: product.variantId, quantity: 1 }),
+    );
+
+    expect(second.statusCode).toBe(200);
+    expect(second.json().items.filter((it: OrderItem) => it.product.id === product.id)).toEqual([
+      expect.objectContaining({ quantity: 2 }),
+    ]);
   });
 
   // the position of the cart is a variant: the black and the white are two positions, one more
@@ -565,6 +622,21 @@ describe('POST /api/orders/current/items', () => {
 });
 
 describe('PATCH /api/orders/current/items/:itemId', () => {
+  // the old tab of the cart presses + after the other tab confirmed the order: the item is no item of
+  // the cart any more
+  it('does not reach an item of an order waiting for its payment, the order and its reservation stay', async () => {
+    const user = await newUser();
+    const orderId = await placeOrder(app, csrf, user, await newProduct(), 'waiting');
+    const [item] = (await orderRowOf(orderId)).items;
+
+    const res = await changeItem(user, item!.id, { quantity: 3 });
+
+    expect(res.statusCode).toBe(404);
+    expect((await orderRowOf(orderId)).items).toEqual([
+      expect.objectContaining({ quantity: item!.quantity }),
+    ]);
+  });
+
   it('sets the quantity of the item and the total', async () => {
     const user = await newUser();
     const product = await newProduct({ price: 10 });

@@ -60,7 +60,7 @@ const post = (url: string, payload: Record<string, unknown> = {}, actor: TestUse
 async function statement() {
   const product = await createProduct({ price: 10, stock: 20 });
   products.push(product);
-  const orderId = await placeOrderOf(app, csrf, buyer, [{ item: product, quantity: 1 }], 'paid');
+  const orderId = await placeOrderOf(app, csrf, buyer, [{ item: product, quantity: 1 }], 'shipped');
   const [item] = await asAdmin((tx) =>
     tx.orderItem.findMany({ where: { orderId }, select: { id: true } }),
   );
@@ -189,12 +189,13 @@ describe('POST /api/returns/:returnId/receive with the parcel', () => {
         confirmedBy: expect.objectContaining({ id: admin.id }),
       }),
     ]);
-    // one action of the admin, its steps in order (all the goods are back); the number stays on the parcel
+    // one action of the admin, its steps in order (all the goods are back, the order was sent and
+    // stays so until their money goes); the number stays on the parcel
     const journals = await journalsOf(orderId);
     expect(journals.admin.at(-1)).toEqual([
       'return.receive',
       admin.id,
-      ['return.proof_confirm', 'return.receive', 'return.order_status'],
+      ['return.proof_confirm', 'return.receive'],
     ]);
     expect(JSON.stringify(journals.steps)).not.toContain('JD0146000555');
   });

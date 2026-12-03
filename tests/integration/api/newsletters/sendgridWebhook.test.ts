@@ -460,6 +460,24 @@ describe('POST /api/newsletters/sendgrid/webhook', () => {
       await expectUntouched(mail);
     });
 
+    // the ids of the mails and of the campaigns of another database are the ids of this one: a mail
+    // is named by both, so an event of the mail 17 of another campaign leaves the mail 17 here alone
+    it('leaves alone an event that names a mail of this database under another campaign', async () => {
+      const mail = await mailTo();
+      const other = await oldCampaign();
+      const elsewhere = { campaignId: String(other) };
+
+      const res = await deliverEvents(app, [
+        bounce(mail, elsewhere),
+        mailEvent('spamreport', mail, elsewhere),
+      ]);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ received: true, applied: 0, skipped: 2 });
+      await expectUntouched(mail);
+      expect(await totalsOf(other)).toEqual({ undelivered: 0, complaints: 0 });
+    });
+
     it('leaves alone an event of a mail that was never sent or was left out', async () => {
       const refused = await mailTo({ recipient: 'rejected' });
       const left = await mailTo({ recipient: 'skipped' });

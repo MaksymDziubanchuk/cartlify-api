@@ -1,4 +1,4 @@
-import swagger from '@fastify/swagger';
+import swagger, { type SwaggerTransformObject } from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import type { FastifyPluginAsync } from 'fastify';
 import fp from 'fastify-plugin';
@@ -161,14 +161,26 @@ const sharedRefusals = (
             text: 'the request does not match the schema of the route; `details` names every field that failed (in, field, message).',
         });
     }
+    if (schema.body || schema.querystring || schema.params) {
+        refusals.push({
+            status: '400',
+            code: 'TEXT_NUL_FORBIDDEN',
+            text: 'a text of the json body, of the query or of a path parameter holds a NUL sign, which the database keeps in no text.',
+        });
+    }
+    if (schema.params) {
+        refusals.push(
+            {
+                status: '400',
+                code: 'BAD_URL',
+                text: 'a path parameter is no valid url component (a broken %-sign).',
+            },
+            { status: '414', code: 'URI_TOO_LONG', text: 'a path parameter is over 100 signs.' },
+        );
+    }
     if (schema.body) {
         refusals.push(
             { status: '400', code: 'BAD_REQUEST', text: 'the body is not valid json.' },
-            {
-                status: '400',
-                code: 'TEXT_NUL_FORBIDDEN',
-                text: 'a text of the json body holds a NUL sign, which the database keeps in no text.',
-            },
             { status: '413', code: 'PAYLOAD_TOO_LARGE', text: 'the json body is over 1 MB.' },
             {
                 status: '415',
@@ -208,7 +220,7 @@ const sharedRefusals = (
             {
                 status: '401',
                 code: 'LOGIN_REQUIRED',
-                text: 'the session cookies are not valid any more (an expired or closed session); log in again.',
+                text: 'the session cookies are not valid any more (an expired or closed session; for an admin or root also a role root took away or a deleted account, asked of the database at every request); log in again.',
             },
             {
                 status: '503',
@@ -218,16 +230,23 @@ const sharedRefusals = (
             {
                 status: '401',
                 code: 'ACCESS_TOKEN_EXPIRED',
-                text: 'the access cookie names a role the account no longer has (root changed it) and the rights refused the request; renew the session with POST /api/auth/refresh, a role change closes the sessions, so the person logs in again.',
+                text: 'the access cookie of a customer names a role the account no longer has (root changed it) and the rights refused the request, or it is DELETE /api/users/me of an account root made an admin; renew the session with POST /api/auth/refresh, a role change closes the sessions, so the person logs in again.',
             },
         );
     }
     if (hooks.includes(authGuardWithoutRefresh)) {
-        refusals.push({
-            status: '401',
-            code: 'ACCESS_TOKEN_EXPIRED',
-            text: 'the access cookie is missing or over while a session cookie is there; renew the session with POST /api/auth/refresh and connect again.',
-        });
+        refusals.push(
+            {
+                status: '401',
+                code: 'ACCESS_TOKEN_EXPIRED',
+                text: 'the access cookie is missing or over while a session cookie is there, or the session of an admin or root is closed (its role, its account); renew the session with POST /api/auth/refresh and connect again.',
+            },
+            {
+                status: '503',
+                code: 'AUTH_TEMPORARILY_UNAVAILABLE',
+                text: 'the session of an admin or root could not be checked right now, try again.',
+            },
+        );
     }
     for (const roles of hooks.map(allowedRolesOf).filter((list) => list !== undefined)) {
         refusals.push({
@@ -291,6 +310,14 @@ const sharedRefusals = (
             text: 'the database was too busy for the request (a lock it could not take in time, or a transaction whose time ran out); nothing was changed, repeat the request.',
         });
     }
+    // the parts of a form are read one by one (src/helpers/formParts.ts)
+    if (route.config?.formBodySchema) {
+        refusals.push({
+            status: '400',
+            code: 'FORM_INVALID',
+            text: 'the multipart form is cut off or broken (no closing boundary, a broken header of a part).',
+        });
+    }
     // a route with a form that has files takes image files, the file storage keeps them
     if (route.config?.formBodySchema && takesFiles) {
         refusals.push({
@@ -343,6 +370,27 @@ const addCsrfToken = async (request: { method?: string; headers?: Record<string,
     return request;
 };
 
+// json schema (draft 7, the one the routes validate with) gives exclusiveMinimum and
+// exclusiveMaximum as the bound itself, openapi 3.0 as a flag next to minimum and maximum: the
+// document takes the form of 3.0, which its tools (clients built from it, test generators) read
+const withOpenApi30Bounds = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(withOpenApi30Bounds);
+    if (!node || typeof node !== 'object') return node;
+
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(node)) out[key] = withOpenApi30Bounds(value);
+    for (const [flag, bound] of [
+        ['exclusiveMinimum', 'minimum'],
+        ['exclusiveMaximum', 'maximum'],
+    ] as const) {
+        if (typeof out[flag] === 'number') {
+            out[bound] = out[flag];
+            out[flag] = true;
+        }
+    }
+    return out;
+};
+
 // Register OpenAPI specification and Swagger UI
 const openApiPlugin: FastifyPluginAsync = async (app) => {
     // Register OpenAPI generator before API routes are registered
@@ -360,6 +408,13 @@ const openApiPlugin: FastifyPluginAsync = async (app) => {
                 securitySchemes: openApiSecuritySchemes,
             },
         },
+
+        transformObject: (documentObject) =>
+            withOpenApi30Bounds(
+                'openapiObject' in documentObject
+                    ? documentObject.openapiObject
+                    : documentObject.swaggerObject,
+            ) as ReturnType<SwaggerTransformObject>,
 
         // Adjust route schemas for documentation only, validation and serialization keep the originals
         transform: ({ schema, url, route }) => {

@@ -1,5 +1,5 @@
 import { shopSettings } from '@config/shopSettings.js';
-import { getPgMessage, prisma } from '@db/client.js';
+import { getPgMessage, tx } from '@db/client.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { mailLocaleOf } from '@helpers/locale.js';
@@ -38,7 +38,7 @@ export async function removeUserAvatar({
   };
 
   try {
-    outcome = await prisma.$transaction(async (tx) => {
+    outcome = await tx(async (tx) => {
       await setUserContext(tx, { userId: actorId, role: actorRole });
 
       // who gets the mail

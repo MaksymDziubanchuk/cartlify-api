@@ -14,6 +14,13 @@ jest.unstable_mockModule('@routes/api/auth/services/helpers/resignAccessToken.he
   refreshAccessTokenByRefreshToken: refreshMock,
 }));
 
+// whether the database holds the token of an admin or root: the guard asks it on every request of
+// the staff, never of a customer
+const holdsMock =
+  jest.fn<(args: { userId: number; role: string; sessionId: string }) => Promise<boolean>>();
+jest.unstable_mockModule('@db/actorRole.helper.js', () => ({ staffTokenHolds: holdsMock }));
+const SESSION = '0b7e4c1a-2d3f-4a5b-8c6d-7e8f9a0b1c2d';
+
 const { default: authGuard } = await import('@middlewares/auth.js');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -26,10 +33,13 @@ const refreshed = {
   refreshMaxAgeSec: 86400,
   user: { id: 9, role: 'USER' },
   rememberMe: false,
+  sessionId: SESSION,
 };
 
 beforeEach(() => {
   refreshMock.mockReset();
+  holdsMock.mockReset();
+  holdsMock.mockResolvedValue(true);
 });
 
 describe('authGuard', () => {
@@ -47,7 +57,10 @@ describe('authGuard', () => {
   );
 
   it('takes the user from a valid access token', async () => {
-    const token = signAccessToken({ userId: 5, role: 'ADMIN', type: 'access' }, false);
+    const token = signAccessToken(
+      { userId: 5, role: 'ADMIN', type: 'access', sessionId: SESSION },
+      false,
+    );
     const req = fakeRequest({ cookies: { accessToken: token } });
 
     await run(req, fakeReply().reply);
@@ -160,6 +173,69 @@ describe('authGuard', () => {
 
       expect(err).toMatchObject({ statusCode: 503, errorCode: 'AUTH_TEMPORARILY_UNAVAILABLE' });
       expect(http.cleared).not.toContain('refreshToken');
+    });
+  });
+});
+
+// the token of an admin or root is asked of the database on every request (decision 32 of the check
+// of the logic): the role, the account not deleted, the session open
+describe('authGuard and the token of the staff', () => {
+  const staffToken = () =>
+    signAccessToken({ userId: 5, role: 'ADMIN', type: 'access', sessionId: SESSION }, false);
+
+  it('takes the user and the session of an admin whose session the database holds', async () => {
+    const req = fakeRequest({ cookies: { accessToken: staffToken() } });
+
+    await run(req, fakeReply().reply);
+
+    expect(req.user).toEqual({ id: 5, role: 'ADMIN' });
+    expect((req as unknown as { sessionId?: string }).sessionId).toBe(SESSION);
+    expect(holdsMock).toHaveBeenCalledWith({ userId: 5, role: 'ADMIN', sessionId: SESSION });
+  });
+
+  it('asks the database nothing for a customer', async () => {
+    const token = signAccessToken(
+      { userId: 5, role: 'USER', type: 'access', sessionId: SESSION },
+      false,
+    );
+    const req = fakeRequest({ cookies: { accessToken: token } });
+
+    await run(req, fakeReply().reply);
+
+    expect(req.user).toEqual({ id: 5, role: 'USER' });
+    expect(holdsMock).not.toHaveBeenCalled();
+  });
+
+  it('drops the token of an admin the database no longer holds and renews the session by the refresh cookie', async () => {
+    holdsMock.mockResolvedValue(false);
+    refreshMock.mockResolvedValue(refreshed);
+    const req = fakeRequest({
+      cookies: { accessToken: staffToken(), refreshToken: 'old-refresh' },
+    });
+
+    await run(req, fakeReply().reply);
+
+    expect(refreshMock).toHaveBeenCalled();
+    expect(req.user).toEqual({ id: 9, role: 'USER' });
+  });
+
+  it('asks to log in when the token of an admin no longer holds and there is no refresh cookie', async () => {
+    holdsMock.mockResolvedValue(false);
+    const req = fakeRequest({ cookies: { accessToken: staffToken() } });
+
+    expect(await rejectedBy(() => run(req, fakeReply().reply))).toMatchObject({
+      statusCode: 401,
+      errorCode: 'LOGIN_REQUIRED',
+    });
+  });
+
+  it('answers 503 when the database cannot say whether the token of an admin holds', async () => {
+    holdsMock.mockRejectedValue(new Error('down'));
+    const req = fakeRequest({ cookies: { accessToken: staffToken() } });
+
+    expect(await rejectedBy(() => run(req, fakeReply().reply))).toMatchObject({
+      statusCode: 503,
+      errorCode: 'AUTH_TEMPORARILY_UNAVAILABLE',
     });
   });
 });

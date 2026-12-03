@@ -17,7 +17,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { watchMail } from '../../../helpers/mail.js';
-import { placeOrderOf } from '../../../helpers/orders.js';
+import { placeOrderOf, seenStatusOf } from '../../../helpers/orders.js';
 import { placePaidOrder } from '../../../helpers/payments.js';
 import { whileLocked } from '../../../helpers/variants.js';
 import {
@@ -188,7 +188,7 @@ describe('shop_cancel: the shop cancels a paid order', () => {
       method: 'PATCH',
       url: `/api/orders/${orderId}/status`,
       headers: withCsrf(csrf, accessCookie(admin)),
-      payload: { status: 'shipped' },
+      payload: { from: await seenStatusOf(orderId), status: 'shipped' },
     });
 
     expect(res.statusCode).toBe(409);
@@ -273,6 +273,8 @@ describe('shop_cancel: the shop cancels a paid order', () => {
     const { orderId, itemId, product } = await paidOrder(1);
     const before = await stockOf(product);
 
+    // the status the page saw, read before the two requests go
+    const seen = await seenStatusOf(orderId);
     const [cancel, ship] = await whileLocked(
       async (tx: Prisma.TransactionClient) => {
         await tx.$queryRaw`select id from cartlify.orders where id = ${orderId}::int for update`;
@@ -284,7 +286,7 @@ describe('shop_cancel: the shop cancels a paid order', () => {
             method: 'PATCH',
             url: `/api/orders/${orderId}/status`,
             headers: withCsrf(csrf, accessCookie(admin)),
-            payload: { status: 'shipped' },
+            payload: { from: seen, status: 'shipped' },
           }),
         ]),
       { waiters: 2 },
@@ -462,7 +464,7 @@ describe('refused: the buyer refused the parcel', () => {
       method: 'PATCH',
       url: `/api/orders/${orderId}/status`,
       headers: withCsrf(csrf, accessCookie(admin)),
-      payload: { status: 'delivered' },
+      payload: { from: await seenStatusOf(orderId), status: 'delivered' },
     });
 
     expect(res.statusCode).toBe(409);
@@ -491,5 +493,85 @@ describe('refused: the buyer refused the parcel', () => {
     const res = await post('/api/returns', await refusal(orderId, itemId, 1, extra));
 
     expect({ status: res.statusCode, code: res.json().errorCode }).toEqual({ status, code });
+  });
+});
+
+// a statement of an admin while the goods are on the shelf (decision 3 of the check of the logic):
+// whatever its basis and reason, the goods come back to the stock at once and the money goes back at
+// once, as for a cancel of the shop; and a step back of a sent order puts the goods its open
+// statements wait for on the shelf again
+describe('a statement of an admin for goods on the shelf', () => {
+  it.each([
+    ['a withdrawal the buyer told the shop of', { basis: 'withdrawal', reason: 'other' }],
+    ['a return outside the withdrawal', { basis: 'other', reason: 'defect' }],
+  ])(
+    'takes the goods of %s on a paid order not sent back at once and gives the money back',
+    async (_case, kind) => {
+      const { orderId, paymentId, itemId, product } = await paidOrder(2);
+      const before = await stockOf(product);
+      const mails = watchMail();
+
+      const res = await post('/api/returns', {
+        orderId,
+        items: [{ orderItemId: itemId, quantity: 1 }],
+        ...kind,
+      });
+
+      expect(res.statusCode).toBe(201);
+      expect(res.json()).toMatchObject({
+        order: { status: 'paid' },
+        items: [expect.objectContaining({ quantity: 1, goods: 'to_stock', money: 'refunded' })],
+      });
+      expect((await stockOf(product)).stock).toBe(before.stock + 1);
+      expect(await refundsOf(paymentId)).toEqual([expect.objectContaining({ amount: 1000 })]);
+      // the mail of the shop says the money follows, and asks for no parcel
+      const registered = mails.find(
+        (mail) => mail.to.includes(buyer.email) && mail.subject.includes('registered'),
+      )!;
+      expect(registered.text).toContain('goes back the way you paid');
+      expect(registered.text).not.toContain('Please send the goods back to us.');
+    },
+  );
+
+  it('takes in at once the goods a statement waits for when the order steps back to paid, and gives the money back', async () => {
+    const { orderId, paymentId, itemId, product } = await paidOrder(2, 'shipped');
+    const made = await post('/api/returns', {
+      orderId,
+      items: [{ orderItemId: itemId, quantity: 1 }],
+      basis: 'other',
+      reason: 'defect',
+    });
+    expect(made.json().items).toEqual([expect.objectContaining({ goods: 'expected' })]);
+    const before = await stockOf(product);
+
+    const back = await app.inject({
+      method: 'PATCH',
+      url: `/api/orders/${orderId}/status`,
+      headers: withCsrf(csrf, accessCookie(admin)),
+      payload: { from: await seenStatusOf(orderId), status: 'paid' },
+    });
+
+    expect(back.statusCode).toBe(200);
+    expect(back.json()).toMatchObject({ status: 'paid' });
+    const card = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/returns/${made.json().id}`,
+        headers: { cookie: accessCookie(admin) },
+      })
+    ).json();
+    expect(card.items).toEqual([
+      expect.objectContaining({ quantity: 1, goods: 'to_stock', money: 'refunded' }),
+    ]);
+    expect((await stockOf(product)).stock).toBe(before.stock + 1);
+    expect(await refundsOf(paymentId)).toEqual([expect.objectContaining({ amount: 1000 })]);
+    // the goods taken in are a step of the statement in the name of the admin who stepped back
+    const lines = await asAdmin((tx) =>
+      tx.adminAuditLog.findMany({
+        where: { entityType: 'order', entityId: orderId, event: 'return.receive' },
+        select: { actorId: true },
+      }),
+    );
+    expect(lines).toEqual([{ actorId: admin.id }]);
   });
 });

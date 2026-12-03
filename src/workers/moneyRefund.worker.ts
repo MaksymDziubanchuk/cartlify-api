@@ -2,6 +2,7 @@ import { failureCodeOf, failureOf } from '@helpers/failureOf.js';
 import { asAutomation, writeSystemFailure } from '@db/systemLog.helper.js';
 import { followDisputes } from '../routes/api/payments/services/followDisputes.service.js';
 import { settleRefundsInTransit } from '../routes/api/payments/services/settleRefundsInTransit.service.js';
+import { sendStatementsNotStarted } from '../routes/api/payments/services/helpers/statementsByThemselves.helper.js';
 
 type WorkerLogger = {
   info: (obj: unknown, msg?: string) => void;
@@ -19,15 +20,17 @@ let currentRun: Promise<void> | null = null;
 
 async function sweep(log: WorkerLogger): Promise<void> {
   try {
-    const { settled, followed } = await asAutomation('worker.money_refund', async () => ({
+    const { settled, followed, started } = await asAutomation('worker.money_refund', async () => ({
       settled: await settleRefundsInTransit(log),
       // the disputes whose step did not finish when their event came
       followed: await followDisputes(log),
+      // the statements whose money goes by itself and whose transfer never started
+      started: await sendStatementsNotStarted(log),
     }));
 
     // log only when something was done
-    if (settled > 0 || followed > 0) {
-      log.info({ settled, followed }, 'money refund worker settled refunds');
+    if (settled > 0 || followed > 0 || started > 0) {
+      log.info({ settled, followed, started }, 'money refund worker settled refunds');
     }
   } catch (err: unknown) {
     // a failure of the sweep is logged and the next run tries again; the refunds stay in transit
@@ -51,7 +54,8 @@ async function sweep(log: WorkerLogger): Promise<void> {
 // asks the provider about the refunds of the app that stayed in transit (the transfers of the
 // statements, the refunds of the late payments): no answer was got, or the provider had not decided;
 // and follows the disputes whose step did not finish (the draft of the evidence, a cancel after a
-// dispute lost, the money of a statement after a dispute ended).
+// dispute lost, the money of a statement after a dispute ended); and starts the money of the
+// statements that go by themselves whose transfer never started.
 // Needs the database only, so it runs without redis
 export function startMoneyRefundWorker(log: WorkerLogger): void {
   if (timer) return;

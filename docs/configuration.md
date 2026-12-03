@@ -95,6 +95,10 @@ LIMIT_CHECKOUT_PER_USER=10
 # the requests of a user in a minute that price the delivery of the cart, the confirmations too:
 # each may ask the delivery provider, whose account takes a few requests a second for the whole shop
 LIMIT_DELIVERY_PRICES_PER_USER=30
+# the orders of a buyer that wait for their payment at once, each holding its units for the
+# reservation: another confirmation is refused until one is paid, its payment cancelled or its
+# reservation over
+LIMIT_WAITING_ORDERS_PER_USER=3
 # the changes of the password of a user in 15 minutes
 LIMIT_PASSWORD_CHANGE_PER_USER=10
 # the exports of the data of a user in an hour

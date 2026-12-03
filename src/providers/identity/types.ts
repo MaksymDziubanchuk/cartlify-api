@@ -23,10 +23,14 @@ export type IdentityPerson = {
 // oauth.service.ts). How the provider does it (its addresses, its tokens, the way it tells the
 // person) is its own. A refusal of the provider is an error in our words: OAUTH_TOKEN_EXCHANGE_FAILED,
 // OAUTH_NO_ID_TOKEN, OAUTH_NO_ACCESS_TOKEN, OAUTH_FETCH_USER_FAILED, OAUTH_FETCH_EMAILS_FAILED (401),
-// OAUTH_PROVIDER_UNAVAILABLE (503) when it cannot be reached; a setting it lacks is a server error
+// OAUTH_PROVIDER_UNAVAILABLE (503) when it cannot be reached; a setting it lacks is a server error,
+// except the id of its app: without it the provider is not offered (enabled)
 export interface IdentityProvider extends Provider<IdentityProviderName> {
   // the provider of the account in the database (users.authProvider)
   authProvider: Exclude<AuthProvider, 'LOCAL'>;
+  // whether the server has the app of the provider (the id of its client): a shop offers a login
+  // only with the providers it set up, the routes of another one refuse it (OAUTH_PROVIDER_DISABLED)
+  enabled(): boolean;
   // the address the browser of a guest goes to, with the state of the login (state.ts)
   startUrl(guestId: string, accepted: readonly number[], newsletter: boolean): string;
   // the state that came back with the callback, checked with the secret of the provider

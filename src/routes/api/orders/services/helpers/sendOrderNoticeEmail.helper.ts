@@ -1,6 +1,6 @@
 import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { addressLineOf, pickupPlaceOf, recipientNameOf } from '@helpers/deliveryText.js';
 import { mailLocaleOf } from '@helpers/locale.js';
@@ -16,7 +16,7 @@ const orderPage = (orderId: number) => webPageUrl(env.WEB_PAGE_ORDER, { id: orde
 
 // the order with what a notice names; it is sent after the change, as the system
 function loadOrder(orderId: number) {
-  return prisma.$transaction(async (tx) => {
+  return tx(async (tx) => {
     await setAdminContext(tx);
 
     // a query reads at most two relations side by side (the relations of one query run at once on

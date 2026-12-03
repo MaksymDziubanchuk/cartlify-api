@@ -5,7 +5,7 @@ import { shopSettings } from '@config/shopSettings.js';
 
 import { Prisma } from '@prisma/client';
 
-import { getPgCode, prisma } from '@db/client.js';
+import { getPgCode, tx } from '@db/client.js';
 import { setActorContext } from '@db/dbContext.service.js';
 import { answerLocaleOf } from '@helpers/locale.js';
 import { InternalError, isAppError } from '@utils/errors.js';
@@ -59,7 +59,7 @@ export async function openCurrentChatService(dto: CurrentChatDto): Promise<Curre
 }
 
 const openChat = (dto: CurrentChatDto): Promise<CurrentChatResponseDto> =>
-  prisma.$transaction(async (tx) => {
+  tx(async (tx) => {
     // set rls session context
     await setActorContext(tx, { actorId: dto.actorId, role: dto.actorRole });
 

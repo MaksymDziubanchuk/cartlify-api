@@ -223,7 +223,7 @@ export interface AdminPaymentsMoneyDto {
   // outside the app after one)
   compensations: { given: number; result: number };
   // the money the shop got back outside the app: from buyers, from carriers
-  received: { buyers: number; carriers: number; result: number };
+  received: { buyers: number; carriers: number; corrections: number; result: number };
 }
 
 // the money of a period in three parts; the delivery, the sends and the other refunds are of the

@@ -5,10 +5,12 @@ import { shopSettings } from '@config/shopSettings.js';
 import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { mailLocaleOf } from '@helpers/locale.js';
+import { getPaymentProvider } from '@providers/payments/index.js';
 import { webPageUrl } from '@helpers/webOrigin.js';
 import { sendEmail } from '@routes/api/auth/services/helpers/sendEmail.helper.js';
 import { buildOrderPaymentCheckTemplate } from '@services/email/templates/orders/orderPaymentCheck.template.js';
 
+import type { PaymentProviderName } from '@providers/payments/types.js';
 import type { PaymentRefundMailLogger } from './helpers/paymentRefundMails.helper.js';
 import { writeSystemLog } from '@db/systemLog.helper.js';
 
@@ -16,8 +18,8 @@ import { writeSystemLog } from '@db/systemLog.helper.js';
 // an early warning of fraud of the network
 // of the card (radar.early_fraud_warning.*) and a review of the payment by the provider (review.*).
 // The database holds an order not sent (hold_fraud_warning, hold_payment_review, db/05) and marks one
-// already sent with the warning (for the alert of root); the review closed lets the order go
-// (release_payment_review), a warning is root's to decide on (POST /api/orders/:orderId/holds/
+// already sent with the warning (for the alert of root); the review, read from the provider at each
+// event, holds the order while it is open (release_payment_review lets it go), a warning is root's to decide on (POST /api/orders/:orderId/holds/
 // fraud_warning/decision). The buyer is mailed once, when the order is first held for a check:
 // the money came and is checked once more before the order goes, without a word of fraud (a warning
 // can be wrong)
@@ -98,8 +100,31 @@ export async function followFraudWarning(
   return {};
 }
 
-// a review of the provider opened (the order not sent is held until it closes) or closed
+// a review of the provider opened or closed: it is read from the provider (its events may come in
+// any order, or again); the order not sent is held while it is open and let go once it is not
 export async function followPaymentReview(
+  provider: PaymentProviderName,
+  reviewId: string,
+  log: PaymentRefundMailLogger,
+): Promise<{ skipped?: PaymentCheckSkip }> {
+  const review = await getPaymentProvider(provider).getPaymentReview(reviewId);
+  if (!review.paymentId) return { skipped: 'NOT_AN_ORDER' };
+  return applyReview({ id: review.id, paymentId: review.paymentId, open: review.open }, log);
+}
+
+// a review that opened before the payment was recorded found no order: the payment of a page
+// just recorded is looked at once (settlePaidPage)
+export async function followOpenReviewOf(
+  provider: PaymentProviderName,
+  paymentId: string,
+  log: PaymentRefundMailLogger,
+): Promise<void> {
+  const review = await getPaymentProvider(provider).openReviewOf(paymentId);
+  if (review) await applyReview({ id: review.id, paymentId, open: true }, log);
+}
+
+// the step of the database for the state of the review
+async function applyReview(
   review: { id: string; paymentId: string; open: boolean },
   log: PaymentRefundMailLogger,
 ): Promise<{ skipped?: PaymentCheckSkip }> {

@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setActorContext } from '@db/dbContext.service.js';
 import { InternalError, NotFoundError, isAppError } from '@utils/errors.js';
 import { requestText } from '@helpers/texts.js';
@@ -37,7 +37,7 @@ export async function findCatalogFilters(
   dto: CatalogFiltersDto,
 ): Promise<CatalogFiltersResponseDto> {
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       await setActorContext(tx, { actorId: dto.actorId, role: dto.actorRole });
 
       const category = await tx.category.findUnique({

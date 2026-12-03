@@ -132,7 +132,9 @@ const postRootAdminSchema = {
       $ref: 'errorResponseSchema#',
     },
     409: {
-      description: 'The user is an admin already (USER_ALREADY_ADMIN) or is root (USER_IS_ROOT).',
+      description:
+        '`USER_ALREADY_ADMIN`: the user is an admin already. `USER_IS_ROOT`: the user is root. ' +
+        '`USER_NOT_VERIFIED`: the email of the account is not verified yet, the role waits for it.',
       $ref: 'errorResponseSchema#',
     },
     500: {

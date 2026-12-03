@@ -92,12 +92,25 @@ const alertOf = async (kind: string): Promise<Alert> => {
 };
 
 // the order in the list the alert names, narrowed by its number: [] when it is not there
+// (a number is looked for in the postal codes and the tracking numbers too: the orders of other
+// files may fill a page, so every page is read)
 async function listed(kind: string, orderId: number): Promise<number[]> {
   const { list } = await alertOf(kind);
-  const query = new URLSearchParams({ ...list!.query, q: String(orderId) });
-  const res = await get(`${list!.path}?${query}`);
-  expect(res.statusCode).toBe(200);
-  return (res.json().items as { id: number }[]).map((row) => row.id).filter((id) => id === orderId);
+  const found: number[] = [];
+  let cursor: string | null = null;
+  do {
+    const query = new URLSearchParams({
+      ...list!.query,
+      q: String(orderId),
+      ...(cursor ? { cursor } : {}),
+    });
+    const res = await get(`${list!.path}?${query}`);
+    expect(res.statusCode).toBe(200);
+    const page = res.json() as { items: { id: number }[]; nextCursor: string | null };
+    found.push(...page.items.map((row) => row.id).filter((id) => id === orderId));
+    cursor = page.nextCursor;
+  } while (cursor);
+  return found;
 }
 
 // the alert counts the order now: the server lets the admin put it aside
@@ -320,6 +333,90 @@ describe('parcels_ahead_of_order', () => {
     });
 
     await expectCase('parcels_ahead_of_order', orderId, false);
+  });
+
+  // a parcel that waited for its void and that the carrier took after all, while the parcel made
+  // again holds its units: more units travel than were bought
+  it('counts an order whose parcel the carrier took while it waited for its void', async () => {
+    const { orderId, parcel } = await orderWithParcel('Generic');
+    expect((await send('POST', `/api/orders/${orderId}/parcels/void`, {})).statusCode).toBe(200);
+    expect((await send('POST', `/api/orders/${orderId}/parcels`, {})).statusCode).toBe(200);
+
+    await expectCase('parcels_ahead_of_order', orderId, false);
+    await event('collected', parcel);
+    await expectCase('parcels_ahead_of_order', orderId, true);
+  });
+
+  // a sent order whose parcel waited for its void (its unit came back to the shelf) and that the
+  // carrier took after all: the parcels hold just what was bought, so no more units travel than were
+  // bought, yet the carrier has a unit the shop has too (answers 12 and 48 of the check of the logic)
+  it('counts a sent order whose parcel the carrier took from its void, the parcels holding just what was bought', async () => {
+    const { orderId, parcel } = await orderWithParcel('Generic');
+    expect((await send('POST', `/api/orders/${orderId}/parcels/void`, {})).statusCode).toBe(200);
+    await asAdmin((tx) => tx.order.update({ where: { id: orderId }, data: { status: 'shipped' } }));
+
+    await expectCase('parcels_ahead_of_order', orderId, false);
+    await event('collected', parcel);
+    await expectCase('parcels_ahead_of_order', orderId, true);
+  });
+
+  // one parcel delivered, the other lost and its goods in a statement of the buyer: no event will
+  // deliver the order, the admin does
+  it('counts a sent order whose parcels are all over, one delivered, nothing left to wait for', async () => {
+    setShopSettings(CARRIER_SHOP);
+    const mug = await createProduct({ price: 10, stock: 5, ...SIZED });
+    const lamp = await createProduct({ price: 30, stock: 5, ...SIZED });
+    const { buyer, orderId } = await carrierOrder(app, csrf, [
+      { variantId: mug.variantId, quantity: 1 },
+      { variantId: lamp.variantId, quantity: 1 },
+    ]);
+    userIds.push(buyer.id);
+    const items = await asAdmin((tx) =>
+      tx.orderItem.findMany({ where: { orderId }, orderBy: { id: 'asc' }, select: { id: true } }),
+    );
+    const box = (orderItemId: number) => ({
+      ...{ weightGrams: 400, lengthMm: 300, widthMm: 200, heightMm: 50 },
+      items: [{ orderItemId, quantity: 1 }],
+    });
+    await send('POST', `/api/orders/${orderId}/parcels`, {
+      parcels: [{ boxes: [box(items[0]!.id)] }, { boxes: [box(items[1]!.id)] }],
+    });
+    const parcels: Parcel[] = (
+      await asAdmin((tx) =>
+        tx.orderShipment.findMany({
+          where: { orderId },
+          orderBy: { id: 'asc' },
+          select: { id: true, providerParcelId: true, trackingNumber: true },
+        }),
+      )
+    ).map((one) => ({
+      id: one.id,
+      parcelId: one.providerParcelId!,
+      reference: 'x',
+      trackingNumber: one.trackingNumber,
+    }));
+    const paidAt = await paidAtOf(orderId);
+    for (const one of parcels) await event('collected', one, paidAt);
+    await event('delivered', parcels[0]!);
+    await event('lost', parcels[1]!);
+    // the buyer withdraws from the lamp that never came: a statement of the buyer holds it (a
+    // statement of an admin settles the order by its parcels itself)
+    const statement = await app.inject({
+      method: 'POST',
+      url: `/api/orders/${orderId}/withdrawal`,
+      headers: withCsrf(csrf, accessCookie(buyer)),
+      payload: { items: [{ orderItemId: items[1]!.id, quantity: 1 }] },
+    });
+    expect(statement.statusCode).toBe(201);
+    expect(
+      (
+        await asAdmin((tx) =>
+          tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } }),
+        )
+      ).status,
+    ).toBe('shipped');
+
+    await expectCase('parcels_ahead_of_order', orderId, true);
   });
 });
 

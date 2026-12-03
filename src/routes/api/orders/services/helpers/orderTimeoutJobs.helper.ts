@@ -1,7 +1,7 @@
 import { getRedis } from '@redis/client.js';
 import { redisKeys } from '@redis/keys.js';
 import type { Prisma } from '@prisma/client';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { getPaymentProvider } from '@providers/payments/index.js';
 import { settlePaidPage } from '@routes/api/payments/services/helpers/settlePaidPage.helper.js';
@@ -215,7 +215,7 @@ export async function processClaimedOrderReservationExpiries(
     (orderId) =>
       // expire the order reservation after the webhook grace window is over; a stale job (paid,
       // confirmed again, deleted) changes nothing. The db function accepts only the admin context
-      prisma.$transaction(async (db) => {
+      tx(async (db) => {
         await setAdminContext(db);
         await expireReservation(db, orderId);
       }),
@@ -229,7 +229,7 @@ export async function processMissedOrderReservationExpiries(
   const expiredBefore = new Date(Date.now() - MISSED_RESERVATION_EXPIRY_MS);
 
   // read overdue reservations from db, admin context is required to pass rls
-  const orders = await prisma.$transaction(async (db) => {
+  const orders = await tx(async (db) => {
     await setAdminContext(db);
 
     return db.order.findMany({
@@ -250,7 +250,7 @@ export async function processMissedOrderReservationExpiries(
     try {
       // db function rechecks the order state under lock, so repeated calls are safe;
       // it accepts only the admin context
-      const expired = await prisma.$transaction(async (db) => {
+      const expired = await tx(async (db) => {
         await setAdminContext(db);
         return expireReservation(db, orderId);
       });

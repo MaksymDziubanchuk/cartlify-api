@@ -8,7 +8,8 @@ import { refreshAccessTokenByRefreshToken } from './helpers/resignAccessToken.he
 // return new refresh deadline
 export async function refresh({ refreshToken }: RefreshDto): Promise<{
   accessToken: string;
-  refreshToken: string;
+  // null: another tab renewed the session a moment ago
+  refreshToken: string | null;
   refreshMaxAgeSec: number;
   rememberMe: boolean;
 }> {

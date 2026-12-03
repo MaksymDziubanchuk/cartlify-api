@@ -160,7 +160,87 @@ const carrierAs = async (
     at ?? (await nowOf(db)),
   );
 
+// the same with the delivery and the way back that came back (the parameters after the day)
+const RECEIVED_PARTS = `select cartlify.record_money_received($1::int, $2::jsonb,
+  'bank_transfer'::cartlify."OutsideMethod", $3, (now() at time zone 'UTC')::timestamp(3),
+  $4::numeric, $5::numeric) as result`;
+
+const partsAs = (
+  db: DbSession,
+  returnId: number,
+  items: unknown,
+  delivery: number | null,
+  wayBack: number | null,
+) =>
+  call<{ result: Record<string, unknown> }>(
+    db,
+    asRoot(),
+    RECEIVED_PARTS,
+    returnId,
+    JSON.stringify(items),
+    NOTE,
+    delivery,
+    wayBack,
+  );
+
 describe('record_money_received', () => {
+  // the delivery and the way back that went to the buyer come back by their own parts (decision 5 of
+  // the check of the logic): each at most what went by it less what came back by it before; the
+  // state of the statement and what it owes stay as they are
+  it('takes back the delivery that went with the statement, a line of its own part, as much as went', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, itemIds } = await sentOrder(db);
+      const { returnId, rowId } = await refundedStatement(db, orderId, itemIds[0]!);
+      const before = await statementOf(db, admin.id, returnId);
+      const over = await partsAs(db, returnId, [], 6, null);
+      const noWayBack = await partsAs(db, returnId, [], null, 1);
+      const nothing = await partsAs(db, returnId, [], null, null);
+      const both = await partsAs(db, returnId, [{ itemId: rowId, amount: 2 }], 5, null);
+      const again = await partsAs(db, returnId, [], 0.01, null);
+      const [order] = await db.rows<{ returnStatus: string }>(
+        `select "returnStatus"::text as "returnStatus" from cartlify.orders where id = $1`,
+        orderId,
+      );
+      return {
+        before,
+        over,
+        noWayBack,
+        nothing,
+        both,
+        again,
+        order,
+        after: await statementOf(db, admin.id, returnId),
+        lines: await linesWhere(
+          db,
+          admin.id,
+          `"returnId" = $1 and event = 'money.received'`,
+          returnId,
+        ),
+        sent: await linesWhere(
+          db,
+          admin.id,
+          `"returnId" = $1 and event = 'money.refund' and part = 'delivery'`,
+          returnId,
+        ),
+      };
+    });
+
+    expect(out.before).toMatchObject({ refundedTotal: '25.00', closed: true });
+    expect(out.over).toMatchObject(refused('MONEY_RECEIVED_EXCEEDS'));
+    // the shop paid no way back: nothing went by it
+    expect(out.noWayBack).toMatchObject(refused('MONEY_RECEIVED_EXCEEDS'));
+    expect(out.nothing).toMatchObject(refused('MONEY_RECEIVED_INVALID'));
+    expect(out.both.ok).toBe(true);
+    expect(out.both.ok && out.both.rows[0]!.result).toMatchObject({ amount: '7.00' });
+    expect(out.again).toMatchObject(refused('MONEY_RECEIVED_EXCEEDS'));
+    expect(out.lines.map((line) => [line.part, line.amount, line.coversId])).toEqual([
+      ['goods', '2.00', null],
+      ['delivery', '5.00', out.sent[0]!.id],
+    ]);
+    expect(out.after).toMatchObject({ refundedTotal: '18.00', closed: true });
+    expect(out.order!.returnStatus).toBe('full');
+  });
+
   it('writes the money the buyer gave back on the rows, and the statement has that much less back', async () => {
     const out = await inRolledBackTx(async (db) => {
       const { orderId, itemIds } = await sentOrder(db);
@@ -351,5 +431,230 @@ describe('record_carrier_money', () => {
     expect(out.cents).toMatchObject(refused('MONEY_RECEIVED_INVALID'));
     expect(out.future).toMatchObject(refused('MONEY_RECEIVED_AT_INVALID'));
     expect(out.admin).toMatchObject(refused('MONEY_RECEIVED_FORBIDDEN'));
+  });
+});
+
+// a sum of money the shop got back outside the app written wrong (decision 18 of the check of the
+// logic): the line stays, the difference is a line money.correction that names it
+describe('correct_money_received', () => {
+  const CORRECT =
+    'select cartlify.correct_money_received($1::int, $2::jsonb, $3::numeric, $4) as result';
+  const correctAs = (
+    db: DbSession,
+    actor: Actor,
+    lineId: number,
+    items: unknown,
+    amount: number | null,
+    note: string | null = 'The statement of the bank says otherwise.',
+  ) =>
+    call<{ result: Record<string, unknown> }>(
+      db,
+      actor,
+      CORRECT,
+      lineId,
+      items === null ? null : JSON.stringify(items),
+      amount,
+      note,
+    );
+  const receivedLineOf = async (db: DbSession, returnId: number) =>
+    (await linesWhere(db, admin.id, `"returnId" = $1 and event = 'money.received'`, returnId))[0]!;
+
+  it('corrects the sum of a row written wrong with a line of the difference that names it', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, itemIds } = await sentOrder(db);
+      const { returnId, rowId } = await refundedStatement(db, orderId, itemIds[0]!);
+      await receivedAs(db, asRoot(), returnId, [{ itemId: rowId, amount: 8 }]);
+      const line = await receivedLineOf(db, returnId);
+      const before = await statementOf(db, admin.id, returnId);
+      const corrected = await correctAs(
+        db,
+        asRoot(),
+        line.id,
+        [{ itemId: rowId, amount: 5 }],
+        null,
+        'The statement says 5.',
+      );
+      return {
+        line,
+        before,
+        corrected,
+        after: await statementOf(db, admin.id, returnId),
+        corrections: await linesWhere(db, admin.id, `"coversId" = $1`, line.id),
+        still: await receivedLineOf(db, returnId),
+      };
+    });
+
+    expect(out.before.refundedTotal).toBe('17.00');
+    expect(out.corrected.ok).toBe(true);
+    expect(out.corrected.ok && out.corrected.rows[0]!.result).toMatchObject({
+      coversId: out.line.id,
+      amount: '-3.00',
+    });
+    expect(out.after.refundedTotal).toBe('20.00');
+    expect(out.corrections).toEqual([
+      expect.objectContaining({
+        event: 'money.correction',
+        purpose: 'return',
+        part: 'goods',
+        amount: '-3.00',
+      }),
+    ]);
+    expect(out.still.amount).toBe(out.line.amount);
+  });
+
+  // the delivery the buyer gave back, written wrong (decision 18 with decision 5): its own sum, at
+  // most what went by the delivery less what the other lines brought back by it; the correction
+  // counts in the limit of the next money received for the delivery
+  it('corrects the delivery that came back by its sum, never past what went by it', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, itemIds } = await sentOrder(db);
+      const { returnId, rowId } = await refundedStatement(db, orderId, itemIds[0]!);
+      await partsAs(db, returnId, [], 4, null);
+      const [line] = await linesWhere(
+        db,
+        admin.id,
+        `"returnId" = $1 and event = 'money.received' and part = 'delivery'`,
+        returnId,
+      );
+      const over = await correctAs(db, asRoot(), line!.id, null, 6);
+      const byRows = await correctAs(db, asRoot(), line!.id, [{ itemId: rowId, amount: 1 }], null);
+      const corrected = await correctAs(db, asRoot(), line!.id, null, 2);
+      // 2 of the 5 back now: 3 may still come, not 4
+      const more = await partsAs(db, returnId, [], 4, null);
+      const rest = await partsAs(db, returnId, [], 3, null);
+      return { line: line!, over, byRows, corrected, more, rest };
+    });
+
+    expect(out.over).toMatchObject(refused('MONEY_RECEIVED_EXCEEDS'));
+    expect(out.byRows).toMatchObject(refused('MONEY_RECEIVED_INVALID'));
+    expect(out.corrected.ok && out.corrected.rows[0]!.result).toMatchObject({
+      coversId: out.line.id,
+      amount: '-2.00',
+    });
+    expect(out.more).toMatchObject(refused('MONEY_RECEIVED_EXCEEDS'));
+    expect(out.rest.ok).toBe(true);
+  });
+
+  it('counts the correction in the limit of a row', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, itemIds } = await sentOrder(db);
+      const { returnId, rowId } = await refundedStatement(db, orderId, itemIds[0]!);
+      await receivedAs(db, asRoot(), returnId, [{ itemId: rowId, amount: 8 }]);
+      const line = await receivedLineOf(db, returnId);
+      await correctAs(db, asRoot(), line.id, [{ itemId: rowId, amount: 5 }], null);
+      const more = await receivedAs(db, asRoot(), returnId, [{ itemId: rowId, amount: 15 }]);
+      const over = await correctAs(db, asRoot(), line.id, [{ itemId: rowId, amount: 6 }], null);
+      return { more, over };
+    });
+
+    expect(out.more.ok).toBe(true);
+    expect(out.over).toMatchObject(refused('MONEY_RECEIVED_EXCEEDS'));
+  });
+
+  it('refuses a row of another line, a sum below 0, the same sum, no note, a line of another kind', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, itemIds } = await sentOrder(db);
+      const { returnId, rowId } = await refundedStatement(db, orderId, itemIds[0]!);
+      await receivedAs(db, asRoot(), returnId, [{ itemId: rowId, amount: 8 }]);
+      const line = await receivedLineOf(db, returnId);
+      const [refund] = await linesWhere(
+        db,
+        admin.id,
+        `"returnId" = $1 and event = 'money.refund'`,
+        returnId,
+      );
+      return {
+        other: await correctAs(
+          db,
+          asRoot(),
+          line.id,
+          [{ itemId: rowId + 100000, amount: 5 }],
+          null,
+        ),
+        below: await correctAs(db, asRoot(), line.id, [{ itemId: rowId, amount: -1 }], null),
+        byAmount: await correctAs(db, asRoot(), line.id, null, 5),
+        same: await correctAs(db, asRoot(), line.id, [{ itemId: rowId, amount: 8 }], null),
+        blank: await correctAs(db, asRoot(), line.id, [{ itemId: rowId, amount: 5 }], null, '  '),
+        notReceived: await correctAs(
+          db,
+          asRoot(),
+          refund!.id,
+          [{ itemId: rowId, amount: 5 }],
+          null,
+        ),
+      };
+    });
+
+    expect(out.other).toMatchObject(refused('MONEY_RECEIVED_INVALID'));
+    expect(out.below).toMatchObject(refused('MONEY_RECEIVED_INVALID'));
+    expect(out.byAmount).toMatchObject(refused('MONEY_RECEIVED_INVALID'));
+    expect(out.same).toMatchObject(refused('MONEY_RECEIVED_UNCHANGED'));
+    expect(out.blank).toMatchObject(refused('MONEY_RECEIVED_NOTE_REQUIRED'));
+    expect(out.notReceived).toMatchObject(refused('MONEY_RECEIVED_NOT_FOUND'));
+  });
+
+  it('is for root and a money admin only', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, itemIds } = await sentOrder(db);
+      const { returnId, rowId } = await refundedStatement(db, orderId, itemIds[0]!);
+      await receivedAs(db, asRoot(), returnId, [{ itemId: rowId, amount: 8 }]);
+      const line = await receivedLineOf(db, returnId);
+      return {
+        admin: await correctAs(
+          db,
+          { role: 'ADMIN', userId: admin.id },
+          line.id,
+          [{ itemId: rowId, amount: 5 }],
+          null,
+        ),
+        system: await correctAs(
+          db,
+          { role: 'ADMIN' },
+          line.id,
+          [{ itemId: rowId, amount: 5 }],
+          null,
+        ),
+      };
+    });
+
+    expect(out.admin).toMatchObject(refused('MONEY_RECEIVED_FORBIDDEN'));
+    expect(out.system).toMatchObject(refused('MONEY_RECEIVED_FORBIDDEN'));
+  });
+
+  it('corrects what a carrier paid, and the cost of the send does not take it', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { sendId } = await sentOrder(db);
+      await carrierAs(db, asRoot(), sendId, 12.5);
+      const [line] = await linesWhere(
+        db,
+        admin.id,
+        `"orderShipmentId" = $1 and event = 'money.received'`,
+        sendId,
+      );
+      const corrected = await correctAs(db, asRoot(), line!.id, null, 10, 'Paid 10.');
+      await asAdmin(db);
+      const [cost] = await db.rows<{ result: Record<string, unknown> }>(
+        'select cartlify.record_order_shipment_cost($1::int, 7::numeric) as result',
+        sendId,
+      );
+      return {
+        corrected,
+        cost: cost!.result,
+        corrections: await linesWhere(db, admin.id, `"coversId" = $1`, line!.id),
+        costs: await linesWhere(
+          db,
+          admin.id,
+          `"orderShipmentId" = $1 and event = 'money.shipping_cost'`,
+          sendId,
+        ),
+      };
+    });
+
+    expect(out.corrected.ok).toBe(true);
+    expect(out.corrections).toEqual([
+      expect.objectContaining({ purpose: 'shipping', amount: '-2.50' }),
+    ]);
+    expect(out.cost).toMatchObject({ oldCost: null, changed: true });
+    expect(out.costs.map((line) => line.amount)).toEqual(['-7.00']);
   });
 });

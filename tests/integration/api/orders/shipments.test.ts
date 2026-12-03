@@ -18,6 +18,7 @@ import {
   placeOrder,
   shippingCostOf,
   shippingLinesOf,
+  seenStatusOf,
 } from '../../../helpers/orders.js';
 
 // PATCH /api/orders/:orderId/shipments/:shipmentId: an admin writes what the shop pays the carrier
@@ -55,12 +56,12 @@ afterAll(async () => {
   }
 });
 
-const setStatus = (orderId: number, status: string, extra: Record<string, unknown> = {}) =>
+const setStatus = async (orderId: number, status: string, extra: Record<string, unknown> = {}) =>
   app.inject({
     method: 'PATCH',
     url: `/api/orders/${orderId}/status`,
     headers: withCsrf(csrf, accessCookie(admin)),
-    payload: { status, ...extra },
+    payload: { from: await seenStatusOf(orderId), status, ...extra },
   });
 
 // a shipped manual order with a send, by the route; returns the ids

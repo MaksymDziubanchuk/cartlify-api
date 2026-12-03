@@ -1,8 +1,9 @@
 import type { DeliveryMethodName } from '@config/deliveryMethods.js';
-import { getPgMessage, prisma } from '@db/client.js';
+import { getPgMessage, tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { expiredUnitsOf } from '@db/expiredStock.helper.js';
 import { carrierPriceFor, deliveryPriceOf } from '@helpers/deliveryPrice.js';
+import { amountOfMinor, minorOf } from '@helpers/money.js';
 import { currentPrice } from '@helpers/productSale.js';
 import { Prisma } from '@prisma/client';
 import {
@@ -14,6 +15,7 @@ import {
 } from '@utils/errors.js';
 
 import { findUnavailableItems } from './confirmOrder.helper.js';
+import { dropHiddenVariantItems } from './unconfirmedOrder.helper.js';
 import { quoteOrder, taxLinesOf, type CarrierPrice } from './orderTax.helper.js';
 
 import type { UserId } from 'types/ids.js';
@@ -62,7 +64,7 @@ export const unavailableOf = async (db: Prisma.TransactionClient, items: ItemToC
 
 // the same from a fresh read, after the database refused the confirmation
 async function unavailableItemsOf(actorId: UserId, orderId: number) {
-  return prisma.$transaction(async (db) => {
+  return tx(async (db) => {
     await setUserContext(db, { userId: actorId, role: 'USER' });
     return unavailableOf(db, await readItemsToConfirm(db, actorId, orderId));
   });
@@ -71,25 +73,71 @@ async function unavailableItemsOf(actorId: UserId, orderId: number) {
 // the items of an unconfirmed order of the user whose price is not the one their variant sells at
 // now (the sale price while a sale lasts), from a fresh read: the refusal of a confirmation names them
 async function changedPricesOf(actorId: UserId, orderId: number) {
-  return prisma.$transaction(async (db) => {
+  return tx(async (db) => {
     await setUserContext(db, { userId: actorId, role: 'USER' });
-    const items = await db.orderItem.findMany({
-      where: { orderId, order: { userId: actorId as any, confirmed: false } },
-      select: {
-        id: true,
-        variantId: true,
-        unitPrice: true,
-        variant: { select: { price: true, salePrice: true, saleEndsAt: true } },
-      },
-      orderBy: { id: 'asc' },
-    });
+    return changedPricesIn(db, actorId, orderId);
+  });
+}
 
-    return items.flatMap((item) => {
-      const price = currentPrice(item.variant);
-      const unitPrice = Number(item.unitPrice);
-      return unitPrice === price
-        ? []
-        : [{ itemId: item.id, variantId: item.variantId, unitPrice, price }];
+// the items whose price is not the one their variant sells at now
+async function changedPricesIn(db: Prisma.TransactionClient, actorId: UserId, orderId: number) {
+  const items = await db.orderItem.findMany({
+    where: { orderId, order: { userId: actorId as any, confirmed: false } },
+    select: {
+      id: true,
+      variantId: true,
+      unitPrice: true,
+      variant: { select: { price: true, salePrice: true, saleEndsAt: true } },
+    },
+    orderBy: { id: 'asc' },
+  });
+
+  return items.flatMap((item) => {
+    const price = currentPrice(item.variant);
+    const unitPrice = Number(item.unitPrice);
+    return unitPrice === price
+      ? []
+      : [{ itemId: item.id, variantId: item.variantId, unitPrice, price }];
+  });
+}
+
+// The cart (or an order that lost its reservation) a confirmation takes, brought to the prices of
+// now and without the items a buyer does not see, the way its read (GET, which keeps nothing of
+// it) shows it. The page confirms the sum of the items it showed. The same sum: the order goes on
+// to its confirmation as it is now. Another sum is refused and nothing is written: with items a
+// buyer does not see any more, 409 ORDER_ITEMS_UNAVAILABLE names every item it cannot take (as
+// the confirmation does); else 409 ORDER_PRICES_CHANGED with the sum of now and the items whose
+// price changed; the page reads the order again. An order that is not an own unconfirmed one is
+// left to the confirmation, which refuses it with its own code
+export async function confirmItemsTotal(
+  actorId: UserId,
+  orderId: number,
+  expectedItemsTotal: number,
+): Promise<void> {
+  await tx(async (db) => {
+    await setUserContext(db, { userId: actorId, role: 'USER' });
+    await db.$executeRawUnsafe(`SET LOCAL lock_timeout = '1500ms'`);
+    const own = await db.order.findFirst({
+      where: { id: orderId, userId: actorId as any, confirmed: false },
+      select: { id: true },
+    });
+    if (!own) return;
+
+    const unavailable = await unavailableOf(db, await readItemsToConfirm(db, actorId, orderId));
+    const changed = await changedPricesIn(db, actorId, orderId);
+    await dropHiddenVariantItems(db, Number(actorId), [orderId]);
+    await db.$executeRaw`select cartlify.refresh_order_prices(${orderId}::int)`;
+    const rows = await db.orderItem.findMany({ where: { orderId }, select: { totalPrice: true } });
+    const minor = rows.reduce((sum, row) => sum + minorOf(Number(row.totalPrice)), 0);
+    if (minor === minorOf(expectedItemsTotal)) return;
+
+    // thrown inside: the transaction is undone, the order stays as it was
+    if (unavailable.some((item) => item.reason === 'deleted')) {
+      throw new ConflictError('ORDER_ITEMS_UNAVAILABLE', { items: unavailable });
+    }
+    throw new ConflictError('ORDER_PRICES_CHANGED', {
+      itemsTotal: amountOfMinor(minor),
+      items: changed,
     });
   });
 }
@@ -104,7 +152,7 @@ async function deliveryPriceNowOf(
   country: string | null | undefined,
   carrier: CarrierPrice | null,
 ): Promise<number> {
-  return prisma.$transaction(async (db) => {
+  return tx(async (db) => {
     await setUserContext(db, { userId: actorId, role: 'USER' });
     const order = await db.order.findFirst({
       where: { id: orderId, userId: actorId as any, confirmed: false },

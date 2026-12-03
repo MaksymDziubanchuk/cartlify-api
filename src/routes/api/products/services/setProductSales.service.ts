@@ -28,7 +28,7 @@ export async function setProductSales(dto: SetProductSalesDto): Promise<ProductS
 
   // the ends first: a sale starts right away and ends in the future
   const late = (itemsIn ?? []).flatMap((item, index) =>
-    endsAhead(item.sale.endsAt)
+    item.sale === null || endsAhead(item.sale.endsAt)
       ? []
       : [
           {
@@ -42,7 +42,7 @@ export async function setProductSales(dto: SetProductSalesDto): Promise<ProductS
   if (late.length) throw new BadRequestError('PRODUCT_SALE_ENDS_AT_INVALID', { items: late });
 
   const categorySale = 'items' in dto ? null : dto;
-  const categoryEnd = categorySale ? normalizeSaleEnd(categorySale.sale.endsAt) : null;
+  const categoryEnd = categorySale?.sale ? normalizeSaleEnd(categorySale.sale.endsAt) : null;
 
   return inVariantTx(
     { actorId, actorRole },
@@ -76,7 +76,7 @@ export async function setProductSales(dto: SetProductSalesDto): Promise<ProductS
         planned = rows.map((row) => ({
           variantId: row.id,
           sale: categorySale.sale,
-          endsAt: categoryEnd!,
+          endsAt: categoryEnd,
         }));
       } else {
         planned = await plannedOfItems(db, itemsIn!);
@@ -164,7 +164,7 @@ async function plannedOfItems(
   if (bare.length) throw new NotFoundError('VARIANT_NOT_FOUND', { productIds: bare });
 
   return items.flatMap((item) => {
-    const endsAt = new Date(item.sale.endsAt);
+    const endsAt = item.sale ? new Date(item.sale.endsAt) : null;
     const ids =
       item.variantId !== undefined
         ? [item.variantId]

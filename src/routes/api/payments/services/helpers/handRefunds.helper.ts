@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 
 import { tx } from '@db/client.js';
+import { ResourceBusyError } from '@utils/errors.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { failureOf } from '@helpers/failureOf.js';
 import { sendReturnMoneyEmail } from '@routes/api/returns/services/helpers/returnMoneyMail.helper.js';
@@ -111,21 +112,28 @@ async function knownOf(refund: HandRefund) {
       order by l.id
       limit 1
     `);
-    if (line || !refund.paymentId) return { line: line ?? null, ours: line !== undefined };
+    if (!refund.paymentId) {
+      return { line: line ?? null, ours: line !== undefined, paidOrderId: null };
+    }
 
     const order = await db.order.findFirst({
       where: { paymentId: refund.paymentId },
-      select: { id: true },
+      select: { id: true, status: true },
     });
+    // a paid order of a line known already: a cancel (B) the database was too busy for is made now
+    const paidOrderId = order?.status === 'paid' ? order.id : null;
+    if (line) return { line, ours: true, paidOrderId };
+
     const late = order ? null : await readLatePayment(db, refund.paymentId);
 
-    return { line: null, ours: order !== null || late !== null };
+    return { line: null, ours: order !== null || late !== null, paidOrderId };
   }, TX_OPTIONS);
 }
 
 // Takes a refund the provider tells of without the key of the app: a later event of one the journal
 // has settles its line, a new one is written and means what its situation says. Repeating it changes
-// nothing: the line is there, the cancel is made once (the order is no longer paid)
+// nothing: the line is there, the cancel is made once (the order is no longer paid), also when the database was too
+// busy for it the first time
 export async function settleHandRefund(
   refund: HandRefund,
   log: PaymentRefundMailLogger,
@@ -135,6 +143,10 @@ export async function settleHandRefund(
 
   if (known.line) {
     await settleKnown(refund, log);
+    // B the database was too busy for when the refund was written: the event came again for it
+    if (known.paidOrderId !== null) {
+      await cancelIfAllBack(refund.paymentId!, known.paidOrderId, log);
+    }
     return {};
   }
 
@@ -250,13 +262,30 @@ async function recordNew(refund: HandRefund, log: PaymentRefundMailLogger): Prom
   }
 
   // G and D: root says what the refund was for (the alert hand_refunds_to_explain), unless it is all
-  // of the payment with nothing before it; V: the order stays held for root (hand_refunds_to_decide)
+  // of the payment with nothing before it; V: the order stays held for root (hand_refunds_to_decide).
+  // A pickup ready at the shop is held as an order that waits: its hand-over waits for the decision
+  // of root (order_pickup_holds, db/05), the system shares nothing
   if ((recorded.openReturns ?? 0) > 0 || recorded.orderStatus !== 'paid') {
-    if (recorded.whole && recorded.id !== undefined) await shareWhole(recorded.id, log);
+    if (
+      recorded.whole &&
+      recorded.id !== undefined &&
+      !(recorded.orderStatus === 'shipped' && (await isPickup(recorded.orderId!)))
+    ) {
+      await shareWhole(recorded.id, log);
+    }
     return;
   }
 
   await cancelIfAllBack(refund.paymentId!, recorded.orderId!, log);
+}
+
+// whether the order is collected at the shop: a pickup ready there is still the shop's
+async function isPickup(orderId: number): Promise<boolean> {
+  const delivery = await tx(async (db) => {
+    await setAdminContext(db);
+    return db.orderDelivery.findUnique({ where: { orderId }, select: { method: true } });
+  });
+  return delivery?.method === 'pickup';
 }
 
 // all of the payment back by hand with no other money before it: the system shares it among the
@@ -346,6 +375,9 @@ async function cancelIfAllBack(
       return { returnId, itemIds: rows.map((row) => row.id), started };
     }, TX_OPTIONS);
   } catch (err) {
+    // the database busy passes by itself: the event comes again and the cancel is made then
+    // (settleHandRefund)
+    if (err instanceof ResourceBusyError) throw err;
     // the refunds stay as they are, the order held: root decides on it
     log.error(
       { ...failureOf(err), orderId },
@@ -373,7 +405,13 @@ async function undecidedRefundsOf(db: Prisma.TransactionClient, paymentId: strin
     select l.id, to_char(-l.amount, 'FM99999999990.00') as amount
     from cartlify.money_log as l
     where l."paymentId" = ${paymentId}
-      and l.event = 'money.refund'
+      and (
+        l.event = 'money.refund'
+        -- the money sent another way for a refund made by hand that failed undecided
+        or (l.event = 'money.outside' and exists (
+          select 1 from cartlify.money_log as r where r.id = l."coversId" and r."moneyUse" is null
+        ))
+      )
       and l.purpose = 'hand'
       and l."moneyUse" is null
       and not exists (

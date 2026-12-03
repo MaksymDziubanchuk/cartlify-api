@@ -56,7 +56,16 @@ async function deliver(to: string, kind: MailKind, build: () => Mail, log: MailL
   try {
     const { subject, text, html } = build();
 
-    await sendNewsletterEmail({ to, subject, text, html });
+    // the confirmation is the mail the person has just asked for at this address: it goes past the
+    // list of bounces of the provider (an address that bounced once may work again), never past the
+    // list of complaints, which only the proved owner of the address lifts (mailLists.helper.ts)
+    await sendNewsletterEmail({
+      to,
+      subject,
+      text,
+      html,
+      ...(kind === 'confirm' ? { reachBounced: true } : {}),
+    });
     return;
   } catch (err) {
     if (isMailProviderFailure(err) && err instanceof AppError) {

@@ -20,9 +20,12 @@ import {
   closeOpenSessions,
   craftEvent,
   deliver,
+  closeReview,
   earlyFraudWarningOf,
-  paymentReviewOf,
+  openReview,
+  realStripe,
   refundsOf,
+  stripeEvent,
 } from '../../helpers/stripe.js';
 
 // A check of a payment Stripe asks the shop for, each step with what its actor sees:
@@ -107,7 +110,10 @@ async function heldForCheck(
   expect(seen).toMatchObject({ status: 'paid', paymentCheck: true });
   expect(JSON.stringify(seen)).not.toMatch(/fraud/i);
 
-  const ship = await j.patch(admin, `/api/orders/${order.orderId}/status`, { status: 'shipped' });
+  const ship = await j.patch(admin, `/api/orders/${order.orderId}/status`, {
+    from: 'paid',
+    status: 'shipped',
+  });
   expect(ship.statusCode).toBe(409);
   expect(ship.json()).toMatchObject({
     errorCode: 'ORDER_ON_HOLD',
@@ -145,6 +151,7 @@ describe('an early warning of fraud of an order not sent', () => {
     // the admin finds it among the paid orders to send
     expect(await listedIn(admin, 'paid_orders_waiting', buyer)).toEqual([orderId]);
     const shipped = await j.patch(admin, `/api/orders/${orderId}/status`, {
+      from: 'paid',
       status: 'shipped',
       shipments: [{ carrier: 'Nova Poshta', trackingNumber: '20450000000031' }],
     });
@@ -190,7 +197,8 @@ describe('an early warning of fraud of an order already sent', () => {
     const order = await paidOrder();
     const { buyer, orderId, paymentId } = order;
     expect(
-      (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' })).statusCode,
+      (await j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' }))
+        .statusCode,
     ).toBe(200);
     const mails = watchMail();
 
@@ -212,27 +220,31 @@ describe('an early warning of fraud of an order already sent', () => {
   });
 });
 
-describe('a review of the payment by Stripe', () => {
+// a review of Radar is made by the mock only (the sandbox opens one only by a rule the shop sets)
+const describeMock = realStripe ? describe.skip : describe;
+
+describeMock('a review of the payment by Stripe', () => {
   it('holds the order while it is open, tells the buyer once, and lets the order go when Stripe approves it', async () => {
     const order = await paidOrder();
     const { buyer, orderId, paymentId } = order;
     const mails = watchMail();
-    const review = await paymentReviewOf(paymentId);
+    const reviewId = openReview(paymentId);
 
-    await tell('review.opened', review);
+    expect((await deliver(app, await stripeEvent('review.opened', reviewId))).statusCode).toBe(200);
     await heldForCheck(order, mails, 'payment_review');
     // root sees the order among those a review of Stripe holds
     expect(await listedIn(root, 'payment_reviews', buyer)).toEqual([orderId]);
 
     // the shop approves the payment in the dashboard of Stripe: the order may go
-    await tell(
-      'review.closed',
-      await paymentReviewOf(paymentId, { id: review.id, closedReason: 'approved' }),
-    );
+    closeReview(reviewId, 'approved');
+    expect((await deliver(app, await stripeEvent('review.closed', reviewId))).statusCode).toBe(200);
     expect((await buyerCardOf(buyer, orderId)).paymentCheck).toBe(false);
     expect(await listedIn(root, 'payment_reviews', buyer)).toEqual([]);
     expect(await listedIn(admin, 'paid_orders_waiting', buyer)).toEqual([orderId]);
-    const shipped = await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' });
+    const shipped = await j.patch(admin, `/api/orders/${orderId}/status`, {
+      from: 'paid',
+      status: 'shipped',
+    });
     expect(shipped.statusCode).toBe(200);
     expect(toBuyer(mails, buyer).map((mail) => mail.subject)).toEqual([
       expect.stringContaining(`${CHECK}${orderId}`),

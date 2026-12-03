@@ -71,6 +71,7 @@ describe('the units of stripe', () => {
       total: 1500,
       reservationExpiresAt: new Date(Date.now() + 15 * 60_000),
       items: [{ name: 'Tea set', unitPrice: 1500, quantity: 1 }],
+      itemsMark: 'a'.repeat(64),
       customerEmail: null,
       locale: 'en',
       texts: { delivery: 'Delivery', description: 'Shop order #12' },

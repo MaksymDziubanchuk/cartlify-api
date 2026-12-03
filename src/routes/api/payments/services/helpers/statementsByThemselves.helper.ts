@@ -72,16 +72,18 @@ export async function sendStatementMoney(
   // the person whose decision lets the money go (their steps, and their line in the admin log);
   // none: the automation
   startedBy?: WorksFor,
-): Promise<void> {
+): Promise<boolean> {
   try {
     await giveMoneyBack({ returnId, actor: null, ...(startedBy ? { startedBy } : {}), log });
+    return true;
   } catch (err) {
     const code = (err as { errorCode?: string }).errorCode;
-    if (code && NOTHING_TO_SEND.has(code)) return;
+    if (code && NOTHING_TO_SEND.has(code)) return false;
     log.warn(
       { ...failureOf(err), returnId },
       'the money of a statement that goes by itself was not sent',
     );
+    return false;
   }
 }
 
@@ -94,4 +96,40 @@ export async function sendWaitingStatements(
   for (const returnId of await waitingStatementsOf(orderId)) {
     await sendStatementMoney(returnId, log, startedBy);
   }
+}
+
+// the statements whose money goes by itself and whose transfer never started: the step after the
+// commit of the statement did not run (the process stopped, the database was busy), so no line of
+// the money journal names the statement and its rows still wait. Older than the age, so the request
+// that made one has had its go; the newest first. Asked by the worker (moneyRefund.worker.ts);
+// returnId limits the run (the tests). A failed transfer is no such statement: an admin tries it
+// again (docs/returns.md). Returns how many got a transfer
+export async function sendStatementsNotStarted(
+  log: PaymentRefundMailLogger,
+  opts: { olderThanMs?: number; returnId?: number; limit?: number } = {},
+): Promise<number> {
+  const olderThanMs = opts.olderThanMs ?? 120_000;
+  const rows = await tx(async (db) => {
+    await setAdminContext(db);
+    return db.$queryRaw<{ id: number }[]>(Prisma.sql`
+      select r.id from cartlify.returns as r
+      where ${goesByItselfSql}
+        and (${opts.returnId ?? null}::int is null or r.id = ${opts.returnId ?? null}::int)
+        and r."createdAt" < (now() at time zone 'utc') - make_interval(secs => ${olderThanMs / 1000}::float8)
+        and not exists (
+          select 1 from cartlify.return_items as i
+          where i."returnId" = r.id and i.money = 'failed'::cartlify."ReturnMoney"
+        )
+        and not exists (
+          select 1 from cartlify.money_log as l
+          where l."returnId" = r.id and l.purpose = 'return'::cartlify."MoneyPurpose"
+        )
+      order by r."createdAt" desc, r.id desc
+      limit ${opts.limit ?? 20}::int
+    `);
+  }, TX_OPTIONS);
+
+  let sent = 0;
+  for (const row of rows) if (await sendStatementMoney(row.id, log)) sent += 1;
+  return sent;
 }

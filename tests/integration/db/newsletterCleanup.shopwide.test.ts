@@ -125,7 +125,7 @@ describe('the cleanup of the requests against the confirmation of one', () => {
 
     const [removed, confirmed] = [await cleaning, await confirming];
     expect(Number(removed)).toBeGreaterThanOrEqual(1);
-    expect(confirmed).toEqual([{ outcome: 'invalid', locale: null }]);
+    expect(confirmed).toEqual([{ outcome: 'invalid', locale: null, email: null }]);
     expect(await inRolledBackTx((db) => subscriptionById(db, request.id))).toBeNull();
   });
 
@@ -170,7 +170,7 @@ describe('the cleanup of the requests against the confirmation of one', () => {
 
     const confirmed = await confirming;
     await cleaning;
-    expect(confirmed).toEqual([{ outcome: 'confirmed', locale: 'es' }]);
+    expect(confirmed).toEqual([{ outcome: 'confirmed', locale: 'es', email: expect.any(String) }]);
 
     const state = await inRolledBackTx(async (db) => {
       const [row] = await callAs<{ status: string }>(

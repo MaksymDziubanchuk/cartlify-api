@@ -50,8 +50,9 @@ export async function createVariants(dto: CreateVariantsDto): Promise<CreateVari
       // a product that is removed does not get a variant that is for sale
       if (product.deletedAt) throw new ConflictError('PRODUCT_DELETED');
 
-      // the variants the product has, the ones taken out of sale too, hold their places
-      const have = await tx.productVariant.count({ where: { productId } });
+      // the variants for sale count; one taken out of sale counts again when it comes back
+      // (restoreVariant), its place stays its own
+      const have = await tx.productVariant.count({ where: { productId, deletedAt: null } });
       if (have + plans.length > MAX_PRODUCT_VARIANTS) {
         throw new BadRequestError('PRODUCT_VARIANTS_TOO_MANY', { max: MAX_PRODUCT_VARIANTS, have });
       }

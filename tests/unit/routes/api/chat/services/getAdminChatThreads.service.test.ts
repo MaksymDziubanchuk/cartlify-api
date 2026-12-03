@@ -21,7 +21,13 @@ const tx = {
 };
 
 jest.unstable_mockModule('@db/client.js', () => ({
-  prisma: { $transaction: (fn: (db: typeof tx) => Promise<unknown>) => fn(tx) },
+  prisma: {
+    $transaction: (fn: (db: typeof tx) => Promise<unknown>) => fn(tx),
+    // the queue of the waiting chats compares two columns of a row
+    chatThread: { fields: { adminRequestedAt: 'adminRequestedAt' } },
+  },
+  // the service runs its transaction through tx(), which retries a transient error
+  tx: (fn: (db: typeof tx) => Promise<unknown>) => fn(tx),
 }));
 jest.unstable_mockModule('@db/dbContext.service.js', () => ({
   setActorContext: jest.fn(async () => undefined),

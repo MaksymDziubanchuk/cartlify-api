@@ -1,8 +1,14 @@
 import WebSocket from 'ws';
 
+import { customerMessageOf, customerThreadOf } from '../services/helpers/chatSupport.helper.js';
+import { getSenderType } from '../services/helpers/messageSender.helper.js';
 import { chatWsConnectionManager } from './chatWs.connectionManager.js';
 
-import type { ChatThreadItemDto, ChatWsServerEventType } from 'types/dto/chats.dto.js';
+import type {
+    ChatMessageItemDto,
+    ChatThreadItemDto,
+    ChatWsServerEventType,
+} from 'types/dto/chats.dto.js';
 import type { UserId } from 'types/ids.js';
 import type { Role } from 'types/user.js';
 
@@ -32,12 +38,39 @@ function sendToSocket(socketId: string, event: ChatWsServerEvent): void {
     send(socket, event);
 }
 
-// send event to all sockets joined to thread
-function broadcastToThread(threadId: string, event: ChatWsServerEvent): void {
-    const sockets = chatWsConnectionManager.getThreadSockets(threadId);
+// what the socket of a customer hears of an event of the chat: who wrote, typed or read by the kind
+// only (senderType), never the account of an admin or root, and the chat as the customer sees it
+function customerEventOf(event: ChatWsServerEvent): ChatWsServerEvent {
+    switch (event.type) {
+        case 'message:new':
+            return { ...event, payload: customerMessageOf(event.payload as ChatMessageItemDto) };
+        case 'typing:start':
+        case 'typing:stop': {
+            const { threadId, actorRole } = event.payload as { threadId: string; actorRole: Role };
+            return { ...event, payload: { threadId, senderType: getSenderType(actorRole) } };
+        }
+        case 'thread:read': {
+            const { thread, readerRole } = event.payload as {
+                thread: ChatThreadItemDto;
+                readerRole: Role;
+            };
+            return {
+                ...event,
+                payload: { thread: customerThreadOf(thread), senderType: getSenderType(readerRole) },
+            };
+        }
+        default:
+            return event;
+    }
+}
 
-    for (const socket of sockets) {
-        send(socket, event);
+// send event to all sockets joined to thread: the staff as it is, a customer in its own view
+function broadcastToThread(threadId: string, event: ChatWsServerEvent): void {
+    const audience = chatWsConnectionManager.getThreadAudience(threadId);
+    let customerEvent: ChatWsServerEvent | null = null;
+
+    for (const { socket, staff } of audience) {
+        send(socket, staff ? event : (customerEvent ??= customerEventOf(event)));
     }
 }
 

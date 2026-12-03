@@ -10,7 +10,7 @@ import {
   SENDGRID_TIMESTAMP_HEADER,
   verifySendGridSignature,
 } from './sendGridSignature.js';
-import { clearSpamReport } from './sendGridSpamReports.js';
+import { clearBounce, clearSpamReport } from './sendGridSuppressions.js';
 
 // the biggest body of the Event Webhook of SendGrid, in bytes. SendGrid delivers the events in batches
 // (up to about 3 MB, as far as its documentation tells), where every other json body is cut at 1 MB.
@@ -54,6 +54,11 @@ export const sendGridProvider: MailProvider = {
         { type: 'text/html', value: mail.html },
       ],
       ...(mail.category ? { categories: [mail.category] } : {}),
+      // past the list of bounces only: the lists of spam reports and of unsubscribes still hold
+      // (bypass_list_management would skip them all, and SendGrid takes no other bypass beside it)
+      ...(mail.reachBounced
+        ? { mail_settings: { bypass_bounce_management: { enable: true } } }
+        : {}),
       // the links of the mails are the app's: SendGrid must not rewrite them, count the openings
       // or add a footer of its own
       tracking_settings: {
@@ -79,6 +84,8 @@ export const sendGridProvider: MailProvider = {
   },
 
   clearComplaint: clearSpamReport,
+
+  clearBounce,
 
   webhook: {
     bodyLimit: SENDGRID_WEBHOOK_BODY_LIMIT_BYTES,

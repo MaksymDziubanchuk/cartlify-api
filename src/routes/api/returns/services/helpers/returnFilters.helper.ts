@@ -66,7 +66,9 @@ export type ReturnFilters = {
   // sent it was written
   refundedFrom?: Date | undefined;
   refundedTo?: Date | undefined;
-  // stated more than so many days ago
+  // the days to send the goods began more than so many days ago: the statement, or for one of the
+  // form without the code the acceptance of an admin (one not accepted yet is not counted: its
+  // person was asked to send nothing)
   olderThanDays?: number | undefined;
   // the money is due (the goods are in, or the shop confirmed the proof) and is not back, so many
   // days after the statement
@@ -220,7 +222,10 @@ export function returnConditions(filters: ReturnFilters, alias: string, now: num
   }
 
   if (filters.olderThanDays !== undefined) {
-    where.push(Prisma.sql`${a}."statedAt" < ${before(filters.olderThanDays)}`);
+    where.push(
+      Prisma.sql`(${a}.source <> 'form_manual'::cartlify."ReturnSource" or ${a}."acceptedAt" is not null)`,
+      Prisma.sql`coalesce(${a}."acceptedAt", ${a}."statedAt") < ${before(filters.olderThanDays)}`,
+    );
   }
   // the money of some row is due and not back (on its way too): the shop may hold it until the goods
   // are in or the proof of the parcel is confirmed, so only then does it count; a statement whose

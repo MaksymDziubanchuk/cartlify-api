@@ -188,6 +188,22 @@ describe('the chats of the support the customer gives no answer in', () => {
     expect((await chatOf(threadId)).status).toBe('open');
   });
 
+  // root shortened the wait after the warning: the warning promised the minutes of the setting in
+  // force when it was given (the rows of shop_settings), not of the one in force now (answer 42 of
+  // the check of the logic)
+  it('closes no sooner than the warning said when root shortened the wait after it', async () => {
+    const { threadId } = await answeredChat(16);
+    await warnedAgo(threadId, 0);
+    setShopSettings({ chatAutoCloseMinutes: 10 });
+
+    const twoMinutesOn = await asAutomation('worker.chat_auto_close', () =>
+      autoCloseSupportChats(log, { threadIds: [threadId], now: Date.now() + 2 * MINUTE }),
+    );
+
+    expect(twoMinutesOn).toEqual({ warned: 0, closed: 0 });
+    expect((await chatOf(threadId)).status).toBe('open');
+  });
+
   it('warns again for a new wait: a warning before the latest answer of an admin is of a wait before', async () => {
     const { threadId } = await answeredChat(16);
     await warnedAgo(threadId, 30);

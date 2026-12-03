@@ -44,7 +44,7 @@ describe('a review from the delivery to its removal', () => {
       method: 'PATCH',
       url: `/api/orders/${orderId}/status`,
       headers: withCsrf(csrf, accessCookie(admin)),
-      payload: { status: 'delivered' },
+      payload: { from: 'shipped', status: 'delivered' },
     });
     expect(delivered.statusCode).toBe(200);
 

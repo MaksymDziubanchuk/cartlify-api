@@ -84,6 +84,15 @@ export type PaymentDisputeTransaction = {
   createdAt: Date;
 };
 
+// a review of a payment by the provider (its checks of fraud) as it stands now: the state comes
+// from the provider each time, never from the order of events
+export type PaymentReview = {
+  id: string;
+  // the payment it reviews; null for a charge without one (not a payment of the app)
+  paymentId: string | null;
+  open: boolean;
+};
+
 // what the app puts on a dispute as a draft of the evidence, each a text the bank reads (each
 // within the length a provider takes in one field); a field not given is left as it is
 export type DisputeEvidence = {
@@ -119,6 +128,8 @@ export type PaidPage = {
   // the sum taken, digits with two decimals, and its currency lower case
   amount: string;
   currency: string;
+  // the mark of the items the page was opened for; null for a page opened before it carried one
+  itemsMark: string | null;
 };
 
 // what a payment page is, read at the provider the way its payment event is read:
@@ -144,6 +155,9 @@ export type PaymentPageOrder = {
   // what is bought, the way the page shows it: the name each item was confirmed with, its price
   // and units; together they are the total
   items: { name: string; unitPrice: number; quantity: number }[];
+  // the mark of the items the page is opened for (order_items_mark, db/05): the page carries it and
+  // its payment brings it back; an order whose items changed since does not take that money
+  itemsMark: string;
   // what the buyer pays for the delivery, part of the total, 0 when it is free or a pickup: a line
   // of its own on the page
   deliveryPrice: number;
@@ -258,6 +272,15 @@ export interface PaymentProvider extends Provider<PaymentProviderName> {
   // a dispute as it stands now, with the money it moved. Throws PAYMENT_PROVIDER_UNAVAILABLE when
   // the provider cannot be asked
   getDispute(disputeId: string): Promise<PaymentDispute>;
+
+  // a review of a payment as it stands now. Throws PAYMENT_PROVIDER_UNAVAILABLE when the provider
+  // cannot be asked
+  getPaymentReview(reviewId: string): Promise<PaymentReview>;
+
+  // the open review of a payment, none when nothing reviews it now: for a review that opened
+  // before the payment was recorded. Throws PAYMENT_PROVIDER_UNAVAILABLE when the provider cannot
+  // be asked
+  openReviewOf(paymentId: string): Promise<PaymentReview | null>;
 
   // puts a draft of the evidence on a dispute and never submits it: a person reads it at the
   // provider, adds to it and submits it. A refusal of the provider is an answer, the call does not

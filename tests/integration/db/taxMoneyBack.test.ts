@@ -16,6 +16,7 @@ import {
 } from '../../helpers/dbMoney.js';
 import { cartOf, confirm, pay } from '../../helpers/dbOrders.js';
 import { invoicedOrderOf, invoiceShopOf } from '../../helpers/dbTaxDocuments.js';
+import { publishContractIn, returnParcelIn, withdrawalStatementIn } from '../../helpers/returns.js';
 import {
   closeSessions,
   createProduct,
@@ -188,6 +189,41 @@ async function decided(
   );
   if (!outcome.ok) throw new Error(`decide_money_use refused: ${outcome.message}`);
 }
+
+// a refund made by hand that failed before root said what it was for, and root sent the money
+// another way (decision 21 of the check of the logic): what that money was for is still a decision,
+// so it gives no credit note until root makes it, and then one, of the decision
+describe('money sent another way for a refund by hand that failed undecided', () => {
+  it('gives no credit note before root decides, and one of the decision after', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const { orderId, items, paymentId } = await invoicedOrder(db);
+      await shipped(db, orderId);
+      const hand = await handRefundOf(db, paymentId, 10, 'pending');
+      await settledOf(db, null, hand.refundId, 'failed');
+      await asRoot(db);
+      const sent = await db.attempt(
+        `select cartlify.mark_payment_refund_outside(
+           $1::int, 'bank_transfer'::cartlify."OutsideMethod", 'To the account of the buyer.',
+           (now() at time zone 'UTC')::timestamp(3)
+         ) as result`,
+        hand.id,
+      );
+      if (!sent.ok) throw new Error(`mark_payment_refund_outside refused: ${sent.message}`);
+      const before = await docsOf(db, orderId);
+      await decided(db, hand.id, items[0]!, 1, 10);
+      return { before, after: await docsOf(db, orderId), lines: await linesOf(db, orderId) };
+    });
+
+    expect(result.before.map((d) => d.kind)).toEqual(['invoice']);
+    expect(result.after.map((d) => [d.kind, d.gross])).toEqual([
+      ['invoice', 25],
+      ['credit_note', -10],
+    ]);
+    expect(result.after[1]!.moneyLogId).toBe(
+      result.lines.find((l) => l.event === 'money.outside')!.id,
+    );
+  });
+});
 
 describe('a refund by hand a statement takes', () => {
   // 25 paid (20 of the socks, 5 of the delivery); 10 given back by hand, which root says was for one
@@ -438,6 +474,87 @@ describe('money that came back to the shop', () => {
   });
 });
 
+describe('money that came back after a decision', () => {
+  // 20 given back by hand: root first says 5 of it was for one unit (the rest a compensation), then
+  // that all of it was for the two units; the refund fails after that. What comes back is the tax
+  // of the decision in force (both units, 20), not of the first one (one unit, 5)
+  it('takes back the share of the decision in force of a refund by hand decided again', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const { orderId, items, paymentId } = await invoicedOrder(db);
+      await shipped(db, orderId);
+      const hand = await handRefundOf(db, paymentId, 20);
+      await decided(db, hand.id, items[0]!, 1, 5);
+      await decided(db, hand.id, items[0]!, 2, 20);
+      await settledOf(db, null, hand.refundId, 'failed');
+      return { lines: await linesOf(db, orderId) };
+    });
+
+    const back = result.lines.find((l) => l.event === 'money.refund_failed')!;
+    // the failure turns round every share the line had, each decision with its own; together: both
+    // units are sold again (20, not the 5 of the first decision), the delivery stays as it was
+    expect(sharesOf([back], 'item')).toBe(20);
+    expect(sharesOf([back], 'delivery')).toBe(0);
+  });
+
+  // a refund by hand root decided fails later: the tax comes back in the moment of the failure, the
+  // shares of the failure carry no time and no number of the decision (the report of the tax would
+  // put them into the period of the decision, a period that may be over)
+  it('gives the failure of a refund by hand decided before its own moment', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const { orderId, items, paymentId } = await invoicedOrder(db);
+      await shipped(db, orderId);
+      const hand = await handRefundOf(db, paymentId, 10);
+      await decided(db, hand.id, items[0]!, 1, 10);
+      await settledOf(db, null, hand.refundId, 'failed');
+      return { lines: await linesOf(db, orderId) };
+    });
+
+    const failed = result.lines.find((l) => l.event === 'money.refund_failed')!;
+    expect(failed.taxShares!.length).toBeGreaterThan(0);
+    for (const share of failed.taxShares!) {
+      expect(share).not.toHaveProperty('at');
+      expect(share).not.toHaveProperty('decision');
+      expect(share).not.toHaveProperty('reverses');
+    }
+    // the unit of the decision is sold again
+    expect(sharesOf([failed], 'item')).toBe(10);
+  });
+});
+
+describe('a correction of the delivery the buyer gave back', () => {
+  // the whole order back with its delivery; the buyer gives the 5 of the delivery back outside the
+  // app, written as 5 though 3 came: the correction takes the tax of the 2 back off
+  it('turns round the part of the tax of the delivery the correction moved', async () => {
+    const lines = await inRolledBackTx(async (db) => {
+      const { orderId, items } = await invoicedOrder(db);
+      await shipped(db, orderId);
+      const { returnId } = await statementBack(db, orderId, items[0]!, 2);
+      const transfer = await begun(db, admin.id, returnId);
+      await settledOf(db, transfer.key as string, `re_${randomUUID()}`, 'succeeded');
+      await asRoot(db);
+      const received = await db.attempt<{ result: { id: number } }>(
+        `select cartlify.record_money_received(
+           $1::int, '[]'::jsonb, 'bank_transfer'::cartlify."OutsideMethod", 'The delivery came back.',
+           (now() at time zone 'UTC')::timestamp(3), 5::numeric, null::numeric
+         ) as result`,
+        returnId,
+      );
+      if (!received.ok) throw new Error(`record_money_received refused: ${received.message}`);
+      const corrected = await db.attempt(
+        `select cartlify.correct_money_received($1::int, null::jsonb, 3::numeric, 'Only 3 came.') as result`,
+        received.rows[0]!.result.id,
+      );
+      if (!corrected.ok) throw new Error(`correct_money_received refused: ${corrected.message}`);
+      return linesOf(db, orderId);
+    });
+
+    const back = lines.find((l) => l.event === 'money.received')!;
+    const correction = lines.find((l) => l.event === 'money.correction')!;
+    expect(sharesOf([back], 'delivery')).toBe(5);
+    expect(sharesOf([correction], 'delivery')).toBe(-2);
+  });
+});
+
 describe('the shares of money that went back', () => {
   // 45 paid: 20 of each product and 5 of the delivery; 15 given back by hand (by what each had: 6.67,
   // 6.67, 1.66), which root says was no unit (a compensation); then all of the socks go back: 20,
@@ -469,6 +586,117 @@ describe('the shares of money that went back', () => {
     const [goods] = result;
     expect(goods!.amount).toBe(-20);
     expect(cents((goods!.taxShares ?? []).reduce((sum, s) => sum + s.gross, 0))).toBe(-20);
+  });
+});
+
+// the way back the buyer owes, taken off the money of a withdrawal (docs/taxes.md): the credit note
+// is of the sum that went to the buyer, the part the shop kept stays a sale with its tax (the line
+// of the deduction holds it), and no other document is made
+describe('a deduction for the way back', () => {
+  // a paid order of two units of the socks and a delivery of 5 under a contract that says the buyer
+  // pays the way back, sent and withdrawn from, its goods back on the shelf and a parcel back the
+  // shop paid 7 for
+  async function withdrawn(db: DbSession) {
+    await publishContractIn(db, root.id, 'buyer');
+    const { orderId, items } = await invoicedOrder(db);
+    const returnId = await withdrawalStatementIn(db, admin.id, orderId, items[0]!, 2);
+    await returnParcelIn(db, admin.id, returnId, 7);
+    await asAdmin(db);
+    const [row] = await db.rows<{ id: number }>(
+      'select id from cartlify.return_items where "returnId" = $1 order by id',
+      returnId,
+    );
+    const taken = await db.attempt(
+      `select 1 as done from cartlify.receive_return_items($1::int, $2::jsonb, '{"buyerPaid": 0}'::jsonb)`,
+      returnId,
+      JSON.stringify([{ itemId: row!.id, quantity: 2, goods: 'to_stock' }]),
+    );
+    if (!taken.ok) throw new Error(`receive_return_items refused: ${taken.message}`);
+    return { orderId, returnId };
+  }
+
+  // an admin gives the money of the statement back by a transfer, 5 of the way back taken off
+  async function transferred(db: DbSession, returnId: number) {
+    await asAdmin(db);
+    const begun = await db.attempt<{ done: { key: string; amount: string; deduction: string } }>(
+      `select cartlify.begin_return_refund($1::int, null::int[], null::jsonb, 5::numeric) as done`,
+      returnId,
+    );
+    if (!begun.ok) throw new Error(`begin_return_refund refused: ${begun.message}`);
+    return begun.rows[0]!.done;
+  }
+
+  // what the shop still sold of the order, by the shares of the tax of its money
+  const soldOf = (lines: Line[]) => cents(sharesOf(lines, 'item') + sharesOf(lines, 'delivery'));
+
+  it('lowers the credit note of a transfer to what went to the buyer', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const { orderId, returnId } = await withdrawn(db);
+      const transfer = await transferred(db, returnId);
+      await settledOf(db, transfer.key, `re_${randomUUID()}`, 'succeeded');
+      return { transfer, lines: await linesOf(db, orderId), docs: await docsOf(db, orderId) };
+    });
+
+    const sent = Number(result.transfer.amount);
+    expect(result.transfer.deduction).toBe('5.00');
+    expect(result.docs.map((d) => [d.kind, d.gross])).toEqual([
+      ['invoice', 25],
+      ['credit_note', -sent],
+    ]);
+    // the 5 of the way back is still a sale
+    expect(soldOf(result.lines)).toBe(cents(25 - sent));
+    const refund = result.lines.filter((l) => l.event === 'money.refund');
+    expect(refund.find((l) => l.part === 'deduction')!.taxShares).not.toBeNull();
+    // the credit note holds the tax the lines of the transfer hold
+    expect(result.docs[1]!.tax).toBe(
+      cents(refund.flatMap((l) => l.taxShares ?? []).reduce((sum, s) => sum + s.tax, 0)),
+    );
+  });
+
+  it('lowers the credit note of the money sent outside the app to what went to the buyer', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const { orderId, returnId } = await withdrawn(db);
+      await asRoot(db);
+      const outside = await db.attempt<{ done: { amount: string } }>(
+        `select cartlify.mark_return_refunded_outside(
+           $1::int, null::int[], 'bank_transfer'::cartlify."OutsideMethod", 'To the account of the buyer.',
+           (now() at time zone 'UTC')::timestamp(3), 5::numeric
+         ) as done`,
+        returnId,
+      );
+      if (!outside.ok) throw new Error(`mark_return_refunded_outside refused: ${outside.message}`);
+      return {
+        sent: Number(outside.rows[0]!.done.amount),
+        lines: await linesOf(db, orderId),
+        docs: await docsOf(db, orderId),
+      };
+    });
+
+    expect(result.docs.map((d) => [d.kind, d.gross])).toEqual([
+      ['invoice', 25],
+      ['credit_note', -result.sent],
+    ]);
+    expect(soldOf(result.lines)).toBe(cents(25 - result.sent));
+  });
+
+  it('is undone with the credit note when the transfer fails after it was sent', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const { orderId, returnId } = await withdrawn(db);
+      const transfer = await transferred(db, returnId);
+      const refundId = `re_${randomUUID()}`;
+      await settledOf(db, transfer.key, refundId, 'succeeded');
+      // the bank of the card sends the money back
+      await settledOf(db, transfer.key, refundId, 'failed');
+      return { transfer, lines: await linesOf(db, orderId), docs: await docsOf(db, orderId) };
+    });
+
+    const sent = Number(result.transfer.amount);
+    expect(result.docs.map((d) => [d.kind, d.gross])).toEqual([
+      ['invoice', 25],
+      ['credit_note', -sent],
+      ['invoice', sent],
+    ]);
+    expect(soldOf(result.lines)).toBe(25);
   });
 });
 

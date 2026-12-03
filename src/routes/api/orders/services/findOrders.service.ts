@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 
-import { prisma } from '@db/client.js';
+import { undoneTx, tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { toCsv, type CsvColumn } from '@helpers/csv.js';
 import { InternalError, isAppError } from '@utils/errors.js';
@@ -99,15 +99,17 @@ export async function findOrders(dto: FindOrdersDto): Promise<GetOrdersResponseD
   const orderBy = buildOrdersOrderBy(sortBy, sortDir);
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    // a read: the unconfirmed orders are shown fresh, and the transaction is undone
+    return await undoneTx(async (tx) => {
       // set rls session context
       await setUserContext(tx, { userId: actorId, role: actorRole });
 
       const baseWhere = whereOf(q, await parcelOrderIdsOf(tx, q));
       const where = cursorWhere ? { AND: [baseWhere, cursorWhere] } : baseWhere;
 
-      // unconfirmed orders of the user show current prices and no hidden variants, paid ones
-      // keep the prices they were paid with: a confirmed order never changes its items
+      // unconfirmed orders of the user show current prices and no hidden variants (nothing of it
+      // is kept: the confirmation brings an order there itself), paid ones keep the prices they
+      // were paid with: a confirmed order never changes its items
       if (actorRole === 'USER') await freshenUnconfirmedOrders(tx, Number(actorId));
 
       let rows;
@@ -292,7 +294,7 @@ export async function findOrdersCsv(
   const q = normalizeFindOrdersInput(dto);
 
   try {
-    const rows = await prisma.$transaction(async (tx) => {
+    const rows = await tx(async (tx) => {
       await setUserContext(tx, { userId: q.actorId, role: q.actorRole });
 
       const where = whereOf(q, await parcelOrderIdsOf(tx, q));

@@ -15,12 +15,37 @@ const chatThreadIdParamsSchema = {
   required: ['threadId'],
 } as const;
 
+// the last message the reader was shown: what came after it stays unread
+const chatThreadReadBodySchema = {
+  $id: 'chatThreadReadBodySchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    // a type list, not anyOf: with coerceTypes ajv would turn a null into 0 in the integer shape
+    upToMessageId: {
+      type: ['integer', 'null'],
+      minimum: 1,
+      maximum: MAX_ID,
+      description:
+        'The id of the last message of the chat the page showed: the messages up to it become ' +
+        'read, a message that came after it stays unread (CHAT_MESSAGE_NOT_FOUND for a message ' +
+        'of no such chat); null for a chat the page showed with no message, nothing becomes read.',
+    },
+  },
+  required: ['upToMessageId'],
+} as const;
+
 const adminChatThreadsQuerySchema = {
   $id: 'adminChatThreadsQuerySchema',
   type: 'object',
   additionalProperties: false,
   properties: {
-    page: { type: 'integer', minimum: 1, description: 'The page of the queue, from 1.' },
+    page: {
+      type: 'integer',
+      minimum: 1,
+      maximum: MAX_ID,
+      description: 'The page of the queue, from 1.',
+    },
     limit: {
       type: 'integer',
       minimum: 1,
@@ -31,8 +56,8 @@ const adminChatThreadsQuerySchema = {
       type: 'string',
       enum: ['waiting', 'active', 'unread', 'closed'],
       description:
-        'waiting (default): the chats no admin took yet whose customer described the problem, ' +
-        'the longest waiting first; active: every chat an admin took, read or not, the latest ' +
+        'waiting (default): the chats no admin answered yet whose customer described the problem, ' +
+        'read or not, the longest waiting first; active: every chat an admin answered, the latest ' +
         'first; unread: every chat with a message no admin has read, taken or not, the longest ' +
         'unread first; closed: the closed chats of the support, the latest closed first.',
     },
@@ -353,6 +378,7 @@ const closeChatThreadResponseSchema = {
 
 export const chatsDtoSchemas = [
   chatThreadIdParamsSchema,
+  chatThreadReadBodySchema,
   adminChatThreadsQuerySchema,
   closeChatThreadBodySchema,
   chatThreadItemSchema,

@@ -79,6 +79,21 @@ export default async function returnsRouter(app: FastifyInstance) {
     },
     returnsController.postMoneyReceived,
   );
+  // a sum of money the buyer gave back written wrong, corrected
+  app.post(
+    '/:returnId/money-received/:moneyLogId/correction',
+    {
+      preHandler: [
+        authGuard,
+        requireRole(['ADMIN', 'ROOT']),
+        requireMoneyManager,
+        validateId('returnId'),
+        validateId('moneyLogId'),
+      ],
+      schema: returnsSchema.postMoneyReceivedCorrectionSchema,
+    },
+    returnsController.postMoneyReceivedCorrection,
+  );
   app.post(
     '/:returnId/close',
     {

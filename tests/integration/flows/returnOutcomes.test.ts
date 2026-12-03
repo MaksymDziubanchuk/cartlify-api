@@ -93,7 +93,8 @@ async function withdrawn(units: number, name = 'Desk lamp', card?: string) {
     card ? { card } : {},
   );
   expect(
-    (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' })).statusCode,
+    (await j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' }))
+      .statusCode,
   ).toBe(200);
   const mails = watchMail();
   expect((await j.post(buyer, `/api/orders/${orderId}/withdrawal`)).statusCode).toBe(201);

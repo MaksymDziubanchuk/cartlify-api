@@ -76,8 +76,15 @@ function optionOf(rate: Rate, log: DeliveryLog): DeliveryOption | null {
   const carrierName = text(rate.carrier);
   const carrierService = text(rate.service);
   const connection = text(rate.carrier_id);
-  const price = typeof rate.rate === 'number' ? rate.rate : Number(text(rate.rate));
-  if (!carrierName || !carrierService || !connection || !Number.isFinite(price) || price < 0) {
+  // a price not told is no price: only a price of 0 told is a free delivery
+  const told = typeof rate.rate === 'number' ? String(rate.rate) : text(rate.rate);
+  const price = told === null ? NaN : Number(told);
+  if (!carrierName || !carrierService || !connection) return null;
+  if (!Number.isFinite(price) || price < 0) {
+    log.warn(
+      { carrier: carrierName },
+      'delivery provider: a price that is none, the carrier is left out',
+    );
     return null;
   }
 
@@ -264,12 +271,17 @@ export const shippyProProvider: DeliveryProvider = {
     if (!found) return null;
 
     const body = await callShippyPro('GetOrder', { OrderID: found.id });
-    const cost = Number(text(found.order.shipment_cost));
+    // a cost or a weight not told is unknown, never 0
+    const toldCost = text(found.order.shipment_cost);
+    const cost = toldCost === null ? NaN : Number(toldCost);
     const boxes = Array.isArray(found.order.parcels) ? found.order.parcels.length : 1;
     // the weights of its boxes, in kilograms; none told when a box has none
     const weights = (
       Array.isArray(found.order.parcels) ? (found.order.parcels as Record<string, unknown>[]) : []
-    ).map((box) => Number(text(box?.weight)));
+    ).map((box) => {
+      const kg = text(box?.weight);
+      return kg === null ? NaN : Number(kg);
+    });
     const weightGrams =
       weights.length && weights.every((kg) => Number.isFinite(kg) && kg >= 0)
         ? Math.round(weights.reduce((sum, kg) => sum + kg, 0) * 1000)
@@ -281,7 +293,7 @@ export const shippyProProvider: DeliveryProvider = {
       labelUrl: firstLabel(body.LabelURL) ?? https(found.order.label_pdf_url),
       boxes: boxesOf(null, Math.max(boxes, 1)),
       weightGrams,
-      cost: Number.isFinite(cost) && cost >= 0 ? roundMoney(cost) : 0,
+      cost: Number.isFinite(cost) && cost >= 0 ? roundMoney(cost) : null,
     };
   },
 

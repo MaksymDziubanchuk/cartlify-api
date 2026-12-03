@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { BadRequestError, InternalError, isAppError } from '@utils/errors.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
@@ -55,7 +55,7 @@ export async function listParties({
     : Prisma.empty;
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       // the products taken out of the catalog are counted too, which an admin reads
       await setUserContext(tx, { userId: actorId, role: actorRole });
 

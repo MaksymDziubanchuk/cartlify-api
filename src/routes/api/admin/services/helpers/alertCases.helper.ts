@@ -290,7 +290,7 @@ const CASES: Record<CaseKind, (window: AlertWindow) => Cases> = {
         and not exists (
           select 1 from cartlify.money_log l
           where l."orderShipmentId" = s.id and l.purpose = 'shipping'::cartlify."MoneyPurpose"
-            and l.event <> 'money.received'
+            and l.method is null
         )
         and s."shippedAt" < ${utcTime(window.before ?? new Date(0))}
     )`,

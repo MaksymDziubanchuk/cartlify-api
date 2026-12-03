@@ -7,7 +7,9 @@ import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
-import { asAdmin } from '../../../helpers/db.js';
+import { setAdminContext } from '@db/dbContext.service.js';
+
+import { asAdmin, testTx } from '../../../helpers/db.js';
 import {
   closeSessions,
   createProduct,
@@ -20,7 +22,13 @@ import {
 import { latePayment, moneyOfPayment, refundOf } from '../../../helpers/lateRefund.js';
 import { takeLogs } from '../../../helpers/logs.js';
 import { watchMail, type SentMail } from '../../../helpers/mail.js';
-import { placePaidOrder, placePaidOrderOf } from '../../../helpers/payments.js';
+import { deliveryBody, placeOrder } from '../../../helpers/orders.js';
+import {
+  openPaymentPage,
+  payPage,
+  placePaidOrder,
+  placePaidOrderOf,
+} from '../../../helpers/payments.js';
 import { returnFlows } from '../../../helpers/returnFlows.js';
 import {
   closeOpenSessions,
@@ -35,9 +43,11 @@ import {
   refundsOf,
   settleRefund,
   stripeEvent,
+  stripeWait,
   withStripeOutOfReach,
 } from '../../../helpers/stripe.js';
 import { journalsOf, stepOf } from '../../../helpers/returnLog.js';
+import { lockVariantRow } from '../../../helpers/variants.js';
 
 // The refunds made by hand in the dashboard of Stripe. Stripe tells
 // of them with the events of a refund without the key of the app (metadata.transfer): each is one
@@ -321,7 +331,75 @@ describe('a refund made by hand of a payment the order could not take (A)', () =
   });
 });
 
+// the shop gave the money back in the dashboard before its payment was recorded (its event came
+// first, or while the server was stopped): the event found no order, the payment reads it
+describe('a refund made by hand before the payment was recorded', () => {
+  it(
+    'cancels the order by a statement of the system once the payment comes',
+    async () => {
+      const buyer = await newBuyer();
+      const product = await createProduct({ price: 10, stock: 10 });
+      products.push(product);
+      const orderId = await placeOrder(app, csrf, buyer, product, 'waiting', 2);
+      const sessionId = await openPaymentPage(app, csrf, buyer, orderId);
+      const { paymentId, event } = await payPage(sessionId);
+      const byHand = await refundAtStripe(paymentId);
+      const early = await deliver(app, await stripeEvent('refund.created', byHand.id));
+      expect(early.json()).toEqual({ received: true, skipped: 'NOT_AN_ORDER' });
+      takeLogs({ msg: 'stripe event was skipped' });
+      const mails = watchMail();
+
+      expect((await deliver(app, event)).statusCode).toBe(200);
+
+      expect(await orderOf(orderId)).toMatchObject({ status: 'cancelled', holds: [] });
+      expect(await statementsOf(orderId)).toEqual([
+        expect.objectContaining({ source: 'system', reason: 'provider_refund' }),
+      ]);
+      expect(await handLineOf(paymentId, byHand.id)).toMatchObject({
+        purpose: 'hand',
+        amount: '-20.00',
+        state: 'sent',
+      });
+      const subjects = mailsTo(mails, buyer.email).map((mail) => mail.subject);
+      expect(subjects).toEqual(
+        expect.arrayContaining([expect.stringContaining(`Order #${orderId} is paid`)]),
+      );
+      expect(mailsTo(mails, buyer.email, CANCELLED_SUBJECT)).toHaveLength(1);
+    },
+    stripeWait,
+  );
+});
+
 describe('a refund made by hand of all of an order that was not sent (B)', () => {
+  // the cancel gives the goods back to the stock and waits for the row of the variant another
+  // transaction holds: the database is too busy, the event comes again
+  it(
+    'cancels the order when the event comes again after the database was too busy for the cancel',
+    async () => {
+      const order = await paidOrder();
+      const byHand = await refundAtStripe(order.paymentId);
+      const event = await stripeEvent('refund.created', byHand.id);
+      const mails = watchMail();
+
+      await testTx(
+        async (tx) => {
+          await setAdminContext(tx);
+          await lockVariantRow(tx, order.product.variantId);
+          await deliver(app, event);
+        },
+        { timeout: 25_000 },
+      );
+      expect((await deliver(app, event)).statusCode).toBe(200);
+
+      expect(await orderOf(order.orderId)).toMatchObject({ status: 'cancelled', holds: [] });
+      expect(await statementsOf(order.orderId)).toEqual([
+        expect.objectContaining({ source: 'system', reason: 'provider_refund' }),
+      ]);
+      expect(mailsTo(mails, order.buyer.email, CANCELLED_SUBJECT)).toHaveLength(1);
+    },
+    stripeWait,
+  );
+
   it('cancels the order by a statement of the system that takes the refund as money sent, and mails the buyer', async () => {
     const order = await paidOrder();
     const stockBefore = (await stockOf(order.product))!.stock;
@@ -773,6 +851,42 @@ describe('a refund made by hand of an order that was sent, with nothing waiting 
     expect(res.statusCode).toBe(200);
     expect(await refundsListOf(`state=unassigned&orderId=${order.orderId}`)).toEqual([]);
     expect(mails).toEqual([]);
+  });
+});
+
+// a pickup ready at the shop is held as an order that waits (answer 46 of the check of the logic):
+// money of all of the payment given back by hand is root's to decide, and the buyer does not get the
+// goods until then
+describe('a refund made by hand of all of a pickup ready at the shop', () => {
+  it('is for root to decide, and the pickup is not handed over until then', async () => {
+    const buyer = await newBuyer();
+    const product = await createProduct({ price: 10, stock: 10 });
+    products.push(product);
+    const { address: _address, ...person } = deliveryBody;
+    const order = await placePaidOrder(app, csrf, buyer, product, {
+      quantity: 2,
+      stage: 'shipped',
+      delivery: { ...person, method: 'pickup' },
+    });
+
+    const byHand = await refundByHand(order.paymentId);
+
+    const line = await handLineOf(order.paymentId, byHand.id);
+    expect(await refundsListOf(`state=unassigned&orderId=${order.orderId}`)).toEqual([
+      expect.objectContaining({ id: line.id }),
+    ]);
+    const handedOver = await app.inject({
+      method: 'PATCH',
+      url: `/api/orders/${order.orderId}/status`,
+      headers: withCsrf(csrf, accessCookie(admin)),
+      payload: { from: 'shipped', status: 'delivered' },
+    });
+    expect(handedOver.statusCode).toBe(409);
+    expect(handedOver.json()).toMatchObject({
+      errorCode: 'ORDER_ON_HOLD',
+      details: { orderId: order.orderId, holds: ['hand_refund'] },
+    });
+    expect(await orderOf(order.orderId)).toMatchObject({ status: 'shipped' });
   });
 });
 

@@ -15,7 +15,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { watchMail } from '../../../helpers/mail.js';
-import { placeOrder } from '../../../helpers/orders.js';
+import { placeOrder, seenStatusOf } from '../../../helpers/orders.js';
 
 // reviews a buyer can trust: each says whether its author bought the product (verifiedPurchase:
 // a paid order of it, shipped or delivered too, not cancelled), the list sorts by the newest, the
@@ -565,7 +565,7 @@ describe('the mail of a delivered order', () => {
       method: 'PATCH',
       url: `/api/orders/${orderId}/status`,
       headers: withCsrf(csrf, accessCookie(admin)),
-      payload: { status: 'delivered' },
+      payload: { from: await seenStatusOf(orderId), status: 'delivered' },
     });
 
     expect(res.statusCode).toBe(200);

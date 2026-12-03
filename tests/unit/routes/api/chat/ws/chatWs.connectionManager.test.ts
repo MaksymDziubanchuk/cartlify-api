@@ -30,6 +30,8 @@ describe('chatWsConnectionManager', () => {
       // the address the socket was opened from: none when the request has none
       ip: null,
       locale: null,
+      // the session of the access token it was opened with: none for a guest
+      sessionId: null,
       joinedThreads: new Set(),
       // the counts of what it sends, against the limits of a socket (chatWs.limits.ts)
       limits: expect.anything(),
@@ -86,18 +88,18 @@ describe('chatWsConnectionManager', () => {
     manager.joinThread(idA, 'thread-1');
     manager.joinThread(idB, 'thread-1');
 
-    expect(manager.getThreadSockets('thread-1')).toEqual([a, b]);
+    expect(manager.getThreadAudience('thread-1').map((one) => one.socket)).toEqual([a, b]);
     expect(manager.getContext(idA)?.joinedThreads).toEqual(new Set(['thread-1']));
   });
 
   it('has no sockets for a thread nobody joined', () => {
-    expect(manager.getThreadSockets('thread-x')).toEqual([]);
+    expect(manager.getThreadAudience('thread-x').map((one) => one.socket)).toEqual([]);
   });
 
   it('ignores a join from a socket that is not registered', () => {
     manager.joinThread('missing', 'thread-1');
 
-    expect(manager.getThreadSockets('thread-1')).toEqual([]);
+    expect(manager.getThreadAudience('thread-1').map((one) => one.socket)).toEqual([]);
   });
 
   it('removes a socket from one thread and keeps it in the others', () => {
@@ -108,8 +110,8 @@ describe('chatWsConnectionManager', () => {
     manager.joinThread(id, 'thread-2');
     manager.leaveThread(id, 'thread-1');
 
-    expect(manager.getThreadSockets('thread-1')).toEqual([]);
-    expect(manager.getThreadSockets('thread-2')).toEqual([ws]);
+    expect(manager.getThreadAudience('thread-1').map((one) => one.socket)).toEqual([]);
+    expect(manager.getThreadAudience('thread-2').map((one) => one.socket)).toEqual([ws]);
     expect(manager.getContext(id)?.joinedThreads).toEqual(new Set(['thread-2']));
   });
 
@@ -122,7 +124,7 @@ describe('chatWsConnectionManager', () => {
 
     expect(manager.getSocket(id)).toBeNull();
     expect(manager.getContext(id)).toBeNull();
-    expect(manager.getThreadSockets('thread-1')).toEqual([]);
+    expect(manager.getThreadAudience('thread-1').map((one) => one.socket)).toEqual([]);
     expect(manager.getAdminSockets()).toEqual([]);
   });
 
@@ -132,6 +134,22 @@ describe('chatWsConnectionManager', () => {
     manager.remove(id);
 
     expect(() => manager.remove(id)).not.toThrow();
+  });
+
+  // root took the role away or the account was deleted: every socket of it, two tabs too, no other
+  it('closes every socket of an account with the code of a session to renew, and no other', () => {
+    const close = jest.fn();
+    const other = jest.fn();
+    const closing = (fn: typeof close) => ({ close: fn }) as unknown as WebSocket;
+    manager.add({ socket: closing(close), actorId: 3, actorRole: 'ADMIN', sessionId: 's-1' });
+    manager.add({ socket: closing(close), actorId: 3, actorRole: 'ADMIN', sessionId: 's-2' });
+    manager.add({ socket: closing(other), actorId: 4, actorRole: 'ADMIN', sessionId: 's-3' });
+
+    manager.closeActor(3, 'ROLE_CHANGED');
+
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(close).toHaveBeenCalledWith(4401, 'ROLE_CHANGED');
+    expect(other).not.toHaveBeenCalled();
   });
 
   it('detaches every socket from a removed thread but keeps the connections', () => {
@@ -144,7 +162,7 @@ describe('chatWsConnectionManager', () => {
     manager.joinThread(idB, 'thread-1');
     manager.removeThread('thread-1');
 
-    expect(manager.getThreadSockets('thread-1')).toEqual([]);
+    expect(manager.getThreadAudience('thread-1').map((one) => one.socket)).toEqual([]);
     expect(manager.getContext(idA)?.joinedThreads).toEqual(new Set(['thread-2']));
     expect(manager.getContext(idB)?.joinedThreads).toEqual(new Set());
     expect(manager.getSocket(idA)).toBe(a);

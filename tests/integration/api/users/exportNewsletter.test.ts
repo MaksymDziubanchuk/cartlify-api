@@ -332,6 +332,20 @@ describe('the export of another person, for root', () => {
     );
   });
 
+  // the address goes free with the deletion: a new account on it is another person, and the
+  // subscription the deletion ended (its journal: the address, the browser) is not its data
+  it('gives a new account on the address of a deleted one nothing of what the deletion ended', async () => {
+    const gone = await newUser();
+    await arrange({ email: gone.email, source: 'form', locale: 'es' });
+    await deleteByRoot(gone.id);
+    const next = await newUser({ email: gone.email });
+
+    const res = await exportByRoot(next.id);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().newsletterSubscriptions).toEqual([]);
+  });
+
   it('gives root an empty list for a deleted account that never subscribed, with no refusal', async () => {
     const user = await newUser();
     await deleteByRoot(user.id);

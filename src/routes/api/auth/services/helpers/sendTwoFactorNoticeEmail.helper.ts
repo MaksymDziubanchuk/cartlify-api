@@ -20,9 +20,9 @@ export type SendTwoFactorNoticeEmailArgs = {
   locale?: string | null;
 };
 
-// tells the owner that the second step of the login was reset, or that a recovery code let a login
-// in: a person who did not do it learns of it. The mail goes after the commit, and a failure of the
-// mail is only logged, the login or the reset stands
+// tells the owner that the second step of the login was set up, moved to a new app or reset, or
+// that a recovery code let a login in: a person who did not do it learns of it. The mail goes after
+// the commit, and a failure of the mail is only logged, the step stands
 export async function sendTwoFactorNoticeEmail(
   args: SendTwoFactorNoticeEmailArgs,
   log: FastifyBaseLogger,

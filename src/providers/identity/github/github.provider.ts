@@ -1,3 +1,4 @@
+import env from '@config/env.js';
 import { BadRequestError } from '@utils/errors.js';
 
 import { pictureAddressOf } from '../picture.js';
@@ -23,6 +24,7 @@ export const githubProvider: IdentityProvider = {
   label: 'GitHub',
   authProvider: 'GITHUB',
 
+  enabled: () => Boolean(env.GITHUB_CLIENT_ID),
   startUrl: buildGithubAuthUrl,
   readState: verifyGithubOAuthState,
 

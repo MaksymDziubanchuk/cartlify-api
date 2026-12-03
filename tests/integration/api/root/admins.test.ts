@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
+import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
+
+import { chatWsConnectionManager } from '@routes/api/chat/ws/chatWs.connectionManager.js';
 
 import { accessCookie, refreshWith, signIn } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
@@ -80,7 +82,7 @@ describe('GET /api/root/admins', () => {
 
     const items = [
       ...(await adminsListed(working.email)),
-      ...(await adminsListed(`deleted+${gone.id}+`)),
+      ...(await adminsListed(`deleted+${gone.id}@`)),
     ];
 
     expect(items.find((item) => item.id === working.id)).toMatchObject({ deletedAt: null });
@@ -105,11 +107,34 @@ describe('POST /api/root/admins', () => {
 
 // a session holds the role it was opened with: a new role takes a new login
 describe('the sessions of a person whose role changes', () => {
+  // the access token of a customer root has just made an admin still says USER: the account it
+  // would delete is an admin's
+  it('refuses the deletion of the own account with the access token of the old role', async () => {
+    const user = await newUser();
+    const oldCookie = accessCookie(user);
+    await promote(user.id);
+
+    const res = await app.inject({
+      method: 'DELETE',
+      url: '/api/users/me',
+      headers: withCsrf(csrf, oldCookie),
+      payload: { password: user.password },
+    });
+
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toMatchObject({ errorCode: 'ACCESS_TOKEN_EXPIRED' });
+    expect(await roleOf(user.id)).toBe('ADMIN');
+  });
+
   it('end when root makes the person an admin', async () => {
     const user = await newUser();
     const session = await signIn(app, csrf, user);
+    const closed = jest.spyOn(chatWsConnectionManager, 'closeActor');
 
     expect((await promote(user.id)).statusCode).toBe(201);
+    // the chat socket of the buyer closes: it connects again as the admin
+    expect(closed).toHaveBeenCalledWith(user.id, 'ROLE_CHANGED');
+    closed.mockRestore();
 
     const res = await refreshWith(app, csrf, session.refreshToken);
     expect(res.statusCode).toBe(401);
@@ -220,6 +245,11 @@ describe('the admins of root', () => {
   it.each([
     ['an admin already', () => newUser({ role: 'ADMIN' }), 'USER_ALREADY_ADMIN'],
     ['root', () => newUser({ role: 'ROOT' }), 'USER_IS_ROOT'],
+    [
+      'an account whose email is not verified',
+      () => newUser({ isVerified: false }),
+      'USER_NOT_VERIFIED',
+    ],
   ])('refuses to make %s an admin and changes nothing', async (_case, target, errorCode) => {
     const user = await target();
 

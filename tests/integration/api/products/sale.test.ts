@@ -405,22 +405,22 @@ describe('PATCH /api/products/:productId/sale', () => {
     });
   });
 
-  // done already: nothing is written and the admin is told so
-  it('refuses to take off a sale a variant does not have', async () => {
+  // nothing to do: nothing is written, the answer names each variant unchanged (the route of
+  // many sales answers the same way)
+  it('takes off no sale a variant does not have, and writes nothing', async () => {
     const product = await newProduct(20);
 
     const res = await patchSale(product.id, { sale: null });
 
-    expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({
-      errorCode: 'PRODUCT_SALE_ALREADY_REMOVED',
-      details: { variantIds: [product.variantId] },
-    });
+    expect(res.statusCode).toBe(200);
+    expect(
+      res.json().variants.map((v: { id: number; status: string }) => [v.id, v.status]),
+    ).toEqual([product.variantId].map((id: number) => [id, 'unchanged']));
     expect(await priceLogOf(product.variantId)).toEqual([]);
     expect(await variantAuditOf(product.variantId)).toEqual([]);
   });
 
-  it('refuses to take off a sale twice', async () => {
+  it('takes a sale off once, the second request changes nothing', async () => {
     const product = await newProduct(20);
     const endsAt = inMs(DAY);
     await patchSale(product.id, { sale: { percent: 25, endsAt } });
@@ -428,8 +428,10 @@ describe('PATCH /api/products/:productId/sale', () => {
 
     const res = await patchSale(product.id, { sale: null });
 
-    expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({ errorCode: 'PRODUCT_SALE_ALREADY_REMOVED' });
+    expect(res.statusCode).toBe(200);
+    expect(
+      res.json().variants.map((v: { id: number; status: string }) => [v.id, v.status]),
+    ).toEqual([product.variantId].map((id: number) => [id, 'unchanged']));
     expect(await priceLogOf(product.variantId)).toHaveLength(2);
     expect(await variantAuditOf(product.variantId)).toHaveLength(2);
   });
@@ -438,18 +440,17 @@ describe('PATCH /api/products/:productId/sale', () => {
   it.each([
     ['the same discount', { percent: 25 }],
     ['another discount that comes to the same sale price', { amount: 5 }],
-  ])('refuses the sale that is on already: %s', async (_case, discount) => {
+  ])('leaves the sale that is on already as it is: %s', async (_case, discount) => {
     const product = await newProduct(20);
     const endsAt = inMs(DAY);
     await patchSale(product.id, { sale: { percent: 25, endsAt } });
 
     const res = await patchSale(product.id, { sale: { ...discount, endsAt } });
 
-    expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({
-      errorCode: 'PRODUCT_SALE_ALREADY_SET',
-      details: { variantIds: [product.variantId] },
-    });
+    expect(res.statusCode).toBe(200);
+    expect(
+      res.json().variants.map((v: { id: number; status: string }) => [v.id, v.status]),
+    ).toEqual([product.variantId].map((id: number) => [id, 'unchanged']));
     expect(await priceLogOf(product.variantId)).toEqual([
       saleStart({ percent: 25 }, 20, 15, endsAt),
     ]);
@@ -715,18 +716,17 @@ describe('PATCH /api/products/:productId/sale for the variants of a product', ()
     expect(await priceLogOf(variantIds[1]!)).toHaveLength(1);
   });
 
-  it('is done already, 409 with nothing written, when every variant has the same sale', async () => {
+  it('writes nothing and names every variant unchanged when each has the same sale', async () => {
     const { product, variantIds } = await newProductOfThree();
     const endsAt = inMs(DAY);
     await patchSale(product.id, { sale: { percent: 25, endsAt } });
 
     const res = await patchSale(product.id, { sale: { percent: 25, endsAt } });
 
-    expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({
-      errorCode: 'PRODUCT_SALE_ALREADY_SET',
-      details: { variantIds },
-    });
+    expect(res.statusCode).toBe(200);
+    expect(
+      res.json().variants.map((v: { id: number; status: string }) => [v.id, v.status]),
+    ).toEqual(variantIds.map((id: number) => [id, 'unchanged']));
     for (const id of variantIds) expect(await priceLogOf(id)).toHaveLength(1);
   });
 
@@ -767,16 +767,15 @@ describe('PATCH /api/products/:productId/sale for the variants of a product', ()
     expect((await saleRowOf(variantIds[1]!)).salePrice).toBeNull();
   });
 
-  it('is done already, 409, when no variant has a sale to take off', async () => {
+  it('names every variant unchanged when none has a sale to take off', async () => {
     const { product, variantIds } = await newProductOfThree();
 
     const res = await patchSale(product.id, { sale: null });
 
-    expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({
-      errorCode: 'PRODUCT_SALE_ALREADY_REMOVED',
-      details: { variantIds },
-    });
+    expect(res.statusCode).toBe(200);
+    expect(
+      res.json().variants.map((v: { id: number; status: string }) => [v.id, v.status]),
+    ).toEqual(variantIds.map((id: number) => [id, 'unchanged']));
   });
 
   it('answers 404 for a variant of another product and names it', async () => {
@@ -1160,13 +1159,15 @@ describe('a sale past its end', () => {
   });
 
   // a sale that is over is no sale: there is nothing to take off, its fields stay in the row
-  it('refuses to take off a sale that is over and writes nothing', async () => {
+  it('takes off no sale that is over and writes nothing', async () => {
     const before = await saleRowOf(takenOff.variantId);
 
     const res = await patchSale(takenOff.id, { sale: null });
 
-    expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({ errorCode: 'PRODUCT_SALE_ALREADY_REMOVED' });
+    expect(res.statusCode).toBe(200);
+    expect(
+      res.json().variants.map((v: { id: number; status: string }) => [v.id, v.status]),
+    ).toEqual([takenOff.variantId].map((id: number) => [id, 'unchanged']));
     expect(await saleRowOf(takenOff.variantId)).toEqual(before);
     expect(await priceLogOf(takenOff.variantId)).toEqual([]);
     expect(await variantAuditOf(takenOff.variantId)).toEqual([]);

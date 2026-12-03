@@ -1,6 +1,6 @@
 import { Prisma, type LegalDocumentKind as DbKind } from '@prisma/client';
 
-import { getPgMessage, prisma } from '@db/client.js';
+import { getPgMessage, tx } from '@db/client.js';
 import { ConflictError } from '@utils/errors.js';
 
 import { MAX_ID } from '@schemas/idPathParam.js';
@@ -253,9 +253,7 @@ export async function recordConsents(
   } catch (err) {
     if (String(getPgMessage(err) ?? '').includes('LEGAL_DOCUMENT_NOT_CURRENT')) {
       // the transaction stopped with the refusal: the versions in force are read outside it
-      throw outdatedVersions(
-        versionsOf(await prisma.$transaction((tx) => currentConsentDocuments(tx))),
-      );
+      throw outdatedVersions(versionsOf(await tx((tx) => currentConsentDocuments(tx))));
     }
     throw err;
   }

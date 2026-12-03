@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { decimalToNumber } from '@helpers/safeNormalizer.js';
 import { itemNameOf } from '@routes/api/orders/services/helpers/itemName.helper.js';
@@ -20,7 +20,7 @@ import {
 export const cents = (value: number) => Math.round(value * 100);
 
 export async function loadStatement(returnId: number) {
-  return prisma.$transaction(async (tx) => {
+  return tx(async (tx) => {
     await setAdminContext(tx);
 
     // a query reads at most two relations side by side, so the rows and the buyer are read apart

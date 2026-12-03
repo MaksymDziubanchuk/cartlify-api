@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import type { AuditChange } from '@db/adminAudit.helper.js';
 import type { AccountEvent, WrittenEvent } from '@config/journalEvents.js';
@@ -43,7 +43,7 @@ export async function writeFailedLogin(
   failed: { userId: number; event: 'login.failed_password' | 'two_factor.failed_code' } | 'unknown',
   request: { ip?: string | null | undefined; userAgent?: string | null | undefined },
 ): Promise<void> {
-  await prisma.$transaction(async (tx) => {
+  await tx(async (tx) => {
     // the system writes it: nobody is signed in, and the guest may have no id
     await setAdminContext(tx);
 

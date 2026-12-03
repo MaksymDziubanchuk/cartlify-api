@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { accessCookie } from './actors.js';
 import { withCsrf, type Csrf } from './csrf.js';
 import { createUser, type TestUser } from './factories.js';
-import { payOrder } from './orders.js';
+import { payOrder, seenItemsTotal } from './orders.js';
 import { steadyCarrierChoice } from './shippyPro.js';
 
 import type { ShopSettingsValues } from '@config/shopSettings.js';
@@ -118,6 +118,7 @@ export async function carrierOrder(
     headers,
     payload: {
       orderId,
+      expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
       expectedDeliveryPrice: line.price,
       delivery: {
         method: 'carrier',

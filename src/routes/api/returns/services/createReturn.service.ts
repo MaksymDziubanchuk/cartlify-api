@@ -23,11 +23,14 @@ import type { CreateReturnDto, ReturnDto } from 'types/dto/returns.dto.js';
 // the withdrawal (a defect, a wrong item, damage, goodwill, a cancel by the shop). The database makes
 // it and checks all of it (create_return, db/05); the name and the email the answers go to are the
 // buyer's. The buyer is mailed that the shop registered a return, once the statement is kept.
-// The reasons shop_cancel (a paid order that was not sent) and refused (a parcel the buyer refused)
-// are the cancels of the order: shop_cancel takes the goods back to the stock and cancels the order
-// in the database, and its money goes back at once, in the three steps of a refund; a refusal waits
-// for the parcel and then for its money. A refund that cannot be started is logged and the card
-// answers with the rows waiting: the admin gives the money back by hand
+// The reasons shop_cancel (a paid order that was not sent, or the units still on the shelf of one the
+// carrier took a part of) and refused (a parcel the buyer refused) are the cancels of the order:
+// shop_cancel takes the goods back to the stock and cancels the order in the database when it is
+// all of it; a refusal waits for the parcel and then for its money. Any statement whose goods are on
+// the shelf (a paid order not sent, a pickup not collected) takes them back at once, whatever its
+// basis and reason, and its money goes back at once, in the three steps of a refund. A refund that
+// cannot be started is logged and the card answers with the rows waiting: the admin gives the money
+// back by hand
 export async function createReturn({
   actorId,
   actorRole,
@@ -51,6 +54,8 @@ export async function createReturn({
   let card: ReturnDto;
   // what the statement moved the order to by its parcels, mailed after the commit
   let settled = null as { shipped: boolean; delivered: boolean } | null;
+  // the goods were on the shelf and came back at once: nothing of the statement waits for them
+  let atOnce = false;
   try {
     card = await tx(async (db) => {
       await setUserContext(db, { userId: actorId, role: actorRole });
@@ -83,6 +88,9 @@ export async function createReturn({
         ) as id
       `);
       if (!made) throw new InternalError({ reason: 'RETURN_NOT_MADE' });
+
+      atOnce =
+        (await db.orderReturnItem.count({ where: { returnId: made.id, goods: 'expected' } })) === 0;
 
       // a statement that holds the units of a parcel lost or back at the shop lets the order of a
       // carrier be delivered by the parcels that reached the buyer: no event of the carrier comes
@@ -125,8 +133,8 @@ export async function createReturn({
   if (settled?.shipped) await sendOrderStatusEmail(orderId, 'shipped', log);
   if (settled?.delivered) await sendOrderStatusEmail(orderId, 'delivered', log);
 
-  // the cancel of a paid order gives the money back at once
-  if (reason === 'shop_cancel') {
+  // the goods came back at once: their money goes back at once
+  if (atOnce) {
     try {
       return await refundReturn({ actorId, actorRole, returnId: card.id, log });
     } catch (err) {

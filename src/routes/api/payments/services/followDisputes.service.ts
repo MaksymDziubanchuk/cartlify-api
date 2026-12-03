@@ -305,12 +305,18 @@ async function afterLost(
 // the days after its end that a dispute is still looked at for the money of its statements
 const ENDED_DAYS = 30;
 
+// an open dispute not read for this long is read again: an event of its end may have been lost
+const RESYNC_HOURS = 24;
+
 // Follows the disputes whose step did not finish when their event came (moneyRefund.worker.ts): open
-// without a draft and with nothing submitted, lost on an order not sent that is still paid, ended
+// without a draft and with nothing submitted, open and not read for a day (an event of its end may
+// have been lost), lost on an order not sent that is still paid and has units the system can cancel,
+// ended
 // with a statement of the order whose money goes by itself and waits (after a lost one, once the
 // money of the bank has its decision). Each is read from the provider
 // and followed as the webhook follows it; one that cannot be followed now is logged and left for the
-// next run. Returns how many were followed. paymentId limits the run (the tests)
+// next run; the one read longest ago goes first, so one that keeps failing stops no other. Returns
+// how many were followed. paymentId limits the run (the tests)
 export async function followDisputes(
   log: WorkerLogger,
   opts: { limit?: number; paymentId?: string } = {},
@@ -328,11 +334,24 @@ export async function followDisputes(
           (d.status not in ('warning_closed', 'won', 'lost', 'prevented')
             and d."draftedAt" is null and d."submissionCount" = 0)
           or (
+            d.status not in ('warning_closed', 'won', 'lost', 'prevented')
+            and d."updatedAt" < (now() at time zone 'utc') - make_interval(hours => ${RESYNC_HOURS}::int)
+          )
+          or (
             d.status = 'lost' and o.status = 'paid'::cartlify."OrderStatus"
             and not exists (
               select 1 from cartlify.order_shipments as s
               where s."orderId" = o.id and s."returnId" is null and s."rolledBackAt" is null
                 and s.state not in ('created', 'void_pending', 'voided')
+            )
+            -- the cancel of the system takes the units in no statement: with none it waits for them
+            and exists (
+              select 1 from cartlify.order_items as oi
+              where oi."orderId" = o.id
+                and oi.quantity > coalesce((
+                  select sum(i.quantity) from cartlify.return_items as i
+                  where i."orderItemId" = oi.id and i.money <> 'refused'::cartlify."ReturnMoney"
+                ), 0)
             )
           )
           or (
@@ -354,7 +373,7 @@ export async function followDisputes(
             ))
           )
         )
-      order by d.id
+      order by d."updatedAt", d.id
       limit ${limit}
     `);
   });

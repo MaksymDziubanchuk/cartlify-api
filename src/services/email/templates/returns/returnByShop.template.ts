@@ -31,6 +31,9 @@ export type ReturnByShopTemplateArgs = {
   shippingPaidBy?: 'buyer' | 'shop' | null;
   // the words of the admin
   description?: string | null;
+  // the goods came back to the shelf at once (the order was not sent): nothing to send back, the
+  // money follows
+  beforeShipment?: boolean;
   // the moment the statement states
   statedAt: Date;
   // where the buyer writes with a question: the address the shop answers from
@@ -79,7 +82,7 @@ export function buildReturnByShopTemplate(args: ReturnByShopTemplateArgs): {
 
   // what comes next: the money for goods the buyer does not have, or the goods first
   const amount = moneyFormat(locale, args.currency).format(Number(args.amount));
-  const moneyFollows = MONEY_FOLLOWS.includes(args.reason ?? '');
+  const moneyFollows = args.beforeShipment === true || MONEY_FOLLOWS.includes(args.reason ?? '');
   const address = args.returnAddress?.trim() || '';
 
   const values = {

@@ -1,7 +1,7 @@
 import { t } from '@config/i18n.js';
 import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { failureOf } from '@helpers/failureOf.js';
 import { mailLocaleOf } from '@helpers/locale.js';
@@ -307,7 +307,7 @@ export async function sendReturnSentBackEmail(
       log.warn({ returnId }, 'return mail skipped: the statement is gone');
       return;
     }
-    const parcel = await prisma.$transaction(async (tx) => {
+    const parcel = await tx(async (tx) => {
       await setAdminContext(tx);
       return tx.orderShipment.findUnique({
         where: { id: shipmentId },

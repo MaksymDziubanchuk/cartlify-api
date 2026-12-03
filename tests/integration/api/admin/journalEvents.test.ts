@@ -16,7 +16,7 @@ import {
   uniqueTag,
   type TestUser,
 } from '../../../helpers/factories.js';
-import { deliveryBody, placeOrder } from '../../../helpers/orders.js';
+import { deliveryBody, placeOrder, seenStatusOf } from '../../../helpers/orders.js';
 import { placePaidOrder } from '../../../helpers/payments.js';
 import { createProductForm } from '../../../helpers/productForm.js';
 
@@ -345,8 +345,12 @@ describe('the events of the lines of an order', () => {
       delivery,
     );
 
-  const step = (orderId: number, status: string, extra: object = {}) =>
-    send('PATCH', `/api/orders/${orderId}/status`, { status, ...extra });
+  const step = async (orderId: number, status: string, extra: object = {}) =>
+    send('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
+      status,
+      ...extra,
+    });
 
   it('names the steps of shipping and the steps back, one at a time', async () => {
     const orderId = await paid();
@@ -389,15 +393,18 @@ describe('the events of the lines of an order', () => {
 
     const shipped = await send('POST', '/api/orders/status', {
       status: 'shipped',
-      orders: [{ orderId: first }, { orderId: second }],
+      orders: [
+        { orderId: first, from: await seenStatusOf(first) },
+        { orderId: second, from: await seenStatusOf(second) },
+      ],
     });
     const delivered = await send('POST', '/api/orders/status', {
       status: 'delivered',
-      orders: [{ orderId: first }],
+      orders: [{ orderId: first, from: await seenStatusOf(first) }],
     });
     const back = await send('POST', '/api/orders/status', {
       status: 'paid',
-      orders: [{ orderId: second }],
+      orders: [{ orderId: second, from: await seenStatusOf(second) }],
     });
 
     expect(shipped.statusCode).toBe(200);

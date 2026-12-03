@@ -923,7 +923,7 @@ describeMock('a dispute of an order a carrier took a parcel of', () => {
     const paymentId = await payByCard(Math.round(Number(total) * 100));
     const paid = await asAdmin(
       (tx) => tx.$queryRaw<{ result: string }[]>`
-        select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${paymentId}, ${total}::numeric) as result
+        select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${paymentId}, ${total}::numeric, 'eur', cartlify.order_items_mark(${orderId}::int)) as result
       `,
     );
     expect(paid[0]?.result).toBe('PAID');

@@ -39,6 +39,8 @@ const columns = (patch: Partial<PaymentsColumns> = {}): PaymentsColumns => ({
   compensations_given: dec('0'),
   received_buyers: dec('0'),
   received_carriers: dec('0'),
+  received_buyers_corrected: dec('0'),
+  received_carriers_corrected: dec('0'),
   // the 5 of the bank a statement used went to the goods: the report by product has them
   dispute_goods: dec('5.00'),
   dispute_delivery_used: dec('0'),
@@ -62,6 +64,8 @@ const NONE: PaymentsColumns = {
   compensations_given: zero,
   received_buyers: zero,
   received_carriers: zero,
+  received_buyers_corrected: zero,
+  received_carriers_corrected: zero,
   dispute_goods: zero,
   dispute_delivery_used: zero,
   hand_delivery: zero,
@@ -103,7 +107,7 @@ describe('paymentsMoneyOf', () => {
       // 51 came in that the orders could not take, 40 went back: 11 is still with the shop
       latePayments: { received: 51, refunded: 40, result: 11 },
       compensations: { given: 0, result: 0 },
-      received: { buyers: 0, carriers: 0, result: 0 },
+      received: { buyers: 0, carriers: 0, corrections: 0, result: 0 },
     });
   });
 
@@ -162,6 +166,8 @@ describe('paymentsMoneyOf', () => {
       compensations_given: dec('5.00'),
       received_buyers: dec('10.00'),
       received_carriers: dec('2.50'),
+      // the 2.50 of the carrier was 2 in fact: its correction comes off apart
+      received_carriers_corrected: dec('-0.50'),
     });
 
     expect(out.disputes).toEqual({
@@ -172,7 +178,7 @@ describe('paymentsMoneyOf', () => {
       result: -20,
     });
     expect(out.compensations).toEqual({ given: 5, result: -5 });
-    expect(out.received).toEqual({ buyers: 10, carriers: 2.5, result: 12.5 });
+    expect(out.received).toEqual({ buyers: 10, carriers: 2.5, corrections: -0.5, result: 12 });
   });
 
   it('takes the numbers a database gives as text or numbers', () => {
@@ -195,7 +201,7 @@ describe('paymentsMoneyOf', () => {
       },
       latePayments: { received: 0, refunded: 0, result: 0 },
       compensations: { given: 0, result: 0 },
-      received: { buyers: 0, carriers: 0, result: 0 },
+      received: { buyers: 0, carriers: 0, corrections: 0, result: 0 },
     });
   });
 
@@ -212,7 +218,7 @@ describe('paymentsMoneyOf', () => {
       },
       latePayments: { received: 0, refunded: 0, result: 0 },
       compensations: { given: 0, result: 0 },
-      received: { buyers: 0, carriers: 0, result: 0 },
+      received: { buyers: 0, carriers: 0, corrections: 0, result: 0 },
     });
   });
 });
@@ -290,15 +296,15 @@ describe('paymentsCsvColumns', () => {
       'dispute_withdrawn,dispute_reinstated,dispute_used,dispute_undecided,dispute_result,' +
         'hand_refunded,hand_compensations,hand_coverage,hand_undecided,hand_used,hand_result,' +
         'late_received,late_refunded,late_result,compensations_given,received_buyers,' +
-        'received_carriers',
+        'received_carriers,received_corrections',
       '30.00,10.00,5.00,0.00,-15.00,30.00,4.00,20.00,6.00,20.00,-10.00,51.00,40.00,11.00,0.00,' +
-        '0.00,0.00',
+        '0.00,0.00,0.00',
       '',
     ]);
   });
 
   it('leaves the columns empty for a row of some products', () => {
-    expect(csv([{ payments: null }])[1]).toBe(',,,,,,,,,,,,,,,,');
+    expect(csv([{ payments: null }])[1]).toBe(',,,,,,,,,,,,,,,,,');
   });
 });
 

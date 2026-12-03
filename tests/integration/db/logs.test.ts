@@ -65,7 +65,7 @@ async function writeLogs(db: DbSession) {
 
 // what the deletion does to the row first: root marks it deleted and gives it a new email
 async function deleteAccount(db: DbSession, userId: number) {
-  const email = `deleted+${userId}+db_logs@shop.example.com`;
+  const email = `deleted+${userId}@shop.example.com`;
   await db.as(asRoot());
   await db.rows(
     'update cartlify.users set "deletedAt" = now(), email = $2 where id = $1 returning id',

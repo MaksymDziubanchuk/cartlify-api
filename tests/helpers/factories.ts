@@ -24,6 +24,17 @@ export type TestUser = {
   role: Role;
   // the authenticator app of an admin or root, once signIn set it up (tests/helpers/twoFactor.ts)
   twoFactorApp?: TestApp;
+  // the session an access cookie of an admin or root names (openTestSession): the guard asks the
+  // database that it is open
+  sessionId?: string;
+};
+
+// the hash of a password, made once a process: a hash costs about 60 ms at the lowest cost the app
+// takes, and thousands of test users share a few passwords (a salt of its own checks nothing more)
+const hashes = new Map<string, Promise<string>>();
+const hashOf = (password: string): Promise<string> => {
+  if (!hashes.has(password)) hashes.set(password, hashPass(password));
+  return hashes.get(password)!;
 };
 
 // a user the way the app keeps one; a local user gets a password, an oauth one gets a provider id.
@@ -44,13 +55,15 @@ export async function createUser(
     phone?: string;
     avatarUrl?: string;
     publicId?: string;
+    // false: no test session for an admin or root (a test that counts their sessions itself)
+    session?: boolean;
   } = {},
 ): Promise<TestUser> {
   const email = opts.email ?? uniqueEmail('user');
   const password = opts.password ?? 'password123';
   const authProvider = opts.authProvider ?? 'LOCAL';
   const role = opts.role ?? 'USER';
-  const passwordHash = authProvider === 'LOCAL' ? await hashPass(password) : null;
+  const passwordHash = authProvider === 'LOCAL' ? await hashOf(password) : null;
 
   const { id } = await asAdmin((tx) =>
     tx.user.create({
@@ -78,7 +91,34 @@ export async function createUser(
     });
   }
 
-  return { id, email, password, role };
+  // an admin or root works in a session the guard finds open (staffTokenHolds): the access cookie
+  // of the tests names it; the token of a customer is not asked
+  const sessionId =
+    role !== 'USER' && opts.session !== false ? await openTestSession(id) : undefined;
+
+  return { id, email, password, role, ...(sessionId ? { sessionId } : {}) };
+}
+
+// a session of the account the way a login leaves one, without the login: its first refresh row,
+// opened `openedAgoMs` ago and open for a day; an access cookie names it by user.sessionId
+export async function openTestSession(
+  userId: number,
+  opts: { openedAgoMs?: number } = {},
+): Promise<string> {
+  const sessionId = randomUUID();
+  await asAdmin((tx) =>
+    tx.userToken.create({
+      data: {
+        userId,
+        type: 'REFRESH_TOKEN',
+        token: hashToken(createPlaceholder()),
+        sessionId,
+        createdAt: new Date(Date.now() - (opts.openedAgoMs ?? 0)),
+        expiresAt: new Date(Date.now() + 86_400_000),
+      },
+    }),
+  );
+  return sessionId;
 }
 
 export type TestReview = { id: number };
@@ -133,7 +173,11 @@ export function createChatThread(
         userId,
         type,
         status: 'open',
-        ...(type === 'admin' ? { adminRequestedAt: new Date(), adminUnreadSince: new Date() } : {}),
+        // given to the admins a second ago, the customer wrote since
+        ...(type === 'admin'
+          ? { adminRequestedAt: new Date(Date.now() - 1000), adminUnreadSince: new Date() }
+          : {}),
+        lastMessageAt: new Date(),
         unreadCount: 1,
       },
     });

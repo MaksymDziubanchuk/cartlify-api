@@ -9,8 +9,8 @@ export type OrderReceiptTemplateArgs = {
   orderId: number;
   // the order page of the frontend
   orderUrl: string;
-  // the receipt of the sale, or of a return
-  kind: 'sale' | 'return';
+  // the receipt of the sale, of a return, or of a correction (an invoice that reverses a credit note)
+  kind: 'sale' | 'return' | 'correction';
   // what the fiscal service gave: the number of the receipt, the page to check it at, the text its
   // law asks to show (a line each)
   number: string | null;
@@ -30,7 +30,7 @@ export type OrderReceiptTemplateArgs = {
 };
 
 // the mail itself is orderReceipt.html and orderReceipt.txt next to this file. It goes when the
-// fiscal service registered the receipt of a sale or of a return of the order (docs/taxes.md): its
+// fiscal service registered the receipt of a sale, of a return or of a correction of the order (docs/taxes.md): its
 // number, the page of the service to check it, and the text its law asks to show
 export function buildOrderReceiptTemplate(args: OrderReceiptTemplateArgs): {
   subject: string;
@@ -47,7 +47,7 @@ export function buildOrderReceiptTemplate(args: OrderReceiptTemplateArgs): {
 
   const orderId = String(args.orderId);
   const amount = money.format(Number(args.amount));
-  const of = args.kind === 'return' ? 'Return' : 'Sale';
+  const of = args.kind === 'return' ? 'Return' : args.kind === 'correction' ? 'Correction' : 'Sale';
 
   const values = {
     lang: locale,

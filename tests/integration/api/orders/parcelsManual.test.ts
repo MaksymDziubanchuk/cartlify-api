@@ -12,7 +12,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { watchMail } from '../../../helpers/mail.js';
-import { placeOrderOf, shippingCostOf } from '../../../helpers/orders.js';
+import { placeOrderOf, shippingCostOf, seenStatusOf } from '../../../helpers/orders.js';
 
 // the parcels and the boxes of a manual order (decisions 19, 22, 23 of the delivery): the step to
 // shipped takes several parcels, each with its boxes and what is in them, all the units that travel
@@ -67,12 +67,12 @@ async function paidOrder(opts: { sized?: boolean } = {}) {
   return { buyer, orderId, mugItem: items[0]!.id, lampItem: items[1]!.id };
 }
 
-const setStatus = (orderId: number, status: string, extra: Record<string, unknown> = {}) =>
+const setStatus = async (orderId: number, status: string, extra: Record<string, unknown> = {}) =>
   app.inject({
     method: 'PATCH',
     url: `/api/orders/${orderId}/status`,
     headers: withCsrf(csrf, accessCookie(admin)),
-    payload: { status, ...extra },
+    payload: { from: await seenStatusOf(orderId), status, ...extra },
   });
 
 const box = (items: { orderItemId: number; quantity: number }[], sized = true) => ({
@@ -81,6 +81,27 @@ const box = (items: { orderItemId: number; quantity: number }[], sized = true) =
 });
 
 describe('the parcels of a manual order', () => {
+  // a send by hand keeps no state of its own: the buyer sees it where its order is
+  it('shows the buyer a send by hand delivered with its order, and sent again after a step back', async () => {
+    const { buyer, orderId } = await paidOrder();
+    expect((await setStatus(orderId, 'shipped')).statusCode).toBe(200);
+    const sendsOf = async () =>
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/orders/${orderId}`,
+          headers: { cookie: accessCookie(buyer) },
+        })
+      )
+        .json()
+        .delivery.shipments.map((one: { state: string }) => one.state);
+
+    expect((await setStatus(orderId, 'delivered')).statusCode).toBe(200);
+    expect(await sendsOf()).toEqual(['delivered']);
+    expect((await setStatus(orderId, 'shipped')).statusCode).toBe(200);
+    expect(await sendsOf()).toEqual(['sent']);
+  });
+
   it('ships an order in two parcels with their boxes, the buyer and the mail see both', async () => {
     const { buyer, orderId, mugItem, lampItem } = await paidOrder();
     const mails = watchMail();

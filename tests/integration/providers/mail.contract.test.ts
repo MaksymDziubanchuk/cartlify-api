@@ -113,6 +113,57 @@ describe(`the mail provider ${mailProvider.name}`, () => {
     });
   });
 
+  describe('takes an address off the list of bounces', () => {
+    it('and says so', async () => {
+      const cleared = harness.watchClearedBounces();
+
+      expect(await mailProvider.clearBounce('Reader@Example.com', silentLog)).toBe(true);
+      expect(cleared()).toEqual(['reader@example.com']);
+    });
+
+    it('or says it could not, without throwing', async () => {
+      harness.breakBounceClearing();
+
+      expect(await mailProvider.clearBounce('reader@example.com', silentLog)).toBe(false);
+    });
+  });
+
+  describe('drops a mail of the newsletters to an address on a list of the stream', () => {
+    it('but for a mail that asks to reach a bounced address', async () => {
+      harness.putOnList('bounced@example.com', 'bounced');
+      const reached = harness.reached();
+
+      await mailProvider.send('newsletter', mailTo('bounced@example.com'));
+      await mailProvider.send('newsletter', mailTo('bounced@example.com', { reachBounced: true }));
+
+      expect(reached()).toEqual(['bounced@example.com']);
+    });
+
+    it('and on the list of complaints whatever the mail asks', async () => {
+      harness.putOnList('complained@example.com', 'complained');
+      const reached = harness.reached();
+
+      await mailProvider.send(
+        'newsletter',
+        mailTo('complained@example.com', { reachBounced: true }),
+      );
+
+      expect(reached()).toEqual([]);
+    });
+
+    it('and reaches the address again once it is off both lists', async () => {
+      harness.putOnList('back@example.com', 'bounced');
+      harness.putOnList('back@example.com', 'complained');
+      const reached = harness.reached();
+
+      await mailProvider.clearBounce('back@example.com', silentLog);
+      await mailProvider.clearComplaint('back@example.com', silentLog);
+      await mailProvider.send('newsletter', mailTo('back@example.com'));
+
+      expect(reached()).toEqual(['back@example.com']);
+    });
+  });
+
   describe('its webhook', () => {
     const tags = { campaignId: '5', recipientId: '9', environment: 'test' };
 

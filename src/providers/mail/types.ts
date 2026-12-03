@@ -32,6 +32,10 @@ export type OutgoingMail = {
   tags?: Readonly<Record<string, string>>;
   // the group the provider counts the mail in, in its statistics
   category?: string;
+  // the mail goes also to an address the provider keeps on the list of bounces of the stream (one
+  // that did not exist when it was mailed last): for the mail a person has just asked for at that
+  // address, the confirmation of the form. The list of complaints still holds for it
+  reachBounced?: boolean;
 };
 
 // The errors a provider throws for a mail it did not take (InternalError, the reason in
@@ -109,5 +113,9 @@ export interface MailProvider extends Provider<MailProviderName> {
   // provider drops every mail to it. True when it is off (taken off, or never there), false when it
   // could not be done; never throws, the warning in the log names no address
   clearComplaint(email: string, log: Pick<FastifyBaseLogger, 'warn'>): Promise<boolean>;
+  // takes an address off the list of bounces of the newsletter stream (the addresses that did not
+  // exist when the provider mailed them): while it is there the provider drops every mail to it but
+  // one that asks to reach it (reachBounced). Answers and fails as clearComplaint does
+  clearBounce(email: string, log: Pick<FastifyBaseLogger, 'warn'>): Promise<boolean>;
   webhook: MailWebhook;
 }

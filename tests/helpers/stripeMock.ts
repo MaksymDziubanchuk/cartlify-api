@@ -255,7 +255,8 @@ const KNOWN_PARAMS: Record<string, unknown> = {
     confirm: true,
     automatic_payment_methods: { enabled: true, allow_redirects: true },
   },
-  'GET /v1/payment_intents/:id': {},
+  'GET /v1/payment_intents/:id': { expand: true },
+  'GET /v1/reviews/:id': {},
   'POST /v1/refunds': { payment_intent: true, amount: true, metadata: true, reason: true },
   'GET /v1/refunds': { payment_intent: true, limit: true, starting_after: true },
   'GET /v1/refunds/:id': {},
@@ -279,6 +280,7 @@ type Session = Record<string, unknown> & { id: string; status: string; payment_s
 type LineItem = Record<string, unknown>;
 type PaymentIntent = Record<string, unknown> & { id: string; amount: number; status: string };
 type Refund = Record<string, unknown> & { id: string; payment_intent: string };
+type Review = Record<string, unknown> & { id: string; payment_intent: string; open: boolean };
 type Dispute = Record<string, unknown> & {
   id: string;
   payment_intent: string;
@@ -330,6 +332,10 @@ export type StripeMock = {
   // the bank ends a dispute, with its events: won, its charge may be refunded again; lost, it
   // stays charged back. The test evidence ends it too, as in the sandbox (POST /v1/disputes/:id)
   endDispute: (disputeId: string, end: DisputeEnd) => void;
+  // radar holds a payment for the shop to look at, with review.opened; the id of the review
+  openReview: (paymentId: string, opening?: { openedReason?: string }) => string;
+  // the review ends with the reason given (approved, refunded, ...), with review.closed
+  closeReview: (reviewId: string, reason: string) => void;
 };
 
 export function startStripeMock(key: string): StripeMock {
@@ -349,6 +355,7 @@ export function startStripeMock(key: string): StripeMock {
   // the payments made by the test card whose refunds are pending first (pm_card_pendingRefund)
   const pendingRefundPayments = new Set<string>();
   const disputes: Dispute[] = [];
+  const reviews: Review[] = [];
   const events: StripeEvent[] = [];
   const idempotent = new Map<string, { request: string; answer: Answer }>();
   let unanswered: string[] = [];
@@ -807,6 +814,44 @@ export function startStripeMock(key: string): StripeMock {
     return dispute;
   }
 
+  // Radar holds a payment for the shop to look at: the review of its charge, with review.opened
+  function openReview(paymentId: string, opening: { openedReason?: string } = {}): string {
+    const payment = paymentIntents.get(paymentId);
+    if (!payment) throw new Error(`the stripe mock has no payment ${paymentId}`);
+    const reason = opening.openedReason ?? 'rule';
+    const review: Review = {
+      id: idOf('prv_', 28),
+      object: 'review',
+      billing_zip: null,
+      charge: payment.latest_charge,
+      closed_reason: null,
+      created: now(),
+      ip_address: null,
+      ip_address_location: null,
+      livemode: false,
+      open: true,
+      opened_reason: reason,
+      payment_intent: paymentId,
+      reason,
+      session: null,
+    };
+    reviews.push(review);
+    record('review.opened', review);
+    return review.id;
+  }
+
+  // the review ends with the reason given (approved, refunded, refunded_as_fraud, disputed, ...),
+  // with review.closed
+  function closeReview(reviewId: string, reason: string): void {
+    const review = reviews.find((one) => one.id === reviewId);
+    if (!review) throw new Error(`the stripe mock has no review ${reviewId}`);
+    if (!review.open) throw new Error(`the review ${reviewId} is closed already`);
+    review.open = false;
+    review.closed_reason = reason;
+    review.reason = reason;
+    record('review.closed', review);
+  }
+
   function endDispute(disputeId: string, end: DisputeEnd): void {
     const dispute = disputes.find((one) => one.id === disputeId);
     if (!dispute) throw new Error(`the stripe mock has no dispute ${disputeId}`);
@@ -1039,7 +1084,32 @@ export function startStripeMock(key: string): StripeMock {
       case 'GET /v1/payment_intents/:id': {
         const payment = paymentIntents.get(id!);
         if (!payment) return noSuchPayment(id!, 'intent');
-        return { status: 200, body: copy(payment) };
+        const body = copy(payment);
+        // a field asked to be expanded comes as its object: the charge, with its latest review
+        const expand = Object.values((params.expand as Params | undefined) ?? {}).map(String);
+        if (expand.length && !(expand.length === 1 && expand[0] === 'latest_charge.review')) {
+          return notTaught(`a payment expanded by ${expand.join(', ')}`);
+        }
+        if (expand.length && payment.latest_charge) {
+          const review = reviews.filter((one) => one.payment_intent === payment.id).at(-1);
+          body.latest_charge = {
+            id: payment.latest_charge,
+            object: 'charge',
+            payment_intent: payment.id,
+            review: review ? copy(review) : null,
+          };
+        }
+        return { status: 200, body };
+      }
+      case 'GET /v1/reviews/:id': {
+        const review = reviews.find((one) => one.id === id);
+        return review
+          ? { status: 200, body: copy(review) }
+          : error(404, {
+              message: `No such review: '${id}'`,
+              code: 'resource_missing',
+              param: 'id',
+            });
       }
       case 'POST /v1/refunds':
         return createRefund(params);
@@ -1198,5 +1268,7 @@ export function startStripeMock(key: string): StripeMock {
       return openDisputeOf(payment, opening).id;
     },
     endDispute,
+    openReview,
+    closeReview,
   };
 }

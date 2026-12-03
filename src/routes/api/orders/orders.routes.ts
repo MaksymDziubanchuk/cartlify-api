@@ -247,6 +247,21 @@ export default async function ordersRouter(app: FastifyInstance) {
     },
     ordersController.postCarrierMoney,
   );
+  // a sum of money a carrier paid written wrong, corrected
+  app.post(
+    '/:orderId/carrier-money/:moneyLogId/correction',
+    {
+      preHandler: [
+        authGuard,
+        requireRole(['ADMIN', 'ROOT']),
+        requireMoneyManager,
+        validateId('orderId'),
+        validateId('moneyLogId'),
+      ],
+      schema: ordersSchema.postCarrierMoneyCorrectionSchema,
+    },
+    ordersController.postCarrierMoneyCorrection,
+  );
 
   // root decides on what holds a paid order from its sending and is root's to let go
   app.post(

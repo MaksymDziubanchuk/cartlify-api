@@ -307,7 +307,9 @@ function mapDelivery(row: OrderResponseRow, itemsTotal: number): OrderDeliveryDt
                   ),
                 }
               : {}),
-            state: s.state,
+            // a send by hand keeps no state of its own: it is where its order is
+            state:
+              d.method === 'carrier' ? s.state : row.status === 'delivered' ? 'delivered' : 'sent',
           }))
         : [],
   };
@@ -323,6 +325,8 @@ const mapShipments = (row: OrderResponseRow): OrderShipmentAdminDto[] =>
     expense: s.expense,
     shippedAt: s.shippedAt,
     rolledBackAt: s.rolledBackAt,
+    deliveredAt: s.deliveredAt,
+    revivedAt: s.revivedAt,
     state: s.state,
     labelUrl: s.labelUrl,
     customsInvoice: s.customsInvoice,

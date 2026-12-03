@@ -5,17 +5,17 @@ import type { DeliveryEvent, DeliveryEventKind } from '../types.js';
 // reported, with a code of a closed list the same for every carrier (code 0-6, extendedCode with
 // four digits). Only what the shop acts on is kept: the carrier has the parcel, it was delivered,
 // it goes back, it is back, it is lost. Every other code (data received, the exceptions of the
-// 5xxx that are none of these, a code it could not map) is dropped
+// 5xxx that are none of these) is dropped; a code it could not map (9999) is read by its code
 
 // extendedCode: 2000-4999 the carrier has the parcel (picked up, on the way, at the courier, at a
 // point, a failed attempt); 6000 delivered, 6900 marked delivered by hand; 5630 returning to the
-// sender, 5640 returned; 5330 lost
+// sender, 5640 returned; 5330 lost, 5340 destroyed (the buyer gets nothing either way)
 function kindOfExtended(code: number): DeliveryEventKind | null {
   if (code >= 2000 && code <= 4999) return 'collected';
   if (code === 6000 || code === 6900) return 'delivered';
   if (code === 5630) return 'returning';
   if (code === 5640) return 'returned';
-  if (code === 5330) return 'lost';
+  if (code === 5330 || code === 5340) return 'lost';
   return null;
 }
 
@@ -70,7 +70,13 @@ export function readShippyProEvents(body: unknown, received = new Date()): Deliv
     case 'TRACKING_UPDATE': {
       const extended = numberOf(event.extendedCode);
       const code = numberOf(event.code);
-      kind = extended !== null ? kindOfExtended(extended) : code !== null ? kindOfCode(code) : null;
+      // 9999: ShippyPro could not map the words of the carrier, its code still tells the state
+      kind =
+        extended !== null && extended !== 9999
+          ? kindOfExtended(extended)
+          : code !== null
+            ? kindOfCode(code)
+            : null;
       at = dateOf(event.date, received);
       break;
     }

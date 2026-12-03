@@ -17,7 +17,12 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { watchMail } from '../../../helpers/mail.js';
-import { deliveryBody, placeOrderOf, quotedDeliveryPrice } from '../../../helpers/orders.js';
+import {
+  deliveryBody,
+  placeOrderOf,
+  quotedDeliveryPrice,
+  seenItemsTotal,
+} from '../../../helpers/orders.js';
 
 // the rule of withdrawal in the items of an order: a cart shows the rule of the product as it is
 // now, the confirmation fixes the rule of that moment and the order keeps it whatever an admin
@@ -151,6 +156,7 @@ describe('the rule of withdrawal an order keeps', () => {
       headers: withCsrf(csrf, accessCookie(buyer)),
       payload: {
         orderId: cartId,
+        expectedItemsTotal: await seenItemsTotal(app, buyer, cartId),
         delivery: deliveryBody,
         expectedDeliveryPrice: await quotedDeliveryPrice(
           app,

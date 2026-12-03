@@ -206,6 +206,7 @@ describe('a catalog of two languages, from the admin to the buyer', () => {
     });
     const confirmed = await ask('POST', '/api/orders/current/confirm', buyer, UK, {
       orderId,
+      expectedItemsTotal: added.json().itemsTotal,
       delivery: deliveryBody,
       expectedDeliveryPrice: options.json().options[0].price,
     });

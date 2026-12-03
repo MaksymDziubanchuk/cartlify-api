@@ -30,7 +30,7 @@ import {
   type Provider,
 } from '../../../helpers/oauth.js';
 import env from '@config/env.js';
-import { placeOrder, shippingData } from '../../../helpers/orders.js';
+import { placeOrder, shippingData, seenItemsTotal, seenStatusOf } from '../../../helpers/orders.js';
 import { openPaymentPage, orderStateOf, payPage } from '../../../helpers/payments.js';
 import { closeOpenSessions, deliver } from '../../../helpers/stripe.js';
 import { withCaptcha } from '../../../helpers/turnstile.js';
@@ -239,12 +239,16 @@ async function cartOf(user: TestUser) {
   return cart.json().id as number;
 }
 
-const confirm = (user: TestUser, orderId: number) =>
+const confirm = async (user: TestUser, orderId: number) =>
   app.inject({
     method: 'POST',
     url: '/api/orders/current/confirm',
     headers: withCsrf(csrf, accessCookie(user)),
-    payload: { orderId, ...shippingData },
+    payload: {
+      orderId,
+      expectedItemsTotal: await seenItemsTotal(app, user, orderId),
+      ...shippingData,
+    },
   });
 
 describe('POST /api/root/legal-documents', () => {
@@ -1553,12 +1557,12 @@ describe('the days of withdrawal an order keeps', () => {
     return moved.toISOString().slice(0, 10);
   };
 
-  const setStatus = (orderId: number, status: string) =>
+  const setStatus = async (orderId: number, status: string) =>
     app.inject({
       method: 'PATCH',
       url: `/api/orders/${orderId}/status`,
       headers: withCsrf(csrf, accessCookie(admin)),
-      payload: { status },
+      payload: { from: await seenStatusOf(orderId), status },
     });
 
   const orderAs = async (user: TestUser, orderId: number) =>

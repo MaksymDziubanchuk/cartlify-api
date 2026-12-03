@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { tx, isRetryableTxError } from '@db/client.js';
+import { undoneTx, isRetryableTxError } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import {
   ForbiddenError,
@@ -26,7 +26,7 @@ export async function getCurrent({
   if (actorRole !== 'USER') throw new ForbiddenError('FORBIDDEN_ROLE');
 
   try {
-    return await tx(
+    return await undoneTx(
       async (db) => {
         // set rls session context
         await setUserContext(db, { userId: actorId, role: actorRole });
@@ -43,9 +43,9 @@ export async function getCurrent({
 
         if (!current) throw new NotFoundError('CURRENT_ORDER_NOT_FOUND');
 
-        // drop the items of variants a buyer does not see and bring the rest to current variant
-        // prices, totals are maintained by db triggers; confirm refuses an order with outdated
-        // prices, so the cart must show what will be confirmed
+        // show the cart without the items of variants a buyer does not see and at current variant
+        // prices (totals follow by db triggers); the read is undone, nothing of it is kept: the
+        // confirmation brings the cart there itself and compares the sum the page showed
         await dropHiddenVariantItems(db, Number(actorId), [current.id]);
         await db.$executeRaw`select cartlify.refresh_order_prices(${current.id}::int)`;
 

@@ -1,7 +1,7 @@
 import { sendsToAddress } from '@config/deliveryMethods.js';
 import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { deliveryMailParts } from '@helpers/deliveryText.js';
 import { mailLocaleOf } from '@helpers/locale.js';
@@ -28,7 +28,7 @@ const DOCUMENT_KINDS = ['terms', 'contract'] as const;
 
 // the order with what the mail shows; the payment event runs as the system, so admin context
 function loadOrder(orderId: number) {
-  return prisma.$transaction(async (tx) => {
+  return tx(async (tx) => {
     await setAdminContext(tx);
 
     // a query reads at most two relations side by side (the relations of one query run at once on

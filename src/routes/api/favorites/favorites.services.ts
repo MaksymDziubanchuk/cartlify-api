@@ -1,4 +1,4 @@
-import { getPgMessage, prisma } from '@db/client.js';
+import { getPgMessage, tx } from '@db/client.js';
 import { setActorContext } from '@db/dbContext.service.js';
 import { Prisma } from '@prisma/client';
 import { assertLimit } from '@helpers/assertLimit.js';
@@ -50,7 +50,7 @@ async function findFavorites(dto: FindFavoritesDto): Promise<GetFavoritesRespons
     : undefined;
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       // set rls session context
       await setActorContext(tx, { actorId: dto.actorId, role: dto.actorRole });
 
@@ -140,7 +140,7 @@ async function addFavorite(dto: AddFavoriteDto): Promise<AddFavoriteResponseDto>
   }
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       // set rls session context
       await setActorContext(tx, { actorId, role: actorRole });
 
@@ -179,7 +179,7 @@ async function deleteFavorite(dto: DeleteFavoriteDto): Promise<DeleteFavoriteRes
   const { actorId, actorRole, variantId } = dto;
 
   try {
-    await prisma.$transaction(async (tx) => {
+    await tx(async (tx) => {
       // set rls session context
       await setActorContext(tx, { actorId, role: actorRole });
 

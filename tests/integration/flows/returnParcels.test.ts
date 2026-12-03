@@ -82,7 +82,8 @@ async function sentOrder(units: number) {
     { item: product, quantity: units },
   ]);
   expect(
-    (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' })).statusCode,
+    (await j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' }))
+      .statusCode,
   ).toBe(200);
   return { buyer, product, orderId, paymentId };
 }

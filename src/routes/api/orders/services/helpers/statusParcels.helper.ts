@@ -2,6 +2,7 @@ import { BadRequestError, ConflictError } from '@utils/errors.js';
 
 import {
   assertLaidOut,
+  liveParcelsHoldAll,
   oneBoxOf,
   type BoxData,
   type BoxItem,
@@ -41,8 +42,6 @@ type GivenParcel = {
   data: ShipmentData;
   boxes: BoxData[] | null;
 };
-
-const NO_SIZES = { weightGrams: null, lengthMm: null, widthMm: null, heightMm: null };
 
 // the boxes of a parcel, numbered from 1 in the order given; the database checks the items
 // (shipment_boxes_before_insert)
@@ -92,22 +91,24 @@ export function assertStepBack(
 }
 
 // the live parcels of an order of a carrier must hold every unit that travels, to be sent by hand
+// (liveParcelsHoldAll: a unit a statement brought back after the carrier took it still counts)
 export async function assertParcelsHoldAll(
   db: Db,
+  orderId: number,
   shipments: readonly StepParcel[],
-  items: readonly ItemToSend[],
 ): Promise<void> {
   if (!shipments.length) throw new ConflictError('PARCELS_REQUIRED');
   const boxes = await db.shipmentBox.findMany({
     where: { shipmentId: { in: shipments.map((one) => one.id) } },
     select: { items: true },
   });
-  try {
-    assertLaidOut(
-      boxes.map((box) => ({ ...NO_SIZES, items: box.items as BoxItem[] })),
-      items,
-    );
-  } catch {
+  if (
+    !(await liveParcelsHoldAll(
+      db,
+      orderId,
+      boxes.map((box) => box.items as BoxItem[]),
+    ))
+  ) {
     throw new ConflictError('PARCELS_REQUIRED');
   }
 }
@@ -161,12 +162,14 @@ export async function recordSentParcels(
   return changes;
 }
 
-// the parcels of the delivery provider follow a step of their order made by hand
+// the parcels of the delivery provider follow a step of their order made by hand; deliveredAt is
+// the moment the admin gave with the step to delivered
 export async function moveCarrierParcels(
   db: Db,
   shipments: readonly StepParcel[],
   from: OrderStatus,
   to: OrderStatus,
+  deliveredAt?: Date,
 ): Promise<Change[]> {
   const changes: Change[] = [];
 
@@ -182,14 +185,19 @@ export async function moveCarrierParcels(
     changes.push({ field: 'parcelsSent', old: null, new: made.map((one) => one.id) });
   }
 
-  // delivered by hand: the parcels of the provider on their way are delivered too, and back
+  // delivered by hand: the parcels of the provider on their way are delivered too, at the moment
+  // the admin gave (none: the database takes the now of the transaction, the moment of the order
+  // too), and back; the database keeps the moment while a parcel stands delivered (db/05)
   if (to === 'delivered' || from === 'delivered') {
     await db.orderShipment.updateMany({
       where: {
         id: { in: shipments.map((one) => one.id) },
         state: to === 'delivered' ? 'sent' : 'delivered',
       },
-      data: { state: to === 'delivered' ? 'delivered' : 'sent' },
+      data:
+        to === 'delivered'
+          ? { state: 'delivered', deliveredAt: deliveredAt ?? null }
+          : { state: 'sent' },
     });
   }
 

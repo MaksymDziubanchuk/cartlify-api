@@ -297,7 +297,7 @@ export function buildOrdersWhere(args: {
           ...(args.shippingCostMissing
             ? {
                 expense: true,
-                moneyLogs: { none: { purpose: 'shipping', event: { not: 'money.received' } } },
+                moneyLogs: { none: { purpose: 'shipping', method: null } },
               }
             : {}),
           ...(args.shippedTo ? { shippedAt: { lt: args.shippedTo } } : {}),
@@ -389,7 +389,7 @@ export async function ordersByMissingCost(
       and not exists (
         select 1 from cartlify.money_log as l
         where l."orderShipmentId" = s.id and l.purpose = 'shipping'::cartlify."MoneyPurpose"
-          and l.event <> 'money.received'
+          and l.method is null
       )
       and s."orderId" = any(${found.map((row) => row.id)}::int[])
     group by s."orderId"`;

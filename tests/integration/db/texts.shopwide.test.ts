@@ -78,6 +78,7 @@ const NOT_TEXTS = [
   'newsletter_campaigns.productsSnapshot',
   'order_deliveries.taxLines',
   'order_items.productName',
+  'orders.fraudDecided',
   'orders.holds',
   'person_access_log.filter',
   'person_access_log.items',

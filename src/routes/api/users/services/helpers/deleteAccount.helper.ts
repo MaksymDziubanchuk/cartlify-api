@@ -4,8 +4,11 @@ import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { getPgMessage, tx } from '@db/client.js';
 import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
 import { mailLocaleOf } from '@helpers/locale.js';
+import { deletedEmailOf } from '@helpers/deletedEmail.js';
 import { requireSiteDomain } from '@helpers/siteDomain.js';
 import { itemNameOf } from '@routes/api/orders/services/helpers/itemName.helper.js';
+import { chatWsBroadcaster } from '@routes/api/chat/ws/chatWs.broadcaster.js';
+import { chatWsConnectionManager } from '@routes/api/chat/ws/chatWs.connectionManager.js';
 import { isRedisReady } from '@redis/client.js';
 import { ConflictError, InternalError, NotFoundError, isAppError } from '@utils/errors.js';
 import { fileStorage, isOwnFile } from '@providers/files/index.js';
@@ -53,6 +56,8 @@ type ErasedAccount = {
   // how many subscriptions to the newsletter the deletion ended; the mail says so when it is not 0
   newsletterEnded: number;
   open: OpenOrder[];
+  // the chats the deletion closed: their sockets hear it after the commit
+  closedChats: { id: string; closedAt: Date | null }[];
 };
 
 const itemsOf = (order: OpenOrder): AccountDeletedItem[] =>
@@ -61,19 +66,6 @@ const itemsOf = (order: OpenOrder): AccountDeletedItem[] =>
     name: itemNameOf(item),
     quantity: item.quantity,
   }));
-
-// the address a deleted account gets: on the domain of the site, so a mail that still goes to it
-// never leaves for a domain of someone else; the old address stays readable in it, cut and
-// made safe for the email format
-function deletedEmailOf(userId: number, email: string, domain: string): string {
-  const previous = email
-    .toLowerCase()
-    .replace(/@/g, '_at_')
-    .replace(/[^a-z0-9_]+/g, '_')
-    .slice(0, 32);
-
-  return `deleted+${userId}+${previous}@${domain}`;
-}
 
 // everything in the database in one transaction. A waiting order goes back to the cart through
 // the system function, then the carts are deleted; paid and shipped orders, favorites, reviews,
@@ -97,9 +89,10 @@ async function eraseAccount(
           publicId: string | null;
           locale: string | null;
           deletedAt: Date | null;
+          role: string;
         }[]
       >`
-        select id, email, name, "publicId" as "publicId", locale, "deletedAt" as "deletedAt"
+        select id, email, name, "publicId" as "publicId", locale, "deletedAt" as "deletedAt", role
         from cartlify.users
         where id = ${userId}::int
         for update
@@ -108,6 +101,10 @@ async function eraseAccount(
       // a deleted account is no account: a second click would empty the row once more and mail
       // the person again
       if (!user || user.deletedAt) throw new NotFoundError('USER_NOT_FOUND');
+
+      // root has no one above: a root is removed only by the owner of the database, by hand, and
+      // the rights of the database keep the second step of a root from any other root
+      if (user.role === 'ROOT') throw new ConflictError('USER_IS_ROOT');
 
       const { open, listed } = await readOpenOrders(db, userId);
       if (listed.length && !confirmOpenOrders) {
@@ -133,7 +130,7 @@ async function eraseAccount(
 
       // open chats leave the admin queue, the messages stay; a chat closed with its account has a
       // time and no outcome (no one closed it)
-      await db.chatThread.updateMany({
+      const closedChats = await db.chatThread.updateManyAndReturn({
         where: { userId, status: 'open' },
         data: {
           status: 'closed',
@@ -142,6 +139,7 @@ async function eraseAccount(
           adminRequestedAt: null,
           adminUnreadSince: null,
         },
+        select: { id: true, closedAt: true },
       });
 
       // every session ends, and the second step of the login of an admin with it (the secret, the
@@ -163,7 +161,7 @@ async function eraseAccount(
       await db.user.update({
         where: { id: userId },
         data: {
-          email: deletedEmailOf(userId, user.email, domain),
+          email: deletedEmailOf(userId, domain),
           passwordHash: null,
           authProvider: 'LOCAL',
           providerSub: null,
@@ -210,6 +208,7 @@ async function eraseAccount(
         locale: user.locale,
         newsletterEnded: ended,
         open,
+        closedChats,
       };
     },
     {
@@ -288,6 +287,18 @@ export async function deleteAccount(args: DeleteAccountArgs): Promise<void> {
   }
 
   const { log, userId } = args;
+
+  // the sockets of the chats that closed with the account hear it, as at any close of a chat: an
+  // admin in the chat stops writing into it
+  for (const chat of erased.closedChats) {
+    chatWsBroadcaster.broadcastToThread(chat.id, {
+      type: 'thread:closed',
+      payload: { threadId: chat.id, closedAt: chat.closedAt },
+    });
+    chatWsConnectionManager.removeThread(chat.id);
+  }
+  // the chat sockets of the account close: a deleted admin hears no chat of a customer any more
+  chatWsConnectionManager.closeActor(userId, 'SESSION_CLOSED');
 
   const cancelled: AccountDeletedCancelled[] = [];
   for (const order of erased.open) {

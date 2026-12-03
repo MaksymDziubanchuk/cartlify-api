@@ -5,8 +5,14 @@ import { prisma } from '@db/client.js';
 
 import { inRolledBackTx, type Actor, type DbSession } from '../../helpers/db.js';
 import { changedRows } from '../../helpers/dbOrders.js';
-import { inOwnerTx } from '../../helpers/ownerDb.js';
-import { closeSessions, createUser, type TestUser } from '../../helpers/factories.js';
+import { inOwnerTx, inSuperuserTx } from '../../helpers/ownerDb.js';
+import {
+  closeSessions,
+  createProduct,
+  createUser,
+  type TestProduct,
+  type TestUser,
+} from '../../helpers/factories.js';
 
 // The journals of the audit: the account log is written only by its functions (the account itself,
 // a guest in the steps of a login, the system), the system log only by the system, the access log
@@ -481,7 +487,7 @@ describe('the access log', () => {
       await db.rows(
         `update cartlify.users set "deletedAt" = now(), email = $2 where id = $1 returning id`,
         other.id,
-        `deleted+${other.id}+journals@shop.example.com`,
+        `deleted+${other.id}@shop.example.com`,
       );
       await db.rows('select cartlify.anonymize_person_access_search($1::int) as changed', other.id);
       return linesOfActor(db);
@@ -527,7 +533,7 @@ describe('cartlify.anonymize_admin_audit_person', () => {
     await db.rows(
       `update cartlify.users set "deletedAt" = now(), email = $2 where id = $1 returning id`,
       other.id,
-      `deleted+${other.id}+audit@shop.example.com`,
+      `deleted+${other.id}@shop.example.com`,
     );
   };
 
@@ -663,5 +669,98 @@ describe('the terms of the journals', () => {
     });
 
     expect(left).toEqual([{ event: 'session.close' }]);
+  });
+});
+
+// the term of the log of prices keeps what the lowest price of the 30 days before a sale (Omnibus)
+// is read from (lowestPriorPrice, productSaleSteps.helper.ts): for each variant the lines of the
+// last 30 days, and every line from the one a day of them may start from (the last change before
+// them, the start of a sale written before them that still lasted) on, whatever the term
+describe('cartlify.cleanup_price_change_log', () => {
+  // a line of the log of prices: days ago, the price before and after, its event, and the end of the
+  // sale it starts in days from now
+  type PriceLine = { daysAgo: number; from: number; to: number; event: string; endsIn?: number };
+
+  // the prices the lines older than a day of each variant end at, oldest first, once the term ran
+  // as the system; everything rolls back
+  const pricesLeftAfter = (keepDays: number, variants: Array<[TestProduct, PriceLine[]]>) =>
+    inSuperuserTx(async (db) => {
+      for (const [product, lines] of variants) {
+        for (const line of lines) {
+          await db.rows(
+            `insert into cartlify.product_price_change_logs
+               ("productId", "variantId", "actorId", "oldPrice", "newPrice", mode, value, "endsAt",
+                event, "createdAt")
+             values ($1, $2, $3, $4::numeric, $5::numeric, 'fixed', $5::numeric - $4::numeric,
+                     (now() at time zone 'UTC') + make_interval(days => $6::int), $7,
+                     (now() at time zone 'UTC') - make_interval(days => $8::int))`,
+            product.id,
+            product.variantId,
+            admin.id,
+            line.from,
+            line.to,
+            line.endsIn ?? null,
+            line.event,
+            line.daysAgo,
+          );
+        }
+      }
+      await db.as(asSystem());
+      await db.rows('select cartlify.cleanup_price_change_log($1::int) as removed', keepDays);
+      const left: number[][] = [];
+      for (const [product] of variants) {
+        const rows = await db.rows<{ price: number }>(
+          `select "newPrice"::float8 as price from cartlify.product_price_change_logs
+           where "variantId" = $1 and "createdAt" < (now() at time zone 'UTC') - interval '1 day'
+           order by "createdAt", id`,
+          product.variantId,
+        );
+        left.push(rows.map((row) => row.price));
+      }
+      return left;
+    });
+
+  it('keeps the lines the lowest price of the 30 days needs, whatever the term', async () => {
+    const changed = await createProduct({ price: 90 });
+    const onSale = await createProduct({ price: 105 });
+    const recent = await createProduct({ price: 90 });
+
+    const left = await pricesLeftAfter(7, [
+      // a sale that ended before the 30 days, then two changes: the one before them tells the price
+      // they began with
+      [
+        changed,
+        [
+          { daysAgo: 60, from: 100, to: 80, event: 'price.sale_start', endsIn: -45 },
+          { daysAgo: 45, from: 80, to: 100, event: 'price.sale_end' },
+          { daysAgo: 35, from: 100, to: 120, event: 'price.set' },
+          { daysAgo: 10, from: 120, to: 90, event: 'price.set' },
+        ],
+      ],
+      // a sale that began before the 30 days and still lasts: its start tells the price they began
+      // with, though the price changed after it
+      [
+        onSale,
+        [
+          { daysAgo: 70, from: 110, to: 100, event: 'price.set' },
+          { daysAgo: 50, from: 100, to: 60, event: 'price.sale_start', endsIn: 5 },
+          { daysAgo: 40, from: 100, to: 105, event: 'price.set' },
+        ],
+      ],
+      // only lines of the 30 days, all older than the term
+      [
+        recent,
+        [
+          { daysAgo: 20, from: 100, to: 80, event: 'price.set' },
+          { daysAgo: 10, from: 80, to: 90, event: 'price.set' },
+        ],
+      ],
+    ]);
+
+    expect(left).toEqual([
+      [120, 90],
+      [60, 105],
+      [80, 90],
+    ]);
   });
 });

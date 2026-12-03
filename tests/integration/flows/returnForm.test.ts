@@ -76,7 +76,8 @@ async function sentOrder(units: number) {
     { item: product, quantity: units },
   ]);
   expect(
-    (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' })).statusCode,
+    (await j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' }))
+      .statusCode,
   ).toBe(200);
   return { buyer, product, orderId, paymentId };
 }
@@ -102,7 +103,12 @@ describe('the link of a mail after the account is deleted', () => {
     const { buyer, product, orderId, paymentId } = await sentOrder(2);
     const mails = watchMail();
     expect(
-      (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'delivered' })).statusCode,
+      (
+        await j.patch(admin, `/api/orders/${orderId}/status`, {
+          from: 'shipped',
+          status: 'delivered',
+        })
+      ).statusCode,
     ).toBe(200);
     const link = withdrawalLinkIn(mailTo(mails, buyer.email, 'is delivered'));
 

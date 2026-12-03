@@ -91,6 +91,7 @@ describe('money a carrier pays for a send it lost', () => {
   it('is recorded by root on the send: money of the shop, the cost of the send stays', async () => {
     const { orderId } = await paidOrder();
     const shipped = await j.patch(admin, `/api/orders/${orderId}/status`, {
+      from: 'paid',
       status: 'shipped',
       shipments: [{ carrier: 'DHL', trackingNumber: '1Z999AA10123456784', cost: 6 }],
     });
@@ -151,7 +152,8 @@ describe('money already with the buyer for a lamp of the order', () => {
   async function paidByHand(cents: number, note: string) {
     const { buyer, orderId, paymentId } = await paidOrder();
     expect(
-      (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' })).statusCode,
+      (await j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' }))
+        .statusCode,
     ).toBe(200);
     const byHand = await refundAtStripe(paymentId, { amount: cents });
     expect((await deliver(app, await stripeEvent('refund.created', byHand.id))).statusCode).toBe(

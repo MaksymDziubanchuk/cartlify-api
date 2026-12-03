@@ -81,8 +81,9 @@ WITH
   -- the columns an update may change: trg_users_update_columns (db/05)
   CHECK (true);
 
--- UPDATE for the system functions, only on an unverified account: auth_verify_email marks it
--- verified, nothing else changes but updatedAt
+-- UPDATE for the system functions, only on an unverified account: auth_verify_email and
+-- auth_take_reset_link (the link of a reset came to the mailbox too) mark it verified, nothing else
+-- changes but updatedAt
 CREATE POLICY users_update_owner ON cartlify.users
 FOR UPDATE
   TO cartlify_owner USING ("isVerified" = false)
@@ -177,7 +178,7 @@ WITH
   CHECK (
     type = 'VERIFY_EMAIL'
     AND "usedAt" IS NULL
-    AND "expiresAt" > now()
+    AND "expiresAt" > now() AT TIME ZONE 'UTC'
   );
 
 -- UPDATE (who): the owner, admin/root. The guard: a token keeps its user, its kind, its session
@@ -197,7 +198,7 @@ FOR UPDATE
   TO cartlify_owner USING (
     type = 'VERIFY_EMAIL'
     AND "usedAt" IS NULL
-    AND "expiresAt" > now()
+    AND "expiresAt" > now() AT TIME ZONE 'UTC'
   )
 WITH
   -- the columns an update may change: trg_user_tokens_update_columns (db/05)
@@ -2550,6 +2551,42 @@ WITH
 
 -- DELETE: denied to every role
 CREATE POLICY stock_log_delete_deny ON cartlify.stock_log FOR DELETE USING (false);
+
+----------------------------------------
+-- STOCK MARKS
+----------------------------------------
+-- The ids of the deliveries and write-offs (the client's or the server's), so that a repeat takes
+-- in or writes off nothing. Read: admin/root. A row is written only by cartlify.mark_stock_request (runs as the
+-- owner, for a signed-in admin or root) and never changed or removed.
+ALTER TABLE cartlify.stock_marks ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE cartlify.stock_marks FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS stock_marks_select ON cartlify.stock_marks;
+
+DROP POLICY IF EXISTS stock_marks_insert_owner ON cartlify.stock_marks;
+
+DROP POLICY IF EXISTS stock_marks_update_deny ON cartlify.stock_marks;
+
+DROP POLICY IF EXISTS stock_marks_delete_deny ON cartlify.stock_marks;
+
+CREATE POLICY stock_marks_select ON cartlify.stock_marks FOR
+SELECT
+  USING (cartlify.is_admin ());
+
+-- INSERT for the system function only: the app role has no insert policy
+CREATE POLICY stock_marks_insert_owner ON cartlify.stock_marks FOR INSERT TO cartlify_owner
+WITH
+  CHECK (cartlify.is_admin ());
+
+-- UPDATE and DELETE: denied to every role
+CREATE POLICY stock_marks_update_deny ON cartlify.stock_marks
+FOR UPDATE
+  USING (false)
+WITH
+  CHECK (false);
+
+CREATE POLICY stock_marks_delete_deny ON cartlify.stock_marks FOR DELETE USING (false);
 
 ----------------------------------------
 -- MONEY LOG

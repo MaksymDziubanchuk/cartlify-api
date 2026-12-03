@@ -27,10 +27,12 @@ import {
   placeOrder,
   placeUnconfirmedOrder,
   releaseReview,
+  seenStatusOf,
   shippingCostOf,
   shippingLinesOf,
   warnOfFraud,
 } from '../../../helpers/orders.js';
+import { whileLocked } from '../../../helpers/variants.js';
 
 // PATCH /api/orders/:orderId/status: an admin moves a paid order along its delivery, paid to
 // shipped to delivered, and one step back. Shipping a manual order records the send (who carries it,
@@ -63,7 +65,8 @@ const newProduct = async () => {
 const { address: _address, ...person } = deliveryBody;
 const pickupBody = { ...person, method: 'pickup' };
 
-const setStatus = (
+// the step from the status the page shows now, unless the test gives the one an older page saw
+const setStatus = async (
   actor: TestUser,
   orderId: number | string,
   status: string,
@@ -73,7 +76,7 @@ const setStatus = (
     method: 'PATCH',
     url: `/api/orders/${orderId}/status`,
     headers: withCsrf(csrf, accessCookie(actor)),
-    payload: { status, ...extra },
+    payload: { status, ...extra, from: extra.from ?? (await seenStatusOf(orderId)) },
   });
 
 const paidOrder = async (buyer?: TestUser, delivery: Record<string, unknown> = deliveryBody) =>
@@ -1039,21 +1042,173 @@ describe('PATCH /api/orders/:orderId/status: an order something holds', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ status: 'delivered' });
   });
+
+  // a pickup ready at the shop has its goods on the shelf: a warning holds it from the hand-over as
+  // it would hold it from the sending; the step back holds it, root decides there
+  it('does not hand over a pickup warned of while it was ready, and does once root decided', async () => {
+    const orderId = await shippedOrder({}, undefined, pickupBody);
+    await warnOfFraud(orderId);
+    const mails = watchMail();
+
+    const held = await setStatus(admin, orderId, 'delivered');
+
+    expect(held.statusCode).toBe(409);
+    expect(held.json()).toMatchObject({
+      errorCode: 'ORDER_ON_HOLD',
+      details: { orderId, holds: ['fraud_warning'] },
+    });
+    expect((await orderRowOf(orderId)).status).toBe('shipped');
+    expectNoMailTried(mails);
+
+    expect((await setStatus(admin, orderId, 'paid')).statusCode).toBe(200);
+    const decided = await app.inject({
+      method: 'POST',
+      url: `/api/orders/${orderId}/holds/fraud_warning/decision`,
+      headers: withCsrf(csrf, accessCookie(root)),
+      payload: { decision: 'ship', note: 'The buyer came with the card of the payment.' },
+    });
+    expect(decided.statusCode).toBe(200);
+    expect((await setStatus(admin, orderId, 'shipped')).statusCode).toBe(200);
+
+    const handed = await setStatus(admin, orderId, 'delivered');
+
+    expect(handed.statusCode).toBe(200);
+    expect(handed.json()).toMatchObject({ status: 'delivered' });
+  });
 });
 
 describe('PATCH /api/orders/:orderId/status: two requests at once', () => {
-  it('ships an order once, with one send and one mail', async () => {
+  // both pages saw the order paid and both requests read it paid: the update of the one that comes
+  // second waits for the row and finds it shipped
+  it('ships an order once, with one send and one mail; the other is told the status now', async () => {
     const orderId = await paidOrder();
+    const from = await seenStatusOf(orderId);
     const mails = watchMail();
 
-    const [first, second] = await Promise.all([
-      setStatus(admin, orderId, 'shipped', { shipments: [{ carrier: 'DHL' }] }),
-      setStatus(root, orderId, 'shipped', { shipments: [{ carrier: 'UPS' }] }),
-    ]);
+    const [first, second] = await whileLocked(
+      async (tx) => {
+        await tx.$queryRaw`select id from cartlify.orders where id = ${orderId}::int for update`;
+      },
+      () =>
+        Promise.all([
+          setStatus(admin, orderId, 'shipped', { from, shipments: [{ carrier: 'DHL' }] }),
+          setStatus(root, orderId, 'shipped', { from, shipments: [{ carrier: 'UPS' }] }),
+        ]),
+      { waiters: 2 },
+    );
 
     expect([first.statusCode, second.statusCode].sort()).toEqual([200, 409]);
+    const refused = [first, second].find((res) => res.statusCode === 409)!;
+    expect(refused.json()).toMatchObject({
+      errorCode: 'ORDER_STATUS_CHANGED',
+      details: { orderId, status: 'shipped' },
+    });
     expect(await shipmentsOf(orderId)).toHaveLength(1);
     expect(mails).toHaveLength(1);
+    expect(await statusLinesOf(orderId)).toHaveLength(1);
+  });
+});
+
+// the body names the status the page saw: a page out of date changes nothing and is told the
+// status now, before any other refusal of the step (notes: two admins, a page loaded before the
+// order was delivered)
+describe('PATCH /api/orders/:orderId/status: the status the page saw', () => {
+  // the page was loaded while the order was paid; meanwhile it was shipped and delivered
+  it('does not take a delivered order back to shipped from a page that saw it paid', async () => {
+    const orderId = await shippedOrder({ carrier: 'DHL' });
+    expect((await setStatus(admin, orderId, 'delivered')).statusCode).toBe(200);
+    const before = await orderRowOf(orderId);
+    const sends = await shipmentsOf(orderId);
+    const lines = await statusLinesOf(orderId);
+    const mails = watchMail();
+
+    const res = await setStatus(admin, orderId, 'shipped', {
+      from: 'paid',
+      shipments: [{ carrier: 'UPS', trackingNumber: 'LATE-1' }],
+    });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({
+      errorCode: 'ORDER_STATUS_CHANGED',
+      details: { orderId, status: 'delivered' },
+    });
+    expect(await orderRowOf(orderId)).toMatchObject({
+      status: 'delivered',
+      deliveredAt: before.deliveredAt,
+    });
+    expect(await shipmentsOf(orderId)).toEqual(sends);
+    expect(await statusLinesOf(orderId)).toEqual(lines);
+    expectNoMailTried(mails);
+  });
+
+  // the other admin shipped it first: the second page still shows it paid
+  it('refuses the second admin whose page saw the order before the first one shipped it', async () => {
+    const orderId = await paidOrder();
+    const seen = await seenStatusOf(orderId);
+    const mails = watchMail();
+
+    const first = await setStatus(admin, orderId, 'shipped', {
+      from: seen,
+      shipments: [{ carrier: 'DHL' }],
+    });
+    const second = await setStatus(root, orderId, 'shipped', {
+      from: seen,
+      shipments: [{ carrier: 'UPS' }],
+    });
+
+    expect(first.statusCode).toBe(200);
+    expect(second.statusCode).toBe(409);
+    expect(second.json()).toMatchObject({
+      errorCode: 'ORDER_STATUS_CHANGED',
+      details: { orderId, status: 'shipped' },
+    });
+    expect((await shipmentsOf(orderId)).map(({ carrier }) => carrier)).toEqual(['DHL']);
+    expect(mails).toHaveLength(1);
+    expect(await statusLinesOf(orderId)).toEqual([expect.objectContaining({ actorId: admin.id })]);
+  });
+
+  // the old page is told the status first, whatever else the step would be refused for
+  it.each([
+    ['a step over (paid to delivered)', 'delivered', 'shipped', false],
+    ['an order something holds', 'shipped', 'delivered', true],
+  ] as const)(
+    'answers ORDER_STATUS_CHANGED before the refusal of %s',
+    async (_case, status, from, held) => {
+      const orderId = await paidOrder();
+      if (held) await holdForReview(orderId);
+      const lines = await statusLinesOf(orderId);
+      const mails = watchMail();
+
+      const res = await setStatus(admin, orderId, status, { from });
+
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toMatchObject({
+        errorCode: 'ORDER_STATUS_CHANGED',
+        details: { orderId, status: 'paid' },
+      });
+      expect((await orderRowOf(orderId)).status).toBe('paid');
+      expect(await shipmentsOf(orderId)).toEqual([]);
+      expect(await statusLinesOf(orderId)).toEqual(lines);
+      expectNoMailTried(mails);
+    },
+  );
+
+  it.each([
+    ['without the status the page saw', { status: 'shipped' }],
+    ['with a status the page saw that no order has', { status: 'shipped', from: 'sent' }],
+  ])('refuses a step %s', async (_case, payload) => {
+    const orderId = await paidOrder();
+
+    const res = await app.inject({
+      method: 'PATCH',
+      url: `/api/orders/${orderId}/status`,
+      headers: withCsrf(csrf, accessCookie(admin)),
+      payload,
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ errorCode: 'VALIDATION_ERROR' });
+    expect((await orderRowOf(orderId)).status).toBe('paid');
   });
 });
 

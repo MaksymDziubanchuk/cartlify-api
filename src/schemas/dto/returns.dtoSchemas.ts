@@ -119,7 +119,11 @@ const returnsListQuerySchema = {
     closedTo: listDateField('Closed before this time.'),
     refundedFrom: listDateField('Some row whose money went back at this time or later.'),
     refundedTo: listDateField('Some row whose money went back before this time.'),
-    olderThanDays: listDaysField('Stated more than so many days ago.'),
+    olderThanDays: listDaysField(
+      'The days to send the goods began more than so many days ago: the statement, or for one of ' +
+        'the form without the code the moment an admin accepted it (one not accepted yet is not ' +
+        'counted).',
+    ),
     moneyDueForDays: listDaysField(
       'The money is due (the goods are in, or the shop confirmed the proof of the parcel) and ' +
         'not back, more than so many days after the statement.',
@@ -743,7 +747,7 @@ const returnsMoneyReceivedBodySchema = {
   $id: 'returnsMoneyReceivedBodySchema',
   type: 'object',
   additionalProperties: false,
-  required: ['items', 'method', 'note', 'at'],
+  required: ['method', 'note', 'at'],
   properties: {
     items: {
       type: 'array',
@@ -751,7 +755,8 @@ const returnsMoneyReceivedBodySchema = {
       maxItems: 100,
       description:
         'The rows of the statement the money came back for, each once, with the money: at most what ' +
-        'a row cost less what came back for it already.',
+        'a row cost less what came back for it already. None when only the delivery or the way ' +
+        'back came.',
       items: {
         type: 'object',
         additionalProperties: false,
@@ -772,6 +777,24 @@ const returnsMoneyReceivedBodySchema = {
           },
         },
       },
+    },
+    delivery: {
+      type: 'number',
+      exclusiveMinimum: 0,
+      maximum: 99_999_999.99,
+      multipleOf: MONEY_STEP,
+      description:
+        'The money that came back for the delivery that went back with the statement: at most what ' +
+        'went by it (a transfer sent, money sent outside the app) less what came back for it already.',
+    },
+    wayBack: {
+      type: 'number',
+      exclusiveMinimum: 0,
+      maximum: 99_999_999.99,
+      multipleOf: MONEY_STEP,
+      description:
+        'The money that came back for the way back the shop paid the buyer: at most what went by it ' +
+        'less what came back for it already.',
     },
     method: {
       type: 'string',
@@ -1292,6 +1315,67 @@ const returnsResponseSchema = {
   ],
 } as const;
 
+const returnsMoneyReceivedCorrectionBodySchema = {
+  $id: 'returnsMoneyReceivedCorrectionBodySchema',
+  type: 'object',
+  additionalProperties: false,
+  required: ['note'],
+  // rows for a line of rows, a sum for a line of the delivery or the way back: one of them
+  oneOf: [{ required: ['items'] }, { required: ['amount'] }],
+  properties: {
+    items: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 100,
+      description:
+        'For a line of rows: the rows of the line, each once, with the sum that really came for ' +
+        'each: 0 or more, at most what a row cost with what the other lines brought back for it. A ' +
+        'row not named keeps its sum.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['itemId', 'amount'],
+        properties: {
+          itemId: {
+            type: 'integer',
+            minimum: 1,
+            maximum: MAX_ID,
+            description: 'A row of the line.',
+          },
+          amount: {
+            type: 'number',
+            minimum: 0,
+            maximum: 99_999_999.99,
+            multipleOf: MONEY_STEP,
+            description: 'The sum that really came for it, to the smallest unit of the currency.',
+          },
+        },
+      },
+    },
+    amount: {
+      type: 'number',
+      minimum: 0,
+      maximum: 99_999_999.99,
+      multipleOf: MONEY_STEP,
+      description:
+        'For a line of the delivery or the way back: the sum that really came, 0 or more, at most ' +
+        'what went to the buyer by that part less what the other lines brought back by it.',
+    },
+    note: noteField('Why the sum written was wrong: for the shop.'),
+  },
+} as const;
+
+const returnsMoneyLineParamsSchema = {
+  $id: 'returnsMoneyLineParamsSchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    returnId: idPathParam('the statement'),
+    moneyLogId: idPathParam('the line money.received of the statement'),
+  },
+  required: ['returnId', 'moneyLogId'],
+} as const;
+
 export const returnsDtoSchemas = [
   returnsListQuerySchema,
   returnsListResponseSchema,
@@ -1306,6 +1390,8 @@ export const returnsDtoSchemas = [
   returnsRefundBodySchema,
   returnsRefundOutsideBodySchema,
   returnsMoneyReceivedBodySchema,
+  returnsMoneyLineParamsSchema,
+  returnsMoneyReceivedCorrectionBodySchema,
   returnsCloseBodySchema,
   returnsResponseSchema,
 ];

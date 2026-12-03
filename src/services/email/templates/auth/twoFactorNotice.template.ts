@@ -4,9 +4,10 @@ import { greetingOf } from '@services/email/greeting.js';
 import { renderTemplate } from '@services/email/renderTemplate.js';
 import { sellerLineOf } from '@services/email/seller.js';
 
-// root reset the second step of the login of an admin, or an admin or root logged in with a
-// recovery code (how many are left goes along)
-export type TwoFactorNoticeKind = 'reset' | 'recovery';
+// the second step of the login of an admin or root was set up (enabled) or moved to a new app
+// (replaced), root reset it (reset), or an admin or root logged in with a recovery code (recovery:
+// how many are left goes along)
+export type TwoFactorNoticeKind = 'enabled' | 'replaced' | 'reset' | 'recovery';
 
 export type TwoFactorNoticeTemplateArgs = {
   kind: TwoFactorNoticeKind;

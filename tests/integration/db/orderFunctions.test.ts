@@ -7,6 +7,7 @@ import { inCommittedTx, inRolledBackTx, type DbSession, type Actor } from '../..
 import {
   cartOf,
   confirm,
+  itemsMarkOf,
   itemsTotalOf,
   orderDatesOf,
   orderStateOf,
@@ -33,6 +34,7 @@ import {
 let owner: TestUser;
 let other: TestUser;
 let admin: TestUser;
+const shoppers: number[] = [];
 let product: TestProduct;
 let cheap: TestProduct;
 let scarce: TestProduct;
@@ -50,7 +52,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   try {
-    await closeSessions([owner.id, other.id, admin.id]);
+    await closeSessions([owner.id, other.id, admin.id, ...shoppers]);
   } finally {
     await prisma.$disconnect();
   }
@@ -129,11 +131,14 @@ describe('an update of a product or a variant while a payment holds its row', ()
   });
 
   it('takes an item into a cart, counting the popularity again', async () => {
+    // the cart stays: a user has one cart, so it is the one of a user of its own
+    const shopper = await createUser();
+    shoppers.push(shopper.id);
     const outcome = await whilePaymentHoldsTheRow(async (db, own) => {
-      await db.as({ role: 'USER', userId: other.id });
+      await db.as({ role: 'USER', userId: shopper.id });
       const [order] = await db.rows<{ id: number }>(
         'insert into cartlify.orders ("userId", total) values ($1, 0) returning id',
-        other.id,
+        shopper.id,
       );
       return db.attempt(
         `insert into cartlify.order_items ("orderId", "productId", "variantId", quantity, "unitPrice", "totalPrice")
@@ -715,6 +720,62 @@ describe('cartlify.pay_order', () => {
     expect(stock).toEqual({ stock: 10, reserved: 2 });
   });
 
+  it('pays with the mark of its items, and refuses the mark of other items without a change', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const orderId = await waitingOrderOf(db, owner.id, [[product.variantId, 2]]);
+      const wrong = await pay(db, admin.id, orderId, { itemsMark: '0'.repeat(64) });
+      const state = await orderStateOf(db, admin.id, orderId);
+      const stock = await stockOf(db, admin.id, product.variantId);
+      const right = await pay(db, admin.id, orderId, {
+        itemsMark: await itemsMarkOf(db, admin.id, orderId),
+      });
+      return { wrong, state, stock, right };
+    });
+
+    expect(result.wrong).toBe('ITEMS_CHANGED');
+    expect(result.state).toMatchObject({ status: 'waiting', paymentId: null });
+    expect(result.stock).toEqual({ stock: 10, reserved: 2 });
+    expect(result.right).toBe('PAID');
+  });
+
+  // every page carries the mark of its items: one without it is not a page of this order
+  it('refuses a payment whose page carries no mark of the items', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const orderId = await waitingOrderOf(db, owner.id, [[product.variantId, 2]]);
+      const unmarked = await pay(db, admin.id, orderId, { itemsMark: null });
+      return { unmarked, state: await orderStateOf(db, admin.id, orderId) };
+    });
+
+    expect(result.unmarked).toBe('ITEMS_CHANGED');
+    expect(result.state).toMatchObject({ status: 'waiting', paymentId: null });
+  });
+
+  it('gives the same mark to the same items, whatever the order of their rows', async () => {
+    const marks = await inRolledBackTx(async (db) => {
+      const a = await cartOf(db, owner.id, [
+        [product.variantId, 1],
+        [cheap.variantId, 2],
+      ]);
+      const b = await cartOf(db, other.id, [
+        [cheap.variantId, 2],
+        [product.variantId, 1],
+      ]);
+      return { markA: await itemsMarkOf(db, admin.id, a), markB: await itemsMarkOf(db, admin.id, b) };
+    });
+    // the same variants with the units the other way round
+    const changed = await inRolledBackTx(async (db) => {
+      const c = await cartOf(db, owner.id, [
+        [product.variantId, 2],
+        [cheap.variantId, 1],
+      ]);
+      return itemsMarkOf(db, admin.id, c);
+    });
+
+    expect(marks.markA).toMatch(/^[0-9a-f]{64}$/);
+    expect(marks.markB).toBe(marks.markA);
+    expect(changed).not.toBe(marks.markA);
+  });
+
   it('takes a repeated delivery of the same payment once', async () => {
     const { again, stock } = await inRolledBackTx(async (db) => {
       const orderId = await waitingOrderOf(db, owner.id, [[product.variantId, 2]]);
@@ -812,7 +873,7 @@ describe('cartlify.pay_order', () => {
       return call(
         db,
         asSystem(),
-        `select cartlify.pay_order($1::int, null, 'pi_db_none', 10)`,
+        `select cartlify.pay_order($1::int, null, 'pi_db_none', 10, 'eur', cartlify.order_items_mark($1::int))`,
         orderId,
       );
     });
@@ -893,7 +954,7 @@ describe('cartlify.pay_order', () => {
       return call(
         db,
         actor(),
-        `select cartlify.pay_order($1::int, 'stripe', 'pi_db_forged', $2::numeric)`,
+        `select cartlify.pay_order($1::int, 'stripe', 'pi_db_forged', $2::numeric, 'eur', cartlify.order_items_mark($1::int))`,
         orderId,
         amount,
       );

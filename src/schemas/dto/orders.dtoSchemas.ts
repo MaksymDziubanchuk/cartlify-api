@@ -141,7 +141,7 @@ const orderDeliverySchema = {
             },
             description:
               'sent: the carrier has it; delivered; returning, returned: on its way back to the ' +
-              'shop, back; lost: the carrier lost it.',
+              'shop, back; lost: the carrier lost it. A send by hand: sent, delivered with its order.',
           },
         },
         required: ['carrier', 'trackingNumber', 'trackingUrl', 'state'],
@@ -304,6 +304,24 @@ const orderShipmentsSchema = {
         format: 'date-time',
         description: 'When the status went back from shipped; the send stays as history.',
       },
+      deliveredAt: {
+        type: ['string', 'null'],
+        format: 'date-time',
+        description:
+          'A parcel of the delivery provider: when the carrier delivered it (the moment of its ' +
+          'event, or the one the admin gave with the step to delivered), only while it is ' +
+          'delivered. The order is delivered at the latest one of its parcels that reached the ' +
+          'buyer.',
+      },
+      revivedAt: {
+        type: ['string', 'null'],
+        format: 'date-time',
+        description:
+          'A parcel of the delivery provider the carrier took while it waited for its void: when ' +
+          'the shop learned it. What it holds may be on the shelf again: it does not send the ' +
+          'order by itself (the alert parcels_ahead_of_order), the admin does. Empty for any ' +
+          'other parcel.',
+      },
     },
     required: [
       'id',
@@ -314,6 +332,8 @@ const orderShipmentsSchema = {
       'expense',
       'shippedAt',
       'rolledBackAt',
+      'deliveredAt',
+      'revivedAt',
       'state',
       'labelUrl',
       'customsInvoice',
@@ -458,7 +478,10 @@ const ordersOrderResponseSchema = {
     deliveredAt: {
       type: 'string',
       format: 'date-time',
-      description: 'When the order was delivered, only while it is delivered.',
+      description:
+        'When the order was delivered, only while it is delivered: the step to delivered or the ' +
+        'moment the admin gave with it; an order of the delivery provider, the latest delivery of ' +
+        'its parcels that reached the buyer. The period of withdrawal counts from it.',
     },
     withdrawalEndsAt: {
       type: 'string',
@@ -1057,6 +1080,17 @@ const ordersCurrentConfirmBodySchema = {
         '(DELIVERY_PRICE_CHANGED, with the price now) and nothing is confirmed: the page shows the ' +
         'price now and the buyer confirms again.',
     },
+    expectedItemsTotal: {
+      type: 'number',
+      minimum: 0,
+      maximum: 99999999.99,
+      multipleOf: MONEY_STEP,
+      description:
+        'Required: the sum of the items the page showed the buyer (`itemsTotal` of the order as ' +
+        'its read gave it). The confirmation brings the order to the prices of now and drops the ' +
+        'items a buyer does not see; another sum refuses it (ORDER_PRICES_CHANGED, with the sum ' +
+        'now) and nothing is confirmed: the page reads the order again and the buyer confirms again.',
+    },
     invoice: {
       type: 'boolean',
       description:
@@ -1065,7 +1099,7 @@ const ordersCurrentConfirmBodySchema = {
         'order makes it anyway.',
     },
   },
-  required: ['orderId', 'expectedDeliveryPrice'],
+  required: ['orderId', 'expectedItemsTotal', 'expectedDeliveryPrice'],
 } as const;
 
 const ordersDeliveryOptionsBodySchema = {
@@ -1422,8 +1456,12 @@ const ordersGetQuerySchema = {
         'coming_back: a parcel going back to the shop or back at it with units no statement ' +
         'holds; lost: a parcel the carrier lost with units no statement holds; ahead: a cancelled ' +
         'order a parcel of went to the buyer after the cancel, a paid order something holds the ' +
-        'carrier took a parcel of, or a paid order the carrier has every live parcel of and that ' +
-        'is not shipped; none: a paid order of the carrier with no live parcel yet.',
+        'carrier took a parcel of, a paid order the carrier has every live parcel of and that is ' +
+        'not shipped, a paid order a parcel of which the carrier took while it waited for its ' +
+        'void, a shipped order with an open refusal whose live parcels were all delivered, a ' +
+        'shipped order whose live parcels are all over, one delivered, with nothing left to wait ' +
+        'for, or a paid or shipped order whose live parcels hold more units than it bought; none: ' +
+        'a paid order of the carrier with no live parcel yet.',
     },
     parcelsMadeTo: {
       type: 'string',
@@ -1762,8 +1800,10 @@ const deliveredAtSchema = {
   format: 'date-time',
   description:
     'With the step to delivered: the moment the carrier delivered the order (a pickup: it was ' +
-    'collected), when the admin marks it later; not before the order was sent (a pickup: paid) and ' +
-    'never of the future (ORDER_DELIVERED_AT_INVALID). Now when none is given. The period of ' +
+    'collected), when the admin marks it later; not before the send of a parcel that reached the ' +
+    'buyer or is on its way (a pickup: paid) and never of the future ' +
+    '(ORDER_DELIVERED_AT_INVALID); the parcels of the delivery provider on their way are ' +
+    'delivered at it too. Now when none is given. The period of ' +
     'withdrawal counts from it. Not allowed with another step (DELIVERED_AT_NOT_ALLOWED).',
 } as const;
 
@@ -1774,6 +1814,17 @@ const keepShippingCostSchema = {
     'send as owed (the carrier was used), false makes it 0 (the shipping was a mistake: a line of ' +
     'the money journal corrects the cost it had to nothing, the admin log keeps it). Needed ' +
     'then (KEEP_SHIPPING_COST_REQUIRED), not allowed otherwise (KEEP_SHIPPING_COST_NOT_ALLOWED).',
+} as const;
+
+// the status the page saw the order in: the step goes only from it
+const statusSeenSchema = {
+  type: 'string',
+  enum: ['pending', 'unconfirmed', 'waiting', 'paid', 'shipped', 'delivered', 'cancelled'],
+  description:
+    'The status the page saw the order in before the step. An order in another status now is ' +
+    'ORDER_STATUS_CHANGED with details { orderId, status } (the status now), checked before any ' +
+    'other refusal of the step, and nothing changes: another admin moved the order meanwhile, ' +
+    'the page reloads it.',
 } as const;
 
 // one step for many orders
@@ -1793,11 +1844,12 @@ const ordersBulkStatusBodySchema = {
         additionalProperties: false,
         properties: {
           orderId: { type: 'integer', minimum: 1, maximum: MAX_ID },
+          from: statusSeenSchema,
           shipments: shipmentsInputSchema,
           keepShippingCost: keepShippingCostSchema,
           deliveredAt: deliveredAtSchema,
         },
-        required: ['orderId'],
+        required: ['orderId', 'from'],
       },
     },
   },
@@ -1831,7 +1883,7 @@ const ordersBulkStatusResponseSchema = {
               'Without ok: why the order did not take the step, the code PATCH ' +
               '/api/orders/{orderId}/status would answer (ORDER_NOT_FOUND, ' +
               'ORDER_STATUS_TRANSITION_INVALID, ORDER_HAS_OPEN_REFUSAL, ORDER_ON_HOLD with ' +
-              'details.holds, ORDER_STATUS_CHANGED, RESOURCE_BUSY, ' +
+              'details.holds, ORDER_STATUS_CHANGED with details { orderId, status }, RESOURCE_BUSY, ' +
               'SHIPMENT_NOT_ALLOWED, SHIPMENT_CARRIER_REQUIRED, ' +
               'SHIPMENT_CARRIER_INVALID, SHIPMENT_NUMBER_INVALID, KEEP_SHIPPING_COST_REQUIRED, ' +
               'KEEP_SHIPPING_COST_NOT_ALLOWED, DELIVERED_AT_NOT_ALLOWED, ORDER_DELIVERED_AT_INVALID).',
@@ -1858,11 +1910,12 @@ const ordersUpdateStatusBodySchema = {
         '(collected), and one step back: delivered to shipped, shipped to paid. A cancel is a ' +
         'statement of return: POST /api/returns with the reason shop_cancel or refused.',
     },
+    from: statusSeenSchema,
     shipments: shipmentsInputSchema,
     keepShippingCost: keepShippingCostSchema,
     deliveredAt: deliveredAtSchema,
   },
-  required: ['status'],
+  required: ['status', 'from'],
 } as const;
 
 const ordersShipmentParamsSchema = {
@@ -2130,6 +2183,40 @@ const ordersHoldDecisionBodySchema = {
   },
 } as const;
 
+const ordersMoneyLineParamsSchema = {
+  $id: 'ordersMoneyLineParamsSchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    orderId: idPathParam('the order'),
+    moneyLogId: idPathParam('the line money.received of a send of the order'),
+  },
+  required: ['orderId', 'moneyLogId'],
+} as const;
+
+const ordersCarrierMoneyCorrectionBodySchema = {
+  $id: 'ordersCarrierMoneyCorrectionBodySchema',
+  type: 'object',
+  additionalProperties: false,
+  required: ['amount', 'note'],
+  properties: {
+    amount: {
+      type: 'number',
+      minimum: 0,
+      maximum: 99_999_999.99,
+      multipleOf: MONEY_STEP,
+      description:
+        'What the carrier really paid, to the smallest unit of the currency (0: nothing).',
+    },
+    note: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 500,
+      description: 'Why the sum written was wrong: for the shop.',
+    },
+  },
+} as const;
+
 export const ordersDtoSchemas = [
   ordersWithdrawBodySchema,
   ordersReturnProofParamsSchema,
@@ -2159,6 +2246,8 @@ export const ordersDtoSchemas = [
   ordersShipmentParamsSchema,
   ordersShipmentUpdateBodySchema,
   ordersCarrierMoneyBodySchema,
+  ordersMoneyLineParamsSchema,
+  ordersCarrierMoneyCorrectionBodySchema,
   ordersDeliveryUpdateBodySchema,
   ordersUpdateStatusResponseSchema,
   ordersListResponseSchema,

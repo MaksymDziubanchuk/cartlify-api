@@ -238,7 +238,7 @@ describe('PATCH /api/root/admins/:adminId', () => {
       expect((await deleteAccount(admin.id)).statusCode).toBe(200);
 
       // the account is gone, so the right does not work, whatever the column keeps
-      const [before] = (await listed(`deleted+${admin.id}+`)).filter((a) => a.id === admin.id);
+      const [before] = (await listed(`deleted+${admin.id}@`)).filter((a) => a.id === admin.id);
       expect(before).toMatchObject({ canManageNewsletters: false });
 
       const res = await setRight(admin.id, false);

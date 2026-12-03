@@ -92,6 +92,18 @@
     "recoveryHeading": "Se usó un código de recuperación para iniciar sesión",
     "recoveryBody": "Se inició sesión en tu cuenta con un código de recuperación el {{at}}. Códigos de recuperación restantes: {{left}}. Si perdiste el teléfono, configura la aplicación en uno nuevo desde tu perfil.",
     "recoveryLeadTxt": "Se inició sesión en tu cuenta de {{appName}} con un código de recuperación el {{at}}. Códigos de recuperación restantes: {{left}}. Si perdiste el teléfono, configura la aplicación en uno nuevo desde tu perfil.",
+    "enabledSubject": "{{appName}} — Se activó el segundo paso de tu inicio de sesión",
+    "enabledTitle": "{{appName}} — Segundo paso activado",
+    "enabledPreview": "Se configuró una aplicación de autenticación para iniciar sesión en tu cuenta de {{appName}}.",
+    "enabledHeading": "Se activó el segundo paso de tu inicio de sesión",
+    "enabledBody": "Se configuró una aplicación de autenticación como segundo paso del inicio de sesión de tu cuenta el {{at}}. A partir de ahora, el inicio de sesión pide su código o uno de los códigos de recuperación que se mostraron al configurarla.",
+    "enabledLeadTxt": "Se configuró una aplicación de autenticación como segundo paso del inicio de sesión de tu cuenta de {{appName}} el {{at}}. A partir de ahora, el inicio de sesión pide su código o uno de los códigos de recuperación que se mostraron al configurarla.",
+    "replacedSubject": "{{appName}} — Se reemplazó tu aplicación de autenticación",
+    "replacedTitle": "{{appName}} — Aplicación de autenticación reemplazada",
+    "replacedPreview": "Una nueva aplicación de autenticación es ahora el segundo paso del inicio de sesión de tu cuenta de {{appName}}.",
+    "replacedHeading": "Se reemplazó tu aplicación de autenticación",
+    "replacedBody": "Una nueva aplicación de autenticación pasó a ser el segundo paso del inicio de sesión de tu cuenta el {{at}}. La aplicación anterior ya no funciona, se cerraron todas las demás sesiones de la cuenta y se olvidaron los navegadores de confianza.",
+    "replacedLeadTxt": "Una nueva aplicación de autenticación pasó a ser el segundo paso del inicio de sesión de tu cuenta de {{appName}} el {{at}}. La aplicación anterior ya no funciona, se cerraron todas las demás sesiones de la cuenta y se olvidaron los navegadores de confianza.",
     "notYou": "Si no fuiste tú, avisa a root enseguida y cambia tu contraseña.",
     "button": "Abrir la página de inicio de sesión"
   },
@@ -199,6 +211,10 @@
     "headingReturn": "Tu ticket de devolución",
     "bodySale": "El ticket de tu pedido n.º {{orderId}} por {{amount}} está registrado en la Agencia Tributaria.",
     "bodyReturn": "El ticket del dinero devuelto de tu pedido n.º {{orderId}} ({{amount}}) está registrado en la Agencia Tributaria.",
+    "subjectCorrection": "{{appName}} — Ticket rectificativo del pedido n.º {{orderId}}",
+    "previewCorrection": "El ticket rectificativo del pedido n.º {{orderId}} ({{amount}}) está registrado.",
+    "headingCorrection": "Ticket rectificativo",
+    "bodyCorrection": "El ticket rectificativo de tu pedido n.º {{orderId}} ({{amount}}) está registrado en la Agencia Tributaria. Rectifica un ticket anterior del pedido; no tienes que hacer nada.",
     "numberLine": "Número del ticket: {{number}}",
     "checkLine": "Puedes comprobarlo en la Agencia Tributaria aquí:"
   },
@@ -233,6 +249,7 @@
     "OUT_OF_STOCK": "la reserva del pedido terminó y algunos artículos ya no estaban en stock",
     "ALREADY_PAID_OTHER_PAYMENT": "el pedido ya estaba pagado con otro pago",
     "AMOUNT_MISMATCH": "el pedido cambió después de abrir la página de pago",
+    "ITEMS_CHANGED": "los artículos del pedido cambiaron después de abrir la página de pago",
     "ORDER_NOT_PAYABLE": "el pedido ya no podía aceptar un pago",
     "ORDER_NOT_FOUND": "el pedido ya no existe"
   },
@@ -380,6 +397,13 @@
     "proofLineAccountNoProof": "Cuando hayas enviado el paquete, indica el transportista y el número en tu pedido.",
     "linkLabelForm": "Indicar el paquete",
     "linkIntroForm": "Cuéntanos sobre el paquete aquí:"
+  },
+  "returnAccepted": {
+    "subject": "{{appName}} — Desistimiento del pedido #{{orderId}} aceptado",
+    "preview": "Revisamos tu desistimiento del pedido #{{orderId}} y lo aceptamos.",
+    "heading": "Desistimiento aceptado",
+    "body": "Revisamos tu desistimiento del pedido #{{orderId}} del {{statedAt}} y lo aceptamos.",
+    "proofLine": "Cuando hayas enviado el paquete, escríbenos con el transportista y el número del paquete."
   },
   "accountDeleted": {
     "subject": "{{appName}} — Tu cuenta está eliminada",

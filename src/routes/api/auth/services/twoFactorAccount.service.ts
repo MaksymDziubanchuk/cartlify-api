@@ -1,3 +1,4 @@
+import type { FastifyBaseLogger } from 'fastify';
 import type { Prisma, Role } from '@prisma/client';
 import { shopSettings } from '@config/shopSettings.js';
 import { newRecoveryCodes, recoveryCodeHash } from '@helpers/twoFactor/recoveryCodes.js';
@@ -9,20 +10,23 @@ import {
 import { ForbiddenError, NotFoundError, UnauthorizedError } from '@utils/errors.js';
 
 import { currentSessionIdOf } from './sessions.service.js';
+import { closeAllSessions } from './helpers/tokenRotation.helper.js';
+import { sendTwoFactorNoticeEmail } from './helpers/sendTwoFactorNoticeEmail.helper.js';
 import { type TwoFactorTicket } from './helpers/twoFactorTicket.helper.js';
 import {
   isStaff,
   lockRow,
   liveDevices,
-  devicesJson,
   deviceOfCookie,
-  assertNotPaused,
-  takeProof,
+  lockSessionCount,
+  assertSessionNotPaused,
+  takeSessionProof,
   accountLineOf,
   failedCodeOf,
   asAccount,
   type TwoFactorProof,
 } from './helpers/twoFactorProof.helper.js';
+import { chatWsConnectionManager } from '@routes/api/chat/ws/chatWs.connectionManager.js';
 
 // the second step of an admin or root in their own account: where it stands, the trusted
 // browsers, the recovery codes and another application
@@ -31,7 +35,14 @@ import {
 const RECENT_RECOVERY_LOGIN_MS = 10 * 60 * 1000;
 
 type Tx = Prisma.TransactionClient;
-type Actor = { id: number; role: Role };
+// sessionId: the session of the request (src/middlewares/auth.ts)
+type Actor = { id: number; role: Role; sessionId?: string | undefined };
+
+// the session the step that ends the other sessions keeps
+const ownSessionOf = (actor: Actor): string => {
+  if (!actor.sessionId) throw new UnauthorizedError('LOGIN_REQUIRED');
+  return actor.sessionId;
+};
 
 const requireRow = async (tx: Tx, userId: number) => {
   const row = await lockRow(tx, userId);
@@ -79,19 +90,19 @@ export async function twoFactorStatus(
   });
 }
 
-// the admin no longer trusts a browser: the code is asked on it at the next login
+// the admin no longer trusts a browser: it may be in other hands, so it goes the way a change of
+// the password goes. Every other session of the account ends and every trusted browser is
+// forgotten, the one of this session too (closeAllSessions): the code is asked on each at its next
+// login; this session goes on
 export async function forgetTrustedDevice(actor: Actor, deviceId: string): Promise<void> {
+  const keepSessionId = ownSessionOf(actor);
+
   await asAccount(actor, async (tx) => {
     const row = await requireRow(tx, actor.id);
     const device = row.trustedDevices.find((one) => one.id === deviceId);
     if (!device) return new NotFoundError('TRUSTED_DEVICE_NOT_FOUND');
 
-    await tx.userTwoFactor.update({
-      where: { userId: actor.id },
-      data: {
-        trustedDevices: devicesJson(row.trustedDevices.filter((one) => one.id !== deviceId)),
-      },
-    });
+    await closeAllSessions(tx, { userId: actor.id, at: new Date(), keepSessionId });
     await accountLineOf(tx, actor.id, 'two_factor.device_forget', {
       field: 'trustedDevice',
       old: device.label,
@@ -99,6 +110,10 @@ export async function forgetTrustedDevice(actor: Actor, deviceId: string): Promi
     });
     return undefined;
   });
+
+  // after the commit: the chat sockets close with the other sessions (the one of this browser
+  // connects again with its session, which goes on)
+  chatWsConnectionManager.closeActor(actor.id, 'SESSION_CLOSED');
 }
 
 // a new set of recovery codes for a code of the app; the old ones stop working
@@ -107,19 +122,19 @@ export async function renewRecoveryCodes(actor: Actor, code: string): Promise<st
   const codes = newRecoveryCodes();
 
   return asAccount(actor, async (tx) => {
+    const session = await lockSessionCount(tx, actor.id, actor.sessionId);
     const row = await requireRow(tx, actor.id);
-    assertNotPaused(row, now);
+    assertSessionNotPaused(session, now);
 
-    const taken = takeProof(row, { code }, now, { recovery: false });
+    const taken = await takeSessionProof(tx, row, session, { code }, now, { recovery: false });
     if (!taken.ok) {
-      await tx.userTwoFactor.update({ where: { userId: actor.id }, data: taken.data });
       await failedCodeOf(tx, actor.id, taken.error);
       return taken.error;
     }
 
     await tx.userTwoFactor.update({
       where: { userId: actor.id },
-      data: { ...taken.data, recoveryCodes: codes.map(recoveryCodeHash), usedRecoveryCodes: [] },
+      data: { recoveryCodes: codes.map(recoveryCodeHash), usedRecoveryCodes: [] },
     });
     await accountLineOf(tx, actor.id, 'two_factor.recovery_renew', {
       field: 'recoveryCodes',
@@ -165,8 +180,9 @@ export async function startTwoFactorReplace(
   const now = new Date();
 
   const email = await asAccount(actor, async (tx) => {
+    const session = await lockSessionCount(tx, actor.id, actor.sessionId);
     const row = await requireRow(tx, actor.id);
-    assertNotPaused(row, now);
+    assertSessionNotPaused(session, now);
 
     const found = await tx.user.findUnique({ where: { id: actor.id }, select: { email: true } });
     if (!found) throw new NotFoundError('TWO_FACTOR_NOT_FOUND');
@@ -179,11 +195,8 @@ export async function startTwoFactorReplace(
       return found.email;
     }
 
-    const taken = takeProof(row, proof, now, { recovery: true });
     // a used recovery code changes nothing
-    if (Object.keys(taken.data).length) {
-      await tx.userTwoFactor.update({ where: { userId: actor.id }, data: taken.data });
-    }
+    const taken = await takeSessionProof(tx, row, session, proof, now, { recovery: true });
     if (!taken.ok) await failedCodeOf(tx, actor.id, taken.error);
     return taken.ok ? found.email : taken.error;
   });
@@ -204,15 +217,19 @@ export async function startTwoFactorReplace(
   };
 }
 
-// the first code of the new app makes it the one: the old app stops working, the session goes on
+// the first code of the new app makes it the one: the old app stops working; the phone of the old
+// app may be in other hands, so every other session ends and every trusted browser is forgotten
+// (closeAllSessions, as a change of the password); this session goes on, and the owner gets a mail
 export async function confirmTwoFactorReplace(
   actor: Actor,
   ticket: TwoFactorTicket,
   code: string,
+  log: FastifyBaseLogger,
 ): Promise<void> {
   if (ticket.userId !== actor.id || !ticket.pending) {
     throw new UnauthorizedError('TWO_FACTOR_TICKET_INVALID');
   }
+  const keepSessionId = ownSessionOf(actor);
 
   const now = new Date();
   const step = matchTotpCode(decryptTwoFactorSecret(ticket.pending), code, {
@@ -221,25 +238,45 @@ export async function confirmTwoFactorReplace(
   });
   if (step === null) throw new UnauthorizedError('TWO_FACTOR_CODE_INVALID');
 
-  await asAccount(actor, async (tx) => {
+  const owner = await asAccount(actor, async (tx) => {
     await requireRow(tx, actor.id);
     await tx.userTwoFactor.update({
       where: { userId: actor.id },
-      // the browsers trusted while the old app was in use are trusted no more: the code is asked on
-      // each at its next login
       data: {
         secretEnc: ticket.pending!,
         lastUsedStep: step,
         failedCodes: 0,
         pausedUntil: null,
-        trustedDevices: devicesJson([]),
       },
     });
+    // the browsers trusted while the old app was in use go with the other sessions
+    await closeAllSessions(tx, { userId: actor.id, at: now, keepSessionId });
     await accountLineOf(tx, actor.id, 'two_factor.replace', {
       field: 'twoFactorApp',
       old: 'replaced',
       new: 'new',
     });
-    return undefined;
+    // where the mail below goes, and in which language
+    return tx.user.findUniqueOrThrow({
+      where: { id: actor.id },
+      select: { email: true, name: true, locale: true },
+    });
   });
+
+  // after the commit: the chat sockets close with the other sessions (the one of this browser
+  // connects again with its session, which goes on)
+  chatWsConnectionManager.closeActor(actor.id, 'SESSION_CLOSED');
+
+  // the owner learns that another app is the one now. After the commit; a failure of the mail is
+  // only logged, the new app stands
+  await sendTwoFactorNoticeEmail(
+    {
+      kind: 'replaced',
+      to: owner.email,
+      at: now,
+      userName: owner.name,
+      locale: owner.locale,
+    },
+    log,
+  );
 }

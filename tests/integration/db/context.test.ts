@@ -133,26 +133,28 @@ beforeAll(async () => {
   await createAccountLog(owner, new Date());
   await createResetToken(owner.id);
 
-  orderId = await testTx(async (tx) => {
-    await setUserContext(tx, { userId: owner.id, role: 'USER' });
-    const order = await tx.order.create({
-      data: {
-        userId: owner.id,
-        total: 0,
-        items: {
-          create: {
-            productId: product.id,
-            variantId: product.variantId,
-            quantity: 1,
-            unitPrice: 10,
-            totalPrice: 10,
+  // the cart comes after the paid order: a user has one cart, and the paid order was one first
+  const makeCart = () =>
+    testTx(async (tx) => {
+      await setUserContext(tx, { userId: owner.id, role: 'USER' });
+      const order = await tx.order.create({
+        data: {
+          userId: owner.id,
+          total: 0,
+          items: {
+            create: {
+              productId: product.id,
+              variantId: product.variantId,
+              quantity: 1,
+              unitPrice: 10,
+              totalPrice: 10,
+            },
           },
         },
-      },
-      select: { id: true },
+        select: { id: true },
+      });
+      return order.id;
     });
-    return order.id;
-  });
 
   // a paid order: what it took from the batch of the product is in order_batch_allocations
   await testTx(async (tx) => {
@@ -188,7 +190,7 @@ beforeAll(async () => {
     });
     await tx.$executeRaw`select cartlify.confirm_order(${paid.id}::int, '15 minutes'::interval)`;
     await setAdminContext(tx);
-    await tx.$executeRaw`select cartlify.pay_order(${paid.id}::int, 'stripe'::cartlify."PaymentProvider", ${`pi_context_${paid.id}`}, 10)`;
+    await tx.$executeRaw`select cartlify.pay_order(${paid.id}::int, 'stripe'::cartlify."PaymentProvider", ${`pi_context_${paid.id}`}, 10, 'eur', cartlify.order_items_mark(${paid.id}::int))`;
     // sent: a row of the sends of the order
     await tx.$executeRaw`update cartlify.orders set status = 'shipped' where id = ${paid.id}`;
     await tx.$executeRaw`insert into cartlify.order_shipments ("orderId", carrier) values (${paid.id}, 'DHL')`;
@@ -199,6 +201,7 @@ beforeAll(async () => {
       join cartlify.order_items as i on i."orderId" = s."orderId"
       where s."orderId" = ${paid.id}`;
   });
+  orderId = await makeCart();
 
   await testTx(async (tx) => {
     await setUserContext(tx, { userId: admin.id, role: 'ADMIN' });
@@ -207,6 +210,8 @@ beforeAll(async () => {
       ${product.id}::int, 'OTHER'::cartlify."AuditAction", 'product.update', '[]'::jsonb)`;
     await tx.$executeRaw`select cartlify.log_variant_price_change(
       ${product.variantId}::int, 10, 12, 'fixed'::cartlify."PriceChangeMode", 2, 'price.set')`;
+    // the mark of a delivery of the admin
+    await tx.$executeRaw`select cartlify.mark_stock_request('delivery', gen_random_uuid())`;
     // a setting of an alert of the admin
     await tx.adminAlertSetting.create({
       data: { userId: admin.id, kind: 'low_stock', subscribed: false, threshold: 10 },
@@ -414,7 +419,8 @@ describe('without a context', () => {
             admin.id,
           );
         }
-        const orderId = await paidOrderOf(db, owner.id, admin.id, [[product.variantId, 1]]);
+        // of the voter: the owner has a cart already, and a user has one cart
+        const orderId = await paidOrderOf(db, voter.id, admin.id, [[product.variantId, 1]]);
 
         // a version of the terms and a consent to it, the same way: a version committed would be
         // in force for every other file
@@ -432,6 +438,11 @@ describe('without a context', () => {
         );
 
         await db.as({ role: 'ADMIN', userId: admin.id });
+        // sent: the goods of the statement are with the buyer and come back by a parcel
+        await db.rows(
+          "update cartlify.orders set status = 'shipped' where id = $1 returning id",
+          orderId,
+        );
         const [item] = await db.rows<{ id: number }>(
           'select id from cartlify.order_items where "orderId" = $1',
           orderId,
@@ -518,7 +529,7 @@ describe('without a context', () => {
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );
 
-    expect(Object.keys(hidden)).toHaveLength(51);
+    expect(Object.keys(hidden)).toHaveLength(52);
     expect(Object.entries(hidden).filter(([name, n]) => n > 0 && !CATALOG.includes(name))).toEqual(
       [],
     );
@@ -593,7 +604,8 @@ describe('without a context', () => {
     ],
     [
       'pay_order',
-      () => `select cartlify.pay_order(${orderId}, 'stripe', 'pi_none', 10)`,
+      () =>
+        `select cartlify.pay_order(${orderId}, 'stripe', 'pi_none', 10, 'eur', cartlify.order_items_mark(${orderId}::int))`,
       'ORDER_PAY_FORBIDDEN',
     ],
     [

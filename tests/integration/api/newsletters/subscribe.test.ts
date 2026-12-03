@@ -21,11 +21,15 @@ import { createUser, uniqueEmail, type TestUser } from '../../../helpers/factori
 import { takeLogs } from '../../../helpers/logs.js';
 import {
   answerNewsletterMail,
+  breakBounceClearing,
   breakSpamReportClearing,
+  isOnList,
   linkParts,
   linkToken,
   mailedToken,
+  putOnList,
   refuseMail,
+  watchBounceClearing,
   watchNewsletterMail,
   watchSpamReportClearing,
   type SentMail,
@@ -241,6 +245,45 @@ describe('POST /api/newsletters/subscriptions, a guest', () => {
         locale: 'uk',
       }),
     ]);
+  });
+
+  // whoever types the address has proved nothing: the mail of the confirmation goes past the list of
+  // bounces (an address that bounced once may work again, and the person asks for the mail now),
+  // never past the list of complaints, and the form takes the address off no list
+  it('sends the confirmation past the list of bounces only, and clears no list', async () => {
+    const bounced = fresh('bounced');
+    const complained = fresh('complained');
+    putOnList(bounced, 'bounces');
+    putOnList(complained, 'spam_reports');
+    const bounces = watchBounceClearing();
+    const complaints = watchSpamReportClearing();
+    const mails = watchNewsletterMail();
+
+    await subscribe(guestBody(bounced, 'en'));
+    await subscribe(guestBody(complained, 'en'));
+
+    const pastBounces = { bypass_bounce_management: { enable: true } };
+    expect(
+      mails.map((mail) => [mail.to[0], mail.subject, mail.mailSettings, mail.droppedBy]),
+    ).toEqual([
+      [bounced, confirmSubject('en'), pastBounces, null],
+      [complained, confirmSubject('en'), pastBounces, 'spam_reports'],
+    ]);
+    expect(bounces).toEqual([]);
+    expect(complaints).toEqual([]);
+    expect(isOnList(bounced, 'bounces')).toBe(true);
+    expect(isOnList(complained, 'spam_reports')).toBe(true);
+  });
+
+  it('sends "you are already subscribed" past no list', async () => {
+    const email = fresh('already');
+    await arrange({ email, locale: 'en' });
+    const mails = watchNewsletterMail();
+
+    await subscribe(guestBody(email, 'uk'));
+
+    expect(mails).toHaveLength(1);
+    expect(mails[0]).toMatchObject({ subject: alreadySubject('en'), mailSettings: {} });
   });
 
   it('keeps the address in lower case, also in the mail', async () => {
@@ -1151,6 +1194,80 @@ describe('POST /api/newsletters/subscriptions, a signed-in user for their own ad
     expect(again.statusCode).toBe(201);
     const rows = await rowsOf(user.email);
     expect(rows.map((row) => row.status)).toEqual(['ended', 'active']);
+  });
+
+  // the owner proved the address by the login; while it is on a list of the provider every mail to it
+  // is dropped, and the first campaign would stop (bounce) or pause (complaint) the new subscription
+  describe('the lists of the mail provider', () => {
+    it('takes the address off the lists of bounces and of complaints once the subscription is made', async () => {
+      const user = await createUser();
+      emails.push(user.email);
+      const address = user.email.toLowerCase();
+      putOnList(address, 'bounces');
+      putOnList(address, 'spam_reports');
+      const bounces = watchBounceClearing();
+      const complaints = watchSpamReportClearing();
+
+      const res = await subscribe({}, { cookie: accessCookie(user) });
+
+      expect(res.statusCode).toBe(201);
+      expect(bounces).toEqual([{ email: address, stream: 'newsletter', status: 204 }]);
+      expect(complaints).toEqual([{ email: address, stream: 'newsletter', status: 204 }]);
+      expect(isOnList(address, 'bounces')).toBe(false);
+      expect(isOnList(address, 'spam_reports')).toBe(false);
+    });
+
+    it('takes it off as well when a request of the form that waited becomes the subscription', async () => {
+      const user = await createUser();
+      emails.push(user.email);
+      await arrange({ email: user.email, source: 'form', status: 'pending' });
+      const bounces = watchBounceClearing();
+      const complaints = watchSpamReportClearing();
+
+      expect((await subscribe({}, { cookie: accessCookie(user) })).statusCode).toBe(201);
+
+      expect(bounces).toHaveLength(1);
+      expect(complaints).toHaveLength(1);
+    });
+
+    it('touches no list when a subscription is in force already, or the address is not verified', async () => {
+      const subscribed = await createUser();
+      emails.push(subscribed.email);
+      await subscribe({}, { cookie: accessCookie(subscribed) });
+      const unverified = await createUser({ isVerified: false });
+      emails.push(unverified.email);
+      const bounces = watchBounceClearing();
+      const complaints = watchSpamReportClearing();
+
+      expect((await subscribe({}, { cookie: accessCookie(subscribed) })).statusCode).toBe(409);
+      expect((await subscribe({}, { cookie: accessCookie(unverified) })).statusCode).toBe(403);
+
+      expect(bounces).toEqual([]);
+      expect(complaints).toEqual([]);
+    });
+
+    it.each(['refused', 'unreachable'] as const)(
+      'keeps the subscription when the lists are %s, and only logs it without the address',
+      async (broken) => {
+        const user = await createUser();
+        emails.push(user.email);
+        breakBounceClearing(broken);
+        breakSpamReportClearing(broken);
+
+        const res = await subscribe({}, { cookie: accessCookie(user) });
+
+        expect(res.statusCode).toBe(201);
+        expect(res.json()).toMatchObject({ subscribed: true, status: 'active' });
+        expect((await rowsOf(user.email)).map((row) => row.status)).toEqual(['active']);
+        const logged = [
+          ...takeLogs({ msg: 'bounce of the newsletter account was not cleared' }),
+          ...takeLogs({ msg: 'spam report of the newsletter account was not cleared' }),
+        ];
+        expect(logged).toHaveLength(2);
+        expect(logged.every((entry) => entry.level === 40)).toBe(true);
+        expect(JSON.stringify(logged).toLowerCase()).not.toContain(user.email.toLowerCase());
+      },
+    );
   });
 });
 

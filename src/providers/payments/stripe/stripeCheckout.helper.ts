@@ -28,6 +28,8 @@ type BuildCheckoutSessionPayloadArgs = {
   total: number;
   reservationExpiresAt: Date;
   items: { name: string; unitPrice: number; quantity: number }[];
+  // the mark of the items the page is opened for, kept in its metadata
+  itemsMark: string;
   // what the buyer pays for the delivery, a line of its own when it is above 0
   deliveryPrice?: number;
   // where and to whom the order goes: the payment carries it, it helps Stripe tell a fraud
@@ -154,6 +156,7 @@ function buildCheckoutSessionPayload({
   total,
   reservationExpiresAt,
   items,
+  itemsMark,
   deliveryPrice = 0,
   shipping = null,
   customerEmail,
@@ -216,6 +219,8 @@ function buildCheckoutSessionPayload({
       entityType: 'order',
       entityId: String(orderId),
       userId: String(userId),
+      // the items the page is opened for: its payment is compared with the order when it comes
+      items: itemsMark,
     },
     line_items: lines,
     // the payment names the shop and the order, the bank statement and the dashboard show it
@@ -340,6 +345,13 @@ function getUserIdFromCheckoutSession(session: Stripe.Checkout.Session): number 
   return Number.isInteger(userId) && userId > 0 ? userId : null;
 }
 
+// the mark of the items the page was opened for (metadata.items); null for a page opened before it
+// carried one, or a value that is not a mark
+function getItemsMarkFromCheckoutSession(session: Stripe.Checkout.Session): string | null {
+  const mark = session.metadata?.items;
+  return typeof mark === 'string' && /^[0-9a-f]{64}$/.test(mark) ? mark : null;
+}
+
 // get payment intent id from paid stripe checkout session
 function getPaymentIntentIdFromCheckoutSession(session: Stripe.Checkout.Session): string {
   const paymentIntent = session.payment_intent;
@@ -401,6 +413,7 @@ function paymentPageReadingOf(session: Stripe.Checkout.Session): PaymentPageRead
     paymentId,
     amount,
     currency: session.currency,
+    itemsMark: getItemsMarkFromCheckoutSession(session),
   };
 }
 

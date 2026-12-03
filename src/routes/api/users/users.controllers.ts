@@ -23,6 +23,7 @@ import { discardUploads, type UploadImageResult } from '@providers/files/index.j
 import { BadRequestError } from '@utils/errors.js';
 
 import pickDefined from '@helpers/parameterNormalize.js';
+import { formParts } from '@helpers/formParts.js';
 import { clearAuthCookies } from '@routes/api/auth/services/helpers/authCookies.helper.js';
 import { usersServices } from './users.services.js';
 import type { ExportPersonResponseDto } from './services/exportPerson.service.js';
@@ -106,7 +107,7 @@ const patchMe: ControllerRouter<{}, UpdateMeBodyDto, {}, UserResponseDto> = asyn
   try {
     if (req.isMultipart()) {
       // parse multipart parts manually because file streams must be consumed during parsing
-      for await (const part of req.parts()) {
+      for await (const part of formParts(req)) {
         if (part.type === 'file') {
           // a file input left empty: the browser sends the part without a file name and without
           // bytes. No file was chosen, the other fields of the form are saved
@@ -240,7 +241,7 @@ const deleteMe: ControllerRouter<{}, DeleteMeBodyDto, {}, void> = async (req, re
 
   const args = pickDefined<DeleteMeDto>(
     { userId: id, log: req.log },
-    { password, confirmOpenOrders },
+    { password, confirmOpenOrders, sessionId: req.sessionId },
   );
   await usersServices.deleteMe(args);
 

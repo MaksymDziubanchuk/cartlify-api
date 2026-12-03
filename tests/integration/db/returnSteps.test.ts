@@ -651,10 +651,11 @@ describe('the money of a statement', () => {
   });
 
   // a refund made by hand root decided on: no money moves for the rows it pays. An order whose
-  // every unit went back is cancelled, each statement the decision paid is told of it
+  // every unit went back is cancelled, each statement the decision paid is told of it; the delivery
+  // the decision paid back too counts as gone back with them (paidDelivery)
   it.each([
     ['alone, with the order they cancelled', 0, ['return.order_status']],
-    ['with the delivery', 5, []],
+    ['with the delivery, with the order they cancelled', 5, ['return.order_status']],
   ])(
     'keeps the rows money already with the buyer paid, %s, in one line of each statement',
     async (_case, delivery, after) => {
@@ -879,6 +880,7 @@ describe('the functions that change a statement', () => {
     expect([...new Set(writers)].sort()).toEqual(
       [
         ...WRITES,
+        'correct_money_received',
         'log_return_order_moved',
         'record_money_received',
         'set_return_shipment_cost',

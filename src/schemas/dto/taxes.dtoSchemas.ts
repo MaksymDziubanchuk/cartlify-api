@@ -10,6 +10,7 @@ import {
   TAX_NUMBER_KINDS,
   TAX_RULES,
 } from '@config/shopCountries.js';
+import { MAX_ID } from '@schemas/idPathParam.js';
 
 const dateTimeSchema = { type: 'string', format: 'date-time' } as const;
 const nullableDateTimeSchema = { type: ['string', 'null'], format: 'date-time' } as const;
@@ -149,6 +150,7 @@ const rateSchema = {
     group: {
       type: ['integer', 'null'],
       minimum: 1,
+      maximum: MAX_ID,
       description: 'The tax group (GET /api/root/tax-groups); null: the main rate.',
     },
     rate: {

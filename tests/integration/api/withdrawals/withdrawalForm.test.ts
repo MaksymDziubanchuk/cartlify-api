@@ -727,6 +727,55 @@ describe('POST /api/returns/:returnId/accept', () => {
     expect(notManual.json()).toMatchObject({ errorCode: 'RETURN_NOT_MANUAL' });
     expect(missing.statusCode).toBe(404);
   });
+
+  // the goods of an order not sent are on the shelf: they come back with the acceptance, and the
+  // money goes back right after (decision 3 of the check of the logic)
+  it('takes the goods of an order not sent back at once and gives the money back', async () => {
+    const admin = await createUser({ role: 'ADMIN' });
+    userIds.push(admin.id);
+    const { product, orderId, paymentId } = await order(2);
+    expect((await form(filled(orderId))).statusCode).toBe(201);
+    const [manual] = await statementsOf(orderId);
+    const before = await stockOf(product);
+
+    const res = await accept(manual!.id, admin);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      order: { status: 'cancelled' },
+      items: [expect.objectContaining({ quantity: 2, goods: 'to_stock', money: 'refunded' })],
+    });
+    expect((await stockOf(product)).stock).toBe(before.stock + 2);
+    expect(await refundsOf(paymentId)).toEqual([expect.objectContaining({ amount: 2000 })]);
+  });
+
+  // the person of the form learns the statement is accepted and has 14 days from then to send the
+  // goods (decision 4 of the check of the logic): the form has no page of the parcel, so they write
+  // the carrier and the number to the shop
+  it('mails the person of the form that it is accepted, with 14 days from the acceptance to send the goods', async () => {
+    const admin = await createUser({ role: 'ADMIN' });
+    userIds.push(admin.id);
+    const { orderId } = await order(1, 'shipped');
+    expect((await form(filled(orderId))).statusCode).toBe(201);
+    const [manual] = await statementsOf(orderId);
+    const mails = watchMail();
+
+    const res = await accept(manual!.id, admin);
+
+    expect(res.statusCode).toBe(200);
+    const sendBy = new Intl.DateTimeFormat('en-GB', {
+      dateStyle: 'long',
+      timeZone: env.SHOP_TIME_ZONE,
+    }).format(new Date(Date.parse(res.json().acceptedAt as string) + 14 * 86_400_000));
+    const sent = mails.filter((mail) => mail.to.includes(FORM_EMAIL));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.subject).toContain('accepted');
+    expect(sent[0]!.text).toContain('Please send the goods back to us.');
+    expect(sent[0]!.text).toContain(`Send them back by ${sendBy}.`);
+    expect(sent[0]!.text).toContain('write to us with the carrier and the number of the parcel');
+    expect(sent[0]!.text).not.toContain('/withdrawal?return=');
+    expect(mails.filter((mail) => mail.to.includes(buyer.email))).toEqual([]);
+  });
 });
 
 describe('POST /api/withdrawals when the database is busy', () => {

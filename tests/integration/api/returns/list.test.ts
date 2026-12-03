@@ -988,6 +988,9 @@ describe('the periods', () => {
 describe('the filters of days, with the clock moved', () => {
   const ALL = [...KEYS].sort();
 
+  // the statement of the form without the code nobody accepted (J) has no days yet: its person is
+  // told to send nothing until an admin accepts it, its days start then (decision 4 of the check of
+  // the logic)
   it('takes the statements stated more than so many days ago (olderThanDays)', async () => {
     expect(await setOf({ olderThanDays: 2 })).toEqual([]);
 
@@ -996,7 +999,7 @@ describe('the filters of days, with the clock moved', () => {
     clock.restore();
 
     clock = moveClock(2 * DAY + HOUR);
-    expect(await setOf({ olderThanDays: 2 })).toEqual(ALL);
+    expect(await setOf({ olderThanDays: 2 })).toEqual(ALL.filter((key) => key !== 'J'));
     expect(await setOf({ olderThanDays: 3 })).toEqual([]);
   });
 
@@ -1116,10 +1119,10 @@ describe('the filters of days, with the clock moved', () => {
     expect(await setOf({ olderThanDays: 20, goods: 'waiting_no_proof', state: 'open' })).toEqual([
       'A',
       'B',
-      'J',
       'K',
     ]);
-    expect(await setOf({ olderThanDays: 20, source: 'form_manual' })).toEqual(['J']);
+    // the statement without the code nobody accepted has no days
+    expect(await setOf({ olderThanDays: 20, source: 'form_manual' })).toEqual([]);
   });
 });
 

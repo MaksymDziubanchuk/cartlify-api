@@ -844,6 +844,13 @@ async function ship(db: DbSession, orderId: number, status: 'shipped' | 'deliver
 const paidFor = (db: DbSession, who: TestUser, delivery: Partial<DeliveryData> = {}) =>
   paidOrderOf(db, who.id, admin.id, [[product.variantId, 1]], {}, delivery);
 
+// a sent order of one unit: the goods of a statement of it are with the buyer and wait to come back
+const sentFor = async (db: DbSession, who: TestUser) => {
+  const orderId = await paidFor(db, who);
+  await ship(db, orderId);
+  return orderId;
+};
+
 type Json = Record<string, unknown>;
 
 type Statement = {
@@ -1015,7 +1022,7 @@ async function fullStatement(db: DbSession) {
 
 // a statement with nothing but what it needs: no parcel, no note, no lowered sum
 async function bareStatement(db: DbSession) {
-  const returnId = await closedStatementOn(db, await paidFor(db, buyer));
+  const returnId = await closedStatementOn(db, await sentFor(db, buyer));
   const statement = await snapshotOf(db, returnId);
   if (statement.head.closedAt === null) throw new Error('the statement is not closed');
   return returnId;
@@ -1023,7 +1030,7 @@ async function bareStatement(db: DbSession) {
 
 // a statement that waits for its goods
 async function openStatement(db: DbSession) {
-  return statementOf(db, await paidFor(db, buyer));
+  return statementOf(db, await sentFor(db, buyer));
 }
 
 describe('cartlify.cleanup_return_addresses', () => {

@@ -67,6 +67,32 @@ SET
   jit = off;
 
 ------------------------------------------------------------
+-- 1a3. The time zone: UTC
+------------------------------------------------------------
+-- The columns keep times without a zone, in UTC; now(), date_trunc and a cast between timestamp
+-- and timestamptz take the zone of the session. The roles of the shop and the database itself run
+-- in UTC whatever the server is set to (another host, a copy run by hand), so the time the database
+-- sets and the time the app writes never part. A person shows local time only (mails, documents,
+-- the frontend).
+ALTER ROLE cartlify_owner
+SET
+  timezone = 'UTC';
+
+ALTER ROLE cartlify_app
+SET
+  timezone = 'UTC';
+
+ALTER ROLE cartlify_readonly
+SET
+  timezone = 'UTC';
+
+DO $$
+BEGIN
+  EXECUTE format('ALTER DATABASE %I SET timezone = %L', current_database(), 'UTC');
+END
+$$;
+
+------------------------------------------------------------
 -- 1b. Extra rights of the owner
 ------------------------------------------------------------
 -- may create databases
@@ -251,6 +277,7 @@ BEGIN
     'cartlify.auth_get_user_for_login(text)',
     'cartlify.auth_resend_verify(text, text, timestamp with time zone)',
     'cartlify.auth_verify_email(text)',
+    'cartlify.auth_take_reset_link(text)',
     'cartlify.users_get_public_profile(integer)',
     'cartlify.remove_user_avatar(integer)',
     'cartlify.migrate_guest_data_to_user(uuid, integer)',
@@ -277,7 +304,7 @@ BEGIN
     -- address blocked) and root (the right of an admin, the languages); each checks the
     -- actor itself, the helpers they call (newsletter_erase_subscription and the other internal
     -- steps) stay closed
-    'cartlify.newsletter_apply_event(integer, text, text)',
+    'cartlify.newsletter_apply_event(integer, integer, text, text)',
     'cartlify.newsletter_admin_erase_address(integer)',
     'cartlify.newsletter_block_add(text, text)',
     'cartlify.newsletter_set_manager(integer, boolean)',
@@ -295,7 +322,9 @@ BEGIN
     'cartlify.confirm_order(integer, interval, numeric, numeric, numeric, jsonb, boolean)',
     'cartlify.unconfirm_order(integer)',
     'cartlify.cancel_order_payment(integer)',
-    'cartlify.pay_order(integer, cartlify."PaymentProvider", text, numeric, text)',
+    'cartlify.pay_order(integer, cartlify."PaymentProvider", text, numeric, text, text)',
+    -- the mark of the items a payment page carries (createCheckout.service.ts), read as its buyer
+    'cartlify.order_items_mark(integer)',
     -- the cancel of the system locks the payment before the order, as every change of its money
     'cartlify.lock_money_payment(text)',
     -- the money journal: a payment the order could not take, the refunds of a payment and what the
@@ -309,8 +338,9 @@ BEGIN
     -- the compensation root gives, and the money the shop got back outside the app: each one checks
     -- the actor itself
     'cartlify.begin_compensation(integer, text, numeric, text)',
-    'cartlify.record_money_received(integer, jsonb, cartlify."OutsideMethod", text, timestamp without time zone)',
+    'cartlify.record_money_received(integer, jsonb, cartlify."OutsideMethod", text, timestamp without time zone, numeric, numeric)',
     'cartlify.record_carrier_money(integer, numeric, cartlify."OutsideMethod", text, timestamp without time zone)',
+    'cartlify.correct_money_received(integer, jsonb, numeric, text)',
     -- what a statement still owes, for the card and the alerts: admin and root, checked by each one
     'cartlify.return_money_left(integer)',
     -- what money already with the buyer pays of the rows of the statements of an order by their marks,
@@ -334,6 +364,12 @@ BEGIN
     'cartlify.release_payment_review(text, text)',
     'cartlify.hold_fraud_warning(text, text)',
     'cartlify.decide_order_hold(integer, text, text, text)',
+    -- what would hold a pickup ready at the shop: the guard of orders asks it as the role of the
+    -- update, the app for the reasons of its refusal (updateOrderStatus.service.ts)
+    'cartlify.order_pickup_holds(integer)',
+    -- whether a line of money waits for a decision of what it was for: the guard of orders and
+    -- order_pickup_holds ask it as the role of the update
+    'cartlify.money_line_decided_later(cartlify.money_log)',
     'cartlify.decide_money_use(integer, jsonb, numeric, text)',
     'cartlify.share_money_line(integer)',
     'cartlify.record_order_shipment_cost(integer, numeric)',
@@ -378,6 +414,7 @@ BEGIN
     'cartlify.log_variant_price_change(integer, numeric, numeric, cartlify."PriceChangeMode", numeric, text, timestamp without time zone)',
     'cartlify.receive_variant_batch(uuid, integer, cartlify."StockSource", integer, numeric, date, text, text, text, text)',
     'cartlify.write_off_variant_stock(uuid, integer, integer, integer, text, text)',
+    'cartlify.mark_stock_request(text, uuid)',
     -- helpers: refresh_order_prices, product_current_price, variant_display_name, variant_names,
     -- shop_today, withdrawal_ends_at (reads no table) and log_admin_action run with the rights of
     -- the caller, so row level security applies;
@@ -398,6 +435,8 @@ BEGIN
     'cartlify.receive_return_items(integer, jsonb, jsonb)',
     'cartlify.confirm_return_proof(integer, numeric, numeric)',
     'cartlify.accept_return(integer)',
+    -- the step back of an order to paid takes in the goods its statements wait for
+    'cartlify.return_goods_back_on_step_back(integer)',
     'cartlify.provide_return_proof(integer, text, text, text, numeric, jsonb)',
     'cartlify.split_return(integer, jsonb)',
     'cartlify.record_return_shipment(integer, text, text, text, numeric, timestamp without time zone)',

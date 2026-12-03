@@ -115,6 +115,21 @@ export const placeOrder = (
   delivery: Record<string, unknown> = deliveryBody,
 ): Promise<number> => placeOrderOf(app, csrf, user, [{ item: product, quantity }], stage, delivery);
 
+// the sum of the items an unconfirmed order of the user shows on the page, as its read gives it:
+// the page sends it with the confirmation (expectedItemsTotal)
+export async function seenItemsTotal(
+  app: FastifyInstance,
+  user: TestUser,
+  orderId: unknown,
+): Promise<number> {
+  const res = await app.inject({
+    method: 'GET',
+    url: `/api/orders/${String(orderId)}`,
+    headers: { cookie: accessCookie(user) },
+  });
+  return res.statusCode === 200 ? (res.json().itemsTotal as number) : 0;
+}
+
 // what an order holds: a variant (or a product, meaning its first variant) and how many of it
 export type OrderLine = { item: Buyable; quantity?: number };
 
@@ -160,6 +175,7 @@ export async function placeOrderOf(
       payload: {
         orderId,
         delivery,
+        expectedItemsTotal: await seenItemsTotal(app, user, orderId),
         expectedDeliveryPrice: await quotedDeliveryPrice(app, headers, delivery),
       },
     });
@@ -204,7 +220,7 @@ export async function payOrder(orderId: number): Promise<void> {
     });
 
     return tx.$queryRaw<{ result: string }[]>`
-      select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${`pi_test_${orderId}`}, ${total}::numeric, 'eur') as result
+      select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${`pi_test_${orderId}`}, ${total}::numeric, 'eur', cartlify.order_items_mark(${orderId}::int)) as result
     `;
   });
   if (paid[0]?.result !== 'PAID') throw new Error(`paying the order answered ${paid[0]?.result}`);
@@ -283,6 +299,19 @@ export const addShipment = async (
 
 export const orderRowOf = (orderId: number) =>
   asAdmin((tx) => tx.order.findUniqueOrThrow({ where: { id: orderId }, include: { items: true } }));
+
+// the status the page of an admin shows for an order right now: the `from` of a step of its status
+// (PATCH /api/orders/:orderId/status, each order of POST /api/orders/status), read just before the
+// step the way the page read the order before its button was pressed. An id of no order gives paid,
+// so a request for it still reaches the refusal it tests (404, 400)
+export async function seenStatusOf(orderId: number | string): Promise<string> {
+  const id = Number(orderId);
+  if (!Number.isInteger(id) || id < 1 || id > 2_147_483_647) return 'paid';
+  const row = await asAdmin((tx) =>
+    tx.order.findUnique({ where: { id }, select: { status: true } }),
+  );
+  return row?.status ?? 'paid';
+}
 
 // the lines of the money journal of what the shop pays the carrier for a send, the oldest first:
 // the first cost, then each correction with the difference

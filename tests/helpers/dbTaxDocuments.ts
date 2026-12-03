@@ -65,7 +65,7 @@ const taxIn = (gross: number, rate: number | null) =>
 // a paid order of the buyer: two units at 10 of each variant and a delivery of 5, taxed by the rule
 // in the country at the rate given (Spain by the rule seller at 20 % unless said: 3.33 of each item,
 // 0.83 of the delivery; a rate null holds no tax). The invoice comes with the payment (on request:
-// when the buyer asked for one)
+// when the buyer asked for one). reservationLost: the reservation ends before the payment comes
 export async function invoicedOrderOf(
   db: DbSession,
   who: { buyerId: number; adminId: number; variantId?: number; variantIds?: number[] },
@@ -75,6 +75,7 @@ export async function invoicedOrderOf(
     country: 'ES',
     rate: 20,
   },
+  opts: { reservationLost?: boolean } = {},
 ): Promise<number> {
   const variants = who.variantIds ?? [who.variantId!];
   const orderId = await cartOf(
@@ -108,6 +109,15 @@ export async function invoicedOrderOf(
     },
   });
   if (!confirmed.ok) throw new Error(`confirm_order refused: ${confirmed.message}`);
+  if (opts.reservationLost) {
+    await db.as({ role: 'ADMIN' });
+    // the function gives nothing back (void): the driver reads no such column
+    const lost = await db.attempt(
+      'select 1 as done from (select cartlify.unconfirm_order($1::int)) as lost',
+      orderId,
+    );
+    if (!lost.ok) throw new Error(`unconfirm_order refused: ${lost.message}`);
+  }
   const paid = await pay(db, who.adminId, orderId, { currency: 'EUR' });
   if (paid !== 'PAID') throw new Error(`the order was not paid: ${String(paid)}`);
   return orderId;

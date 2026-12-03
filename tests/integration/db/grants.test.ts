@@ -37,6 +37,7 @@ const APP_FUNCTIONS = [
   'cartlify.auth_get_user_for_login(text)',
   'cartlify.auth_resend_verify(text, text, timestamp with time zone)',
   'cartlify.auth_verify_email(text)',
+  'cartlify.auth_take_reset_link(text)',
   'cartlify.users_get_public_profile(integer)',
   'cartlify.remove_user_avatar(integer)',
   'cartlify.migrate_guest_data_to_user(uuid, integer)',
@@ -63,7 +64,7 @@ const APP_FUNCTIONS = [
   'cartlify.newsletter_end_for_account(integer)',
   // the work of the system (a bounce, a spam report), of the people who run the newsletters (a
   // address erased, an address blocked) and of root (the right of an admin, the languages)
-  'cartlify.newsletter_apply_event(integer, text, text)',
+  'cartlify.newsletter_apply_event(integer, integer, text, text)',
   'cartlify.newsletter_admin_erase_address(integer)',
   'cartlify.newsletter_block_add(text, text)',
   'cartlify.newsletter_set_manager(integer, boolean)',
@@ -93,7 +94,8 @@ const APP_FUNCTIONS = [
   'cartlify.confirm_order(integer, interval, numeric, numeric, numeric, jsonb, boolean)',
   'cartlify.unconfirm_order(integer)',
   'cartlify.cancel_order_payment(integer)',
-  'cartlify.pay_order(integer, cartlify."PaymentProvider", text, numeric, text)',
+  'cartlify.pay_order(integer, cartlify."PaymentProvider", text, numeric, text, text)',
+  'cartlify.order_items_mark(integer)',
   // the cancel of the system locks the payment before the order
   'cartlify.lock_money_payment(text)',
   // the money journal: a late payment, the refunds of a payment, what the provider made by hand
@@ -105,8 +107,9 @@ const APP_FUNCTIONS = [
   'cartlify.mark_payment_refund_outside(integer, cartlify."OutsideMethod", text, timestamp without time zone)',
   // the compensation root gives, and the money the shop got back outside the app
   'cartlify.begin_compensation(integer, text, numeric, text)',
-  'cartlify.record_money_received(integer, jsonb, cartlify."OutsideMethod", text, timestamp without time zone)',
+  'cartlify.record_money_received(integer, jsonb, cartlify."OutsideMethod", text, timestamp without time zone, numeric, numeric)',
   'cartlify.record_carrier_money(integer, numeric, cartlify."OutsideMethod", text, timestamp without time zone)',
+  'cartlify.correct_money_received(integer, jsonb, numeric, text)',
   // what a statement still owes, what money already with the buyer gave too much
   'cartlify.return_money_left(integer)',
   'cartlify.return_row_shares(integer)',
@@ -124,6 +127,8 @@ const APP_FUNCTIONS = [
   'cartlify.release_payment_review(text, text)',
   'cartlify.hold_fraud_warning(text, text)',
   'cartlify.decide_order_hold(integer, text, text, text)',
+  'cartlify.order_pickup_holds(integer)',
+  'cartlify.money_line_decided_later(cartlify.money_log)',
   'cartlify.decide_money_use(integer, jsonb, numeric, text)',
   'cartlify.share_money_line(integer)',
   'cartlify.record_order_shipment_cost(integer, numeric)',
@@ -177,6 +182,7 @@ const APP_FUNCTIONS = [
   'cartlify.log_variant_price_change(integer, numeric, numeric, cartlify."PriceChangeMode", numeric, text, timestamp without time zone)',
   'cartlify.receive_variant_batch(uuid, integer, cartlify."StockSource", integer, numeric, date, text, text, text, text)',
   'cartlify.write_off_variant_stock(uuid, integer, integer, integer, text, text)',
+  'cartlify.mark_stock_request(text, uuid)',
   'cartlify.shop_today()',
   'cartlify.withdrawal_ends_at(timestamp without time zone, integer, integer, text)',
   'cartlify.product_withdrawals(integer[])',
@@ -194,6 +200,7 @@ const APP_FUNCTIONS = [
   'cartlify.mark_return_refunded_outside(integer, integer[], cartlify."OutsideMethod", text, timestamp without time zone, numeric)',
   'cartlify.close_return_without_refund(integer, integer[], cartlify."ReturnCloseCode", text)',
   'cartlify.accept_return(integer)',
+  'cartlify.return_goods_back_on_step_back(integer)',
   'cartlify.variant_display_name(integer)',
   'cartlify.variant_names(integer[])',
   'cartlify.variant_expired_units(integer)',

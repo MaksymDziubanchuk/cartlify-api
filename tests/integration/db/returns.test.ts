@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { prisma } from '@db/client.js';
 
 import { inCommittedTx, inRolledBackTx, type DbSession } from '../../helpers/db.js';
+import { stepOf } from '../../helpers/dbMoney.js';
 import { cartOf, paidOrderOf, stockOf, waitingOrderOf } from '../../helpers/dbOrders.js';
 import {
   closeSessions,
@@ -55,14 +56,19 @@ afterAll(async () => {
 
 type ItemRow = { id: number; variantId: number; quantity: number; unitPrice: number };
 
-// a paid order with the units asked, and its items
-async function soldOrder(db: DbSession, lines: Array<[TestProduct, number]>) {
+// a paid order with the units asked, and its items; sent when asked
+async function soldOrder(db: DbSession, lines: Array<[TestProduct, number]>, shipped = false) {
   const orderId = await paidOrderOf(
     db,
     buyer.id,
     admin.id,
     lines.map(([product, quantity]) => [product.variantId, quantity]),
   );
+  if (shipped) {
+    // sent: the goods of a statement of an admin are with the buyer and wait to come back
+    const sent = await stepOf(db, admin.id, orderId, 'shipped');
+    if (!sent.ok) throw new Error(`the order was not shipped: ${sent.message}`);
+  }
   await db.as({ role: 'ADMIN', userId: admin.id });
   const items = await db.rows<ItemRow>(
     `select id, "variantId", quantity, "unitPrice"::float8 as "unitPrice"
@@ -88,6 +94,8 @@ type Opts = {
   extendsId?: number | null;
   grace?: number;
   zone?: string;
+  // made: the statement of an admin on the paid order itself, its goods on the shelf
+  keepPaid?: boolean;
 };
 
 // create_return as the actor now set in the session
@@ -113,8 +121,17 @@ const createReturn = (db: DbSession, orderId: number, opts: Opts) =>
   );
 
 // a statement of an admin that must work
+// the goods of a statement of an admin are with the buyer: a paid order is sent first, as the
+// goods of an order not sent are on the shelf and come back at once (decision 3 of the check of the
+// logic, its own tests); a cancel of the shop is of a paid order
 async function made(db: DbSession, orderId: number, opts: Opts): Promise<Made> {
   await asAdmin(db);
+  if ((opts.source ?? 'admin') === 'admin' && opts.reason !== 'shop_cancel' && !opts.keepPaid) {
+    await db.rows(
+      `update cartlify.orders set status = 'shipped' where id = $1 and status = 'paid' returning id`,
+      orderId,
+    );
+  }
   const outcome = await createReturn(db, orderId, opts);
   if (!outcome.ok) throw new Error(`create_return refused: ${outcome.message}`);
   return { returnId: outcome.rows[0]!.id };
@@ -405,12 +422,8 @@ describe('create_return', () => {
 
   it('works on a shipped and on a delivered order', async () => {
     const outcomes = await inRolledBackTx(async (db) => {
-      const { orderId, items } = await soldOrder(db, [[plain, 2]]);
+      const { orderId, items } = await soldOrder(db, [[plain, 2]], true);
       await asAdmin(db);
-      await db.rows(
-        `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-        orderId,
-      );
       const shipped = await createReturn(db, orderId, {
         items: [{ orderItemId: items[0]!.id, quantity: 1 }],
       });
@@ -531,12 +544,8 @@ describe('create_return', () => {
 
     it('refuses a withdrawal after the period of a delivered order (RETURN_PERIOD_OVER), not before it', async () => {
       const outcomes = await inRolledBackTx(async (db) => {
-        const { orderId, items } = await soldOrder(db, [[plain, 2]]);
+        const { orderId, items } = await soldOrder(db, [[plain, 2]], true);
         await asAdmin(db);
-        await db.rows(
-          `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-          orderId,
-        );
         await db.rows(
           `update cartlify.orders set status = 'delivered' where id = $1 returning id`,
           orderId,
@@ -1102,7 +1111,7 @@ describe('the reasons that cancel an order', () => {
   const ship = async (db: DbSession, orderId: number) => {
     await asAdmin(db);
     await db.rows(
-      `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
+      `update cartlify.orders set status = 'shipped' where id = $1 and status = 'paid' returning id`,
       orderId,
     );
   };
@@ -1188,20 +1197,20 @@ describe('the reasons that cancel an order', () => {
     expect(result.order).toMatchObject({ status: 'paid', cancelledAt: null });
   });
 
+  // the goods of a paid order are on the shelf: any statement of an admin brings them back at once
+  // (decision 3 of the check of the logic), and the order with every unit back is cancelled
   it('cancels a paid order when every unit of it came back with any statement, not only shop_cancel', async () => {
     const order = await inRolledBackTx(async (db) => {
       const { orderId, items } = await soldOrder(db, [[plain, 2]]);
       const { returnId } = await made(db, orderId, {
         items: [{ orderItemId: items[0]!.id, quantity: 2 }],
+        keepPaid: true,
       });
       await asAdmin(db);
-      const before = await orderOf(db, orderId);
-      const [row] = await rowsOf(db, returnId);
-      await receive(db, returnId, [{ itemId: row!.id, quantity: 2, goods: 'to_stock' }]);
-      return { before, after: await orderOf(db, orderId) };
+      return { rows: await rowsOf(db, returnId), after: await orderOf(db, orderId) };
     });
 
-    expect(order.before.status).toBe('paid');
+    expect(order.rows).toEqual([expect.objectContaining({ goods: 'to_stock', quantity: 2 })]);
     expect(order.after).toMatchObject({ status: 'cancelled', cancelledAt: expect.any(String) });
   });
 
@@ -1265,8 +1274,11 @@ describe('the reasons that cancel an order', () => {
       async (reason) => {
         const result = await inRolledBackTx(async (db) => {
           const { orderId, items } = await soldOrder(db, [[plain, 3]]);
-          // a unit is held by a statement of an admin already: the system takes the rest
-          await made(db, orderId, { items: [{ orderItemId: items[0]!.id, quantity: 1 }] });
+          // a unit is back by a statement of an admin already: the system takes the rest
+          await made(db, orderId, {
+            items: [{ orderItemId: items[0]!.id, quantity: 1 }],
+            keepPaid: true,
+          });
           const stockBefore = await stockOf(db, admin.id, plain.variantId);
           await asSystem(db);
           const outcome = await createReturn(db, orderId, {
@@ -1297,9 +1309,9 @@ describe('the reasons that cancel an order', () => {
         expect(result.lines.filter((line) => line.returnItemId === result.rows[0]!.id)).toEqual([
           expect.objectContaining({ event: 'stock.return', quantityChange: 2 }),
         ]);
-        // the unit of the statement of the admin is not back yet: the order is not cancelled until
-        // every unit of it is
-        expect(result.order).toMatchObject({ status: 'paid' });
+        // the unit of the statement of the admin came back at once (its goods were on the shelf):
+        // with the rest every unit is back, and the order is cancelled
+        expect(result.order).toMatchObject({ status: 'cancelled' });
       },
     );
 
@@ -1760,7 +1772,7 @@ describe('a statement of the buyer from their account', () => {
   const ship = async (db: DbSession, orderId: number) => {
     await asAdmin(db);
     await db.rows(
-      `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
+      `update cartlify.orders set status = 'shipped' where id = $1 and status = 'paid' returning id`,
       orderId,
     );
   };
@@ -2010,7 +2022,7 @@ describe('a statement of the public form', () => {
   const ship = async (db: DbSession, orderId: number) => {
     await asAdmin(db);
     await db.rows(
-      `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
+      `update cartlify.orders set status = 'shipped' where id = $1 and status = 'paid' returning id`,
       orderId,
     );
   };
@@ -2577,5 +2589,49 @@ describe('the state of the order', () => {
     });
 
     expect(status).toBe('open');
+  });
+});
+
+// the step back of a sent order to paid puts its goods on the shelf again (decision 3 of the check
+// of the logic): the rows its open statements wait for are taken in at once, for an admin only
+describe('return_goods_back_on_step_back', () => {
+  const STEP_BACK = `select cartlify.return_goods_back_on_step_back($1::int) as ids`;
+
+  it('takes in the goods the open statements wait for once the order is paid again', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, items } = await soldOrder(db, [[plain, 2]]);
+      await asAdmin(db);
+      await db.rows(
+        `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
+        orderId,
+      );
+      const { returnId } = await made(db, orderId, {
+        items: [{ orderItemId: items[0]!.id, quantity: 1 }],
+      });
+      const waiting = await rowsOf(db, returnId);
+      await db.as({ role: 'USER', userId: buyer.id });
+      const byBuyer = await db.attempt(STEP_BACK, orderId);
+      await asAdmin(db);
+      // still shipped: the goods are not on the shelf
+      const [shipped] = await db.rows<{ ids: number[] }>(STEP_BACK, orderId);
+      await db.rows(
+        `update cartlify.orders set status = 'paid' where id = $1 returning id`,
+        orderId,
+      );
+      const [back] = await db.rows<{ ids: number[] }>(STEP_BACK, orderId);
+      return { returnId, waiting, byBuyer, shipped, back, rows: await rowsOf(db, returnId) };
+    });
+
+    expect(out.waiting.map((row) => row.goods)).toEqual(['expected']);
+    expect(out.byBuyer).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('RETURN_FORBIDDEN'),
+    });
+    expect(out.shipped!.ids).toEqual([]);
+    expect(out.back!.ids).toEqual([out.returnId]);
+    // the money goes after the commit, by the app
+    expect(out.rows).toEqual([
+      expect.objectContaining({ quantity: 1, goods: 'to_stock', money: 'not_refunded' }),
+    ]);
   });
 });

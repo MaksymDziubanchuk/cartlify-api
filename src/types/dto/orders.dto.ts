@@ -110,6 +110,11 @@ export interface OrderShipmentAdminDto extends OrderShipmentPublicDto {
   shippedAt: Date | null;
   // when the status went back from shipped; the send stays as history
   rolledBackAt: Date | null;
+  // a parcel of the delivery provider: when it was delivered, only while it is delivered
+  deliveredAt: Date | null;
+  // a parcel of the delivery provider the carrier took while it waited for its void: when the shop
+  // learned it (it does not send the order by itself)
+  revivedAt: Date | null;
   // a parcel of the delivery provider: the label to print; none for a manual send
   labelUrl: string | null;
   // a parcel with the tax number of the shop on its commercial invoice: sent to the carrier with
@@ -395,6 +400,8 @@ export interface ConfirmCurrentOrderBodyDto {
   // required for an order that has no delivery yet; an order that lost its reservation keeps the
   // one it had. Whole when sent: it replaces the delivery of the order
   delivery?: ConfirmDeliveryBodyDto;
+  // the sum of the items the page showed the buyer; another sum now refuses the confirmation
+  expectedItemsTotal: number;
   // the price of the delivery the page showed the buyer; another price now refuses the confirmation
   expectedDeliveryPrice: number;
   // the buyer asks for an invoice (a shop that makes them on request, invoiceMode on_request)
@@ -618,6 +625,8 @@ export interface ShipmentBoxInputDto {
 
 export interface UpdateOrderStatusBodyDto {
   status: OrderStatus;
+  // the status the page saw the order in: the step goes only from it (ORDER_STATUS_CHANGED)
+  from: OrderStatus;
   // with shipped, of a manual order: the parcels it goes in (none: one parcel, nothing known of it)
   shipments?: ShipmentInputDto[];
   // with the step back to paid, of a manual order shipped: the cost of the send stays owed or not
@@ -654,6 +663,24 @@ export interface RecordCarrierMoneyDto extends RecordCarrierMoneyBodyDto {
   actorRole: Role;
   orderId: number;
   shipmentId: number;
+}
+
+// POST /api/orders/:orderId/carrier-money/:moneyLogId/correction
+export interface OrderMoneyLineParamsDto {
+  orderId: IdParam;
+  moneyLogId: IdParam;
+}
+
+export interface CorrectCarrierMoneyBodyDto {
+  amount: number;
+  note: string;
+}
+
+export interface CorrectCarrierMoneyDto extends CorrectCarrierMoneyBodyDto {
+  actorId: UserId;
+  actorRole: Role;
+  orderId: number;
+  moneyLogId: number;
 }
 
 export interface UpdateShipmentDto {
@@ -708,6 +735,8 @@ export interface UpdateOrderStatusDto {
   actorRole: Role;
   orderId: OrderId;
   status: OrderStatus;
+  // the status the page saw the order in
+  from: OrderStatus;
   shipments?: ShipmentInputDto[];
   keepShippingCost?: boolean;
   deliveredAt?: string;
@@ -721,6 +750,8 @@ export interface UpdateOrdersStatusBodyDto {
   // each order with its own send, and its own choice for a step back
   orders: {
     orderId: OrderId;
+    // the status the page saw the order in
+    from: OrderStatus;
     shipments?: ShipmentInputDto[];
     keepShippingCost?: boolean;
     deliveredAt?: string;

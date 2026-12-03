@@ -75,3 +75,45 @@ describe('buildTwoFactorNoticeTemplate', () => {
     expect(es.subject).toBe('Cartlify — Se usó un código de recuperación para iniciar sesión');
   });
 });
+
+describe('buildTwoFactorNoticeTemplate: the setup and a new app', () => {
+  it('tells that the second step is on and what a login asks for now', () => {
+    const { subject, text, html } = buildTwoFactorNoticeTemplate({
+      locale: 'en',
+      ...base,
+      kind: 'enabled',
+    });
+
+    expect(subject).toBe('Cartlify — The second step of your login is on');
+    for (const body of [text, html]) {
+      expect(body).toContain('2026-11-25 09:05 UTC');
+      expect(body).toContain('a login asks for its code or for one of the recovery codes');
+      expect(body).toContain('If this was not you, tell root at once');
+    }
+    expect(html).toContain(`href="${base.loginUrl}"`);
+  });
+
+  it('tells that a new app replaced the old one, which works no more', () => {
+    const { subject, text, html } = buildTwoFactorNoticeTemplate({
+      locale: 'en',
+      ...base,
+      kind: 'replaced',
+    });
+
+    expect(subject).toBe('Cartlify — Your authenticator app was replaced');
+    for (const body of [text, html]) {
+      expect(body).toContain('2026-11-25 09:05 UTC');
+      expect(body).toContain('The old app no longer works');
+      expect(body).toContain('If this was not you, tell root at once');
+    }
+  });
+
+  it('writes both in the language given', () => {
+    expect(buildTwoFactorNoticeTemplate({ ...base, kind: 'enabled', locale: 'uk' }).subject).toBe(
+      'Cartlify — Другий крок вашого входу ввімкнено',
+    );
+    expect(buildTwoFactorNoticeTemplate({ ...base, kind: 'replaced', locale: 'es' }).subject).toBe(
+      'Cartlify — Se reemplazó tu aplicación de autenticación',
+    );
+  });
+});

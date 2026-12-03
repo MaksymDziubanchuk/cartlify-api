@@ -281,7 +281,7 @@ describe('GET /api/users', () => {
       await createAccountLog(gone, daysAgo(1));
       expect((await deleteAsRoot(gone)).statusCode).toBe(200);
       // the deletion takes the email: the account is found by the address it gets
-      const goneEmail = `deleted+${gone.id}+`;
+      const goneEmail = `deleted+${gone.id}@`;
 
       const liveList = await listUsers(adminCookie, { email: group });
       const notAsked = await listUsers(adminCookie, { email: goneEmail });

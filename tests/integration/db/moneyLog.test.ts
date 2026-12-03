@@ -485,7 +485,7 @@ describe('the disputes of the payments', () => {
 
       return {
         status: await update(
-          `status = 'under_review', "hasEvidence" = true, "submissionCount" = 1, "syncedAt" = now()`,
+          `status = 'under_review', "hasEvidence" = true, "submissionCount" = 1`,
         ),
         ended: await update(`status = 'won', "closedAt" = now()`),
         providerDisputeId: await update(`"providerDisputeId" = 'dp_other'`),

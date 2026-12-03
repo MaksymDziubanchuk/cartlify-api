@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 
 import { shopSettings } from '@config/shopSettings.js';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { failureOf } from '@helpers/failureOf.js';
 import { mailLocaleOf } from '@helpers/locale.js';
@@ -33,7 +33,7 @@ export async function manualStatementsTakenOf(
 
 // the statement as the mail tells it; read after the commit, as the system
 function loadReturn(returnId: number) {
-  return prisma.$transaction(async (tx) => {
+  return tx(async (tx) => {
     await setAdminContext(tx);
 
     const row = await tx.orderReturn.findUnique({

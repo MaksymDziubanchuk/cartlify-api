@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { prisma } from '@db/client.js';
 
 import { inCommittedTx, inRolledBackTx, type DbSession, type Outcome } from '../../helpers/db.js';
+import { stepOf } from '../../helpers/dbMoney.js';
 import {
   paidOrderOf,
   pay,
@@ -73,7 +74,7 @@ const DELIVERY_FIVE: DeliveryRule = { flat: 5 };
 
 type Sold = { orderId: number; itemId: number; paymentId: string };
 
-// a paid order of the units asked of a product at 10 each, with the delivery rule given
+// a sent order of the units asked of a product at 10 each, with the delivery rule given
 async function soldOrder(
   db: DbSession,
   units: number,
@@ -81,6 +82,9 @@ async function soldOrder(
   product: TestProduct = plain,
 ): Promise<Sold> {
   const orderId = await paidOrderOf(db, buyer.id, admin.id, [[product.variantId, units]], rule);
+  // sent: the goods of a statement of an admin are with the buyer and wait to come back
+  const sent = await stepOf(db, admin.id, orderId, 'shipped');
+  if (!sent.ok) throw new Error(`the order was not shipped: ${sent.message}`);
   await asAdmin(db);
   const [row] = await db.rows<{ itemId: number; paymentId: string }>(
     `select i.id as "itemId", o."paymentId"
@@ -2080,6 +2084,44 @@ describe('the goods of a row whose money is already settled or has failed', () =
     expect(result.total).toBe('10.00');
   });
 
+  // the bank sends back the money that went ahead of goods that never came: the money is refused
+  // with the goods (docs/returns.md), the failure is a line of the journal, the statement stays over
+  it('refuses the money of goods paid ahead that never arrived when the bank sends it back', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const { orderId, itemId } = await soldOrder(db, 1);
+      const returnId = await statementOf(db, orderId, itemId, 1);
+      await asAdmin(db);
+      await confirmProof(db, returnId);
+      const started = done(await begin(db, returnId));
+      await asAdmin(db);
+      done(await settle(db, started.key, 'succeeded', { refundId: 're_ahead_back' }));
+      const [row] = await rowsOf(db, returnId);
+      await asAdmin(db);
+      const received = await receive(db, returnId, [
+        { itemId: row!.id, quantity: 1, goods: 'not_arrived' },
+      ]);
+      if (!received.ok) throw new Error(`receive refused: ${received.message}`);
+      await asAdmin(db);
+      const failed = await settle(db, started.key, 'failed', {
+        refundId: 're_ahead_back',
+        failure: 'card_unavailable',
+      });
+      return {
+        failed,
+        rows: await rowsOf(db, returnId),
+        failure: goodsOf(await linesOf(db, returnId), 'money.refund_failed'),
+        state: await stateOf(db, orderId, returnId),
+      };
+    });
+
+    expect(result.failed).toMatchObject({ ok: true });
+    expect(result.rows).toEqual([
+      expect.objectContaining({ goods: 'not_arrived', money: 'refused' }),
+    ]);
+    expect(result.failure).toEqual(expect.objectContaining({ event: 'money.refund_failed' }));
+    expect(result.state.closedAt).toEqual(expect.any(String));
+  });
+
   it('still refuses goods that never arrive while their money is on its way (RETURN_ITEM_MONEY_SETTLED)', async () => {
     const outcome = await inRolledBackTx(async (db) => {
       const { orderId, itemId } = await soldOrder(db, 1);
@@ -2754,10 +2796,6 @@ describe('a share that covers two rows of one item', () => {
     const result = await inRolledBackTx(async (db) => {
       const { orderId, itemId, paymentId } = await soldOrder(db, 3);
       await asAdmin(db);
-      await db.rows(
-        `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-        orderId,
-      );
       const hand = await handRefund(db, paymentId, `re_hand_${randomUUID()}`, 15);
       await asRoot(db);
       const decided = await db.attempt(
@@ -2850,10 +2888,6 @@ describe('the tax of a transfer that money already with the buyer covers', () =>
     const result = await inRolledBackTx(async (db) => {
       const { orderId, itemId, paymentId } = await soldOrder(db, 3);
       await asAdmin(db);
-      await db.rows(
-        `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-        orderId,
-      );
       const hand = await handRefund(db, paymentId, `re_hand_${randomUUID()}`, 15);
       await asRoot(db);
       const decided = await db.attempt(
@@ -2909,10 +2943,6 @@ describe('the units money already with the buyer pays, marked as they come back'
   ) {
     const sold = await soldOrder(db, units);
     await asAdmin(db);
-    await db.rows(
-      `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-      sold.orderId,
-    );
     const hand = await handRefund(db, sold.paymentId, `re_hand_${randomUUID()}`, paid.amount);
     await asRoot(db);
     const decided = await db.attempt(
@@ -3107,10 +3137,6 @@ describe('the units money already with the buyer pays, marked as they come back'
     const result = await inRolledBackTx(async (db) => {
       const { orderId, itemId, paymentId } = await soldOrder(db, 3);
       await asAdmin(db);
-      await db.rows(
-        `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-        orderId,
-      );
       for (const amount of [4, 10]) {
         await asAdmin(db);
         const hand = await handRefund(db, paymentId, `re_hand_${randomUUID()}`, amount);
@@ -3137,7 +3163,13 @@ describe('the units money already with the buyer pays, marked as they come back'
 
   // money given back by hand of a shipped order of two units at 10 and root's decision: for units of
   // the item, the sum
-  async function decided(db: DbSession, paymentId: string, itemId: number, quantity: number, amount: number) {
+  async function decided(
+    db: DbSession,
+    paymentId: string,
+    itemId: number,
+    quantity: number,
+    amount: number,
+  ) {
     await asAdmin(db);
     const hand = await handRefund(db, paymentId, `re_hand_${randomUUID()}`, amount);
     await asRoot(db);
@@ -3153,10 +3185,6 @@ describe('the units money already with the buyer pays, marked as they come back'
   async function shippedOf(db: DbSession, units: number) {
     const sold = await soldOrder(db, units);
     await asAdmin(db);
-    await db.rows(
-      `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-      sold.orderId,
-    );
     return sold;
   }
 
@@ -3215,7 +3243,9 @@ describe('the units money already with the buyer pays, marked as they come back'
       const second = await statementOf(db, orderId, itemId, 1);
       const [other] = await rowsOf(db, second);
       await asAdmin(db);
-      const two = await receive(db, second, [{ itemId: other!.id, quantity: 1, goods: 'to_stock' }]);
+      const two = await receive(db, second, [
+        { itemId: other!.id, quantity: 1, goods: 'to_stock' },
+      ]);
       if (!two.ok) throw new Error(`receive_return_items refused: ${two.message}`);
       return {
         topped,
@@ -3263,10 +3293,6 @@ describe('the units money already with the buyer pays, marked as they come back'
     const result = await inRolledBackTx(async (db) => {
       const { orderId, itemId, paymentId } = await soldOrder(db, 3);
       await asAdmin(db);
-      await db.rows(
-        `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-        orderId,
-      );
       const returnId = await comeBack(db, orderId, itemId, 1);
       const before = await marksOf(db, returnId);
       const hand = await handRefund(db, paymentId, `re_hand_${randomUUID()}`, 10);

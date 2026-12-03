@@ -34,6 +34,13 @@ export const customerThreadOf = (thread: ChatThreadItemDto): ChatThreadItemDto =
   updatedAt: thread.updatedAt,
 });
 
+// what the customer sees of a message of their chat: who wrote it by its kind (senderType); the
+// account of an admin or root is for the staff, a message of the customer keeps its own id
+export const customerMessageOf = (message: ChatMessageItemDto): ChatMessageItemDto =>
+  message.senderType === 'user' || message.senderType === 'guest'
+    ? message
+    : { ...message, senderId: null };
+
 // how many minutes before the system closes a chat the customer gives no answer in it warns them:
 // 5 from a wait of 15 minutes, 1 from 2 to 14, none at 1
 export const closeWarningMinutesOf = (minutes: number): number =>

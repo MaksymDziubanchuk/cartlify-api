@@ -4,7 +4,7 @@ import { Prisma } from '@prisma/client';
 import { isAvailableLocale } from '@config/locales.js';
 import { shopCountries, thresholdCycleOf } from '@config/shopCountries.js';
 import { missingShopSettingsFields, shopSettings } from '@config/shopSettings.js';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { askMoneyManager, isMoneyManager } from '@db/moneyManager.helper.js';
 import { askNewsletterManager, isNewsletterManager } from '@db/newsletterManager.helper.js';
@@ -230,7 +230,7 @@ export async function getAdminAlerts(
   // what the actor closed of the kinds that only inform (redis)
   const seen = await readSeen(userId);
 
-  const { alerts, kept, countedKinds, kinds } = await prisma.$transaction(
+  const { alerts, kept, countedKinds, kinds } = await tx(
     async (db) => {
       await setUserContext(db, { userId: actor.actorId, role: actor.actorRole });
       const settings = await settingsOf(db, userId);
@@ -365,7 +365,7 @@ const subscriptionOf = (kind: AdminAlertKind, setting: Setting): AdminAlertSubsc
 export async function getAlertSubscriptions(
   actor: Actor,
 ): Promise<{ items: AdminAlertSubscriptionDto[] }> {
-  const { settings, kinds } = await prisma.$transaction(async (db) => {
+  const { settings, kinds } = await tx(async (db) => {
     await setUserContext(db, { userId: actor.actorId, role: actor.actorRole });
     return {
       settings: await settingsOf(db, Number(actor.actorId)),
@@ -390,7 +390,7 @@ async function writeSetting(
 ): Promise<Setting> {
   const userId = Number(actor.actorId);
 
-  const setting = await prisma.$transaction(async (db) => {
+  const setting = await tx(async (db) => {
     await setUserContext(db, { userId: actor.actorId, role: actor.actorRole });
     await db.$executeRaw`
       insert into cartlify.admin_alert_settings ("userId", kind) values (${userId}, ${kind})
@@ -481,7 +481,7 @@ export async function getAlertDismissals(
   const userId = Number(actor.actorId);
   const dismissals = await listDismissals(userId);
 
-  const kept = await prisma.$transaction(
+  const kept = await tx(
     async (db) => {
       await setUserContext(db, { userId: actor.actorId, role: actor.actorRole });
       const settings = await settingsOf(db, userId);
@@ -537,7 +537,7 @@ export async function setAlertDismissal(args: {
   }
 
   const now = Date.now();
-  const waits = await prisma.$transaction(async (db) => {
+  const waits = await tx(async (db) => {
     await setUserContext(db, { userId: args.actorId, role: args.actorRole });
     const settings = await settingsOf(db, userId);
     const { window, ready } = scopeOf(kind, settings.get(kind) ?? DEFAULT_SETTING, now);

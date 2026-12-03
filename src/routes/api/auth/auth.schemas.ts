@@ -162,7 +162,9 @@ const setRegisterSchema = {
     },
     409: {
       description:
-        '`EMAIL_ALREADY_IN_USE`: an account with this email exists. `LEGAL_VERSION_OUTDATED`: a ' +
+        '`EMAIL_ALREADY_IN_USE`: an account with this email exists, or the email has the shape the ' +
+        'shop gives a deleted account (`deleted+<number>@<domain of the site>`). ' +
+        '`LEGAL_VERSION_OUTDATED`: a ' +
         'version named is no longer in force (`details.current` the versions in force ' +
         '`{ id, kind, version, title }`).',
       $ref: 'errorResponseSchema#',
@@ -326,6 +328,12 @@ const oauthStartSchemaOf = (provider: IdentityProvider) =>
         description: `The ${provider.label} OAuth start request is not authorized.`,
         $ref: 'errorResponseSchema#',
       },
+      404: {
+        description:
+          '`OAUTH_PROVIDER_DISABLED`: the shop offers no login with ' +
+          `${provider.label} (the server has no id of its app).`,
+        $ref: 'errorResponseSchema#',
+      },
       409: {
         description: '`ALREADY_AUTHENTICATED`: the browser is signed in already; log out first.',
         $ref: 'errorResponseSchema#',
@@ -352,6 +360,7 @@ const oauthCallbackSchemaOf = (provider: IdentityProvider) =>
       'WEB_ORIGIN/auth/callback. On success it creates or finds the user and sets the authentication cookies. ' +
       'On failure the redirect carries ?error=<errorCode>: OAUTH_ACCESS_DENIED (the user declined), ' +
       `OAUTH_CALLBACK_ERROR (${provider.label} reported another error), ALREADY_AUTHENTICATED, ` +
+      `OAUTH_PROVIDER_DISABLED (the shop offers no login with ${provider.label} any more), ` +
       'LEGAL_ACCEPTANCE_REQUIRED, LEGAL_VERSION_OUTDATED, LEGAL_DOCUMENT_NOT_FOUND (the start did not ' +
       'name the versions of the terms and of the contract in force the account has to accept, all of ' +
       'them for a new account: nobody is logged in and no account is made, the page shows the ' +
@@ -517,8 +526,8 @@ const setPasswordResetSchema = {
   operationId: 'resetPassword',
   summary: 'Reset password',
   description:
-    'Resets user password by the token of the link from the mail and ends every session of the ' +
-    'account. The link opens a page of the frontend (`WEB_PAGE_PASSWORD_RESET`) with the token after ' +
+    'Resets user password by the token of the link from the mail, confirms the email of the account ' +
+    '(the link came to that mailbox) and ends every session of the account. The link opens a page of the frontend (`WEB_PAGE_PASSWORD_RESET`) with the token after ' +
     'the `#` of the address (`#token=<token>`), which no server and no log sees; the page reads it ' +
     'and posts it here in the body with the new password, so the token is in no address of a ' +
     'request. A link works once and only the newest one does. ' +
@@ -543,7 +552,8 @@ const setPasswordResetSchema = {
         'and with field token when the body has none (a token in the query is not read) or it is shorter ' +
         'than 10 characters; ' +
         'PASSWORD_TOO_SHORT when fewer than 6 characters are left after dropping the edge spaces; ' +
-        '`RESET_TOKEN_INVALID_OR_EXPIRED`: the link is wrong, used or expired; ' +
+        '`RESET_TOKEN_INVALID_OR_EXPIRED`: the link is wrong, used or expired, or of an account ' +
+        'that signs in with a provider (it has no password); ' +
         '`TOKEN_REQUIRED`, `NEW_PASSWORD_REQUIRED`: the token or the password is empty (spaces only).',
       $ref: 'errorResponseSchema#',
     },
@@ -627,9 +637,10 @@ const setRefreshSchema = {
     },
     403: {
       description:
-        'Refresh token was already used by a renewal (REFRESH_TOKEN_REUSE_DETECTED: it was copied, every ' +
-        'session of the account ends) or does not match the stored one (REFRESH_TOKEN_HASH_MISMATCH); ' +
-        'both auth cookies are cleared.',
+        'Refresh token was already used by a renewal more than 30 seconds ago (REFRESH_TOKEN_REUSE_DETECTED: ' +
+        'it was copied, every session of the account ends; within 30 seconds, while its session goes ' +
+        'on, it is another tab of the same browser: 204 with a new access cookie and no refresh cookie) ' +
+        'or does not match the stored one (REFRESH_TOKEN_HASH_MISMATCH); both auth cookies are cleared.',
       $ref: 'errorResponseSchema#',
     },
     500: {

@@ -28,6 +28,7 @@ import { openPaymentPage, payPage } from '../../helpers/payments.js';
 import { receiptHarness, type ReceiptHarness } from '../../helpers/providers.js';
 import { untilReceiptsDone } from '../../helpers/receipts.js';
 import { mailTo, statementCodeIn, withdrawalLinkIn } from '../../helpers/returnJourney.js';
+import { seenItemsTotal } from '../../helpers/orders.js';
 import { watchShippyPro } from '../../helpers/shippyPro.js';
 import {
   closeDispute,
@@ -102,8 +103,8 @@ const SETTINGS: [string, unknown][] = [
   ['invoicePrefix', series],
   ['creditNotePrefix', `${series}R`],
   ['invoiceYearly', false],
-  ['invoiceMode', 'every_order'],
   ['documentLocale', 'shop'],
+  ['invoiceMode', 'every_order'],
   ['deliverySender', SENDER],
   ['deliveryMethods', ['manual', 'carrier']],
 ];
@@ -294,9 +295,10 @@ async function confirmAndPay(
   option: Option,
   invoice = false,
 ): Promise<string | null> {
-  const confirm = () =>
+  const confirm = async () =>
     send(buyer, 'POST', '/api/orders/current/confirm', {
       orderId,
+      expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
       expectedDeliveryPrice: option.price,
       ...(invoice ? { invoice: true } : {}),
       delivery: {
@@ -387,7 +389,10 @@ async function told(type: string, id: string) {
 }
 
 async function shipped(orderId: number) {
-  const res = await send(admin, 'PATCH', `/api/orders/${orderId}/status`, { status: 'shipped' });
+  const res = await send(admin, 'PATCH', `/api/orders/${orderId}/status`, {
+    from: 'paid',
+    status: 'shipped',
+  });
   expect(res.statusCode).toBe(200);
 }
 

@@ -6,11 +6,8 @@ import type { User } from 'types/user.js';
 import { enabledLocaleOf } from '@helpers/locale.js';
 
 import { chatWsBroadcaster } from './chatWs.broadcaster.js';
-import { chatWsConnectionManager } from './chatWs.connectionManager.js';
+import { SESSION_CLOSE_CODE, chatWsConnectionManager } from './chatWs.connectionManager.js';
 import { chatWsHandlers } from './chatWs.handlers.js';
-
-// the close codes the frontend tells apart: renew the session and connect again
-export const SESSION_CLOSE_CODE = 4401;
 
 function connectChatWs(socket: WebSocket, req: FastifyRequest): void {
     const { id: actorId, role: actorRole } = req.user as User;
@@ -37,6 +34,8 @@ function connectChatWs(socket: WebSocket, req: FastifyRequest): void {
         ip: req.ip || null,
         // the language GET /api/chat/current put in the address, if the shop still answers in it
         locale: enabledLocaleOf((req.query as { locale?: string } | undefined)?.locale),
+        // the session of the token: a socket of the staff lives no longer than it
+        sessionId: req.sessionId ?? null,
     });
 
     // notify client about connection

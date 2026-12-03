@@ -41,6 +41,8 @@ describe('assertRefreshRowBasicsOrThrow', () => {
     revokedAt: null,
     sessionId: '33333333-3333-4333-8333-333333333333',
     userAgent: null,
+    failedCodes: 0,
+    codesPausedUntil: null,
   };
 
   it('accepts a refresh token row of the same user', () => {

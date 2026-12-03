@@ -59,7 +59,8 @@ async function sentOrder(units: number) {
     { item: product, quantity: units },
   ]);
   expect(
-    (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' })).statusCode,
+    (await j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' }))
+      .statusCode,
   ).toBe(200);
   return { buyer, orderId, paymentId };
 }
@@ -82,6 +83,7 @@ describe('the period and the life of a statement', () => {
 
     // the tracking of the carrier says it was delivered right when it was sent off: the earliest
     const delivered = await j.patch(admin, `/api/orders/${orderId}/status`, {
+      from: 'shipped',
       status: 'delivered',
       deliveredAt: sent,
     });

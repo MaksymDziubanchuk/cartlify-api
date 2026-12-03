@@ -172,8 +172,11 @@ export async function addCurrentItem({
         return mapOrderRowToResponse(order, await orderContextOf(db, [order]));
       },
       {
-        // keep default isolation and retry only transient lock/conflict errors
+        // keep default isolation and retry transient lock/conflict errors; a double click that
+        // made the same cart or position (orders_one_cart_uidx, order_items_variant_uidx) goes again
+        // and finds it
         maxRetries: 3,
+        retryUniqueViolation: true,
         isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
         maxWait: 10_000,
         timeout: 10_000,

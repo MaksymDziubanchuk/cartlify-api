@@ -3,9 +3,9 @@ import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals'
 import { stubFetch, textResponse } from '../../../../helpers/fetchStub.js';
 import { importWithEnv } from '../../../../helpers/freshImport.js';
 
-type Module = typeof import('@providers/mail/sendgrid/sendGridSpamReports.js');
+type Module = typeof import('@providers/mail/sendgrid/sendGridSuppressions.js');
 
-const SPECIFIER = '@providers/mail/sendgrid/sendGridSpamReports.js';
+const SPECIFIER = '@providers/mail/sendgrid/sendGridSuppressions.js';
 
 // the account of the newsletters holds the list of complaints; the key of the orders is another one
 const CONFIG = {
@@ -205,5 +205,62 @@ describe('clearSpamReport', () => {
       expect(logged).not.toContain('anna');
       expect(logged).not.toContain('key-of-the-newsletters');
     });
+  });
+});
+
+// the list of bounces goes the same way as the list of complaints; what the two share (the encoding
+// of the path, the timer, the network) is held above, here what is its own
+describe('clearBounce', () => {
+  it('deletes the address from the list of bounces of the newsletter account, with its key', async () => {
+    const calls = stubFetch(() => new Response(null, { status: 204 }));
+
+    expect(await clearer.clearBounce(ADDRESS, logger().log)).toBe(true);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      url: 'https://api.sendgrid.com/v3/suppression/bounces/anna.person%40cartlify.test',
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${CONFIG.SENDGRID_NEWSLETTER_API_KEY}` },
+      redirect: 'error',
+    });
+    expect(JSON.stringify(calls[0]!.headers)).not.toContain(CONFIG.SENDGRID_API_KEY);
+  });
+
+  it('counts an address that was not on the list as cleared and logs nothing', async () => {
+    stubFetch(() => new Response('{}', { status: 404 }));
+    const { warn, log } = logger();
+
+    expect(await clearer.clearBounce(ADDRESS, log)).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('answers false for a refusal and warns once in its own words, without the address or the key', async () => {
+    stubFetch(() => textResponse(`{"errors":[{"message":"${ADDRESS} is no good"}]}`, 500));
+    const { warn, log } = logger();
+
+    expect(await clearer.clearBounce(ADDRESS, log)).toBe(false);
+
+    expect(warn.mock.calls).toEqual([
+      [{ reason: 'REFUSED', status: 500 }, 'bounce of the newsletter account was not cleared'],
+    ]);
+    const logged = JSON.stringify(warn.mock.calls).toLowerCase();
+    expect(logged).not.toContain('anna');
+    expect(logged).not.toContain('key-of-the-newsletters');
+    expect(logged).not.toContain('bounces/');
+  });
+
+  it('calls nobody and warns when the newsletter key is not set', async () => {
+    const unconfigured = await importWithEnv<Module>(SPECIFIER, {
+      ...CONFIG,
+      SENDGRID_NEWSLETTER_API_KEY: '',
+    });
+    const calls = stubFetch(() => new Response(null, { status: 204 }));
+    const { warn, log } = logger();
+
+    expect(await unconfigured.clearBounce(ADDRESS, log)).toBe(false);
+    expect(calls).toHaveLength(0);
+    expect(warn.mock.calls).toEqual([
+      [{ reason: 'NO_KEY' }, 'bounce of the newsletter account was not cleared'],
+    ]);
   });
 });

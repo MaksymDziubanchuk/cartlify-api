@@ -23,7 +23,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { watchMail } from '../../../helpers/mail.js';
-import { deliveryBody } from '../../../helpers/orders.js';
+import { deliveryBody, seenStatusOf } from '../../../helpers/orders.js';
 import { placePaidOrderOf } from '../../../helpers/payments.js';
 import { refundsOf, withStripeOutOfReach } from '../../../helpers/stripe.js';
 import { whileLocked } from '../../../helpers/variants.js';
@@ -312,6 +312,8 @@ describe('POST /api/orders/:orderId/withdrawal for a paid order that was not sen
     const { orderId, paymentId } = await order([{ item: product, quantity: 1 }]);
     const before = await stockOf(product);
 
+    // the status the page saw, read before the two requests go
+    const seen = await seenStatusOf(orderId);
     const [statement, ship] = await whileLocked(
       async (tx: Prisma.TransactionClient) => {
         await tx.$queryRaw`select id from cartlify.orders where id = ${orderId}::int for update`;
@@ -323,7 +325,7 @@ describe('POST /api/orders/:orderId/withdrawal for a paid order that was not sen
             method: 'PATCH',
             url: `/api/orders/${orderId}/status`,
             headers: withCsrf(csrf, accessCookie(admin)),
-            payload: { status: 'shipped' },
+            payload: { from: seen, status: 'shipped' },
           }),
         ]),
       { waiters: 2 },
@@ -376,7 +378,10 @@ describe('POST /api/orders/:orderId/withdrawal for a paid order that was not sen
     const mails = watchMail();
     const bulk = await post(
       '/api/orders/status',
-      { status: 'shipped', orders: [{ orderId, shipments: [{ carrier: 'DHL' }] }] },
+      {
+        status: 'shipped',
+        orders: [{ orderId, from: await seenStatusOf(orderId), shipments: [{ carrier: 'DHL' }] }],
+      },
       admin,
     );
     const own = await read(orderId);

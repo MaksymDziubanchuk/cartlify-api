@@ -907,6 +907,52 @@ describe('GET /api/admin/price-log and the variants', () => {
   });
 });
 
+// the lines of root (the settings of the shop, the legal documents, the taxes) and of a chat closed
+// by an admin: the admin log gives them and finds them by their action and their kind
+describe('GET /api/admin/audit-log and the lines of root and of the support', () => {
+  it.each([
+    ['shop_settings', 'SHOP_SETTINGS_CHANGE', 'shop_settings.update'],
+    ['legal_document', 'LEGAL_DOCUMENT_PUBLISH', 'legal.document_publish'],
+    ['tax_country', 'TAX_CHANGE', 'tax.country_set'],
+    ['tax_group', 'TAX_CHANGE', 'tax.group_rename'],
+    ['chat', 'CHAT_CLOSE', 'chat.close'],
+  ])('gives a line about %s (%s) and finds it by both', async (entityType, action, event) => {
+    const entityId = FAR + 900 + Math.floor(Math.random() * 90_000);
+    await auditLine(root, { entityType, entityId, action, event, ip: null });
+
+    const res = await read(
+      'audit-log',
+      `entityType=${entityType}&entityId=${entityId}&actions=${action}`,
+      root,
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().items).toEqual([
+      expect.objectContaining({ entityType, entityId, action, event }),
+    ]);
+  });
+});
+
+// the system closes a chat that waited for the customer too long
+describe('GET /api/admin/system-log and the chats', () => {
+  it('finds a line about a chat by its kind', async () => {
+    const entityId = 900_000_000 + Math.floor(Math.random() * 90_000_000);
+    await testTx(async (tx) => {
+      await setAdminContext(tx);
+      await tx.$executeRaw`select cartlify.log_system_action(
+        'worker.chat_auto_close', 'chat', ${entityId}::int, 'CHAT_CLOSE', 'chat.auto_close',
+        '[]'::jsonb, 'done'::cartlify."SystemOutcome", null)`;
+    });
+
+    const res = await read('system-log', `entityType=chat&entityId=${entityId}`, root);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().items).toEqual([
+      expect.objectContaining({ entityType: 'chat', entityId, action: 'CHAT_CLOSE' }),
+    ]);
+  });
+});
+
 describe('GET /api/admin/log-events', () => {
   it('lists the events of each journal, the one of the old lines among them', async () => {
     const res = await read('log-events', '');

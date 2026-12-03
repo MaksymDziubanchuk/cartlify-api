@@ -1,7 +1,7 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type { Role } from '@prisma/client';
 
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { mailLocaleOf } from '@helpers/locale.js';
 import { hashPass, verifyPass } from '@helpers/safePass.js';
@@ -18,6 +18,7 @@ import { sendPasswordChangedEmail } from './helpers/sendPasswordChangedEmail.hel
 import { closeAllSessions } from './helpers/tokenRotation.helper.js';
 import { currentSessionIdOf } from './sessions.service.js';
 import { insertAccountLog } from './helpers/accountLog.helper.js';
+import { chatWsConnectionManager } from '@routes/api/chat/ws/chatWs.connectionManager.js';
 
 type ChangePasswordDto = {
   userId: number;
@@ -49,7 +50,7 @@ export async function changePassword({
 
   let mail: { to: string; userName?: string; locale: string };
   try {
-    mail = await prisma.$transaction(async (tx) => {
+    mail = await tx(async (tx) => {
       await setUserContext(tx, { userId, role });
 
       const user = await tx.user.findUnique({
@@ -106,6 +107,10 @@ export async function changePassword({
 
     throw new InternalError({ reason: 'PASSWORD_CHANGE_UNEXPECTED' }, err);
   }
+
+  // after the commit: the chat sockets of the person close with the other sessions (the one of this
+  // browser connects again with its session, which goes on)
+  chatWsConnectionManager.closeActor(userId, 'SESSION_CLOSED');
 
   // the password is changed either way: a mail that did not go is only logged, without the address
   try {

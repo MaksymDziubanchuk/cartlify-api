@@ -182,9 +182,25 @@ describe('the examples of the swagger document', () => {
   it('pass the schema they sit next to', () => {
     const ajv = new Ajv({ strict: false, allErrors: true });
     addFormats(ajv);
+    // the document gives an exclusive bound in the form of openapi 3.0 (a flag next to minimum or
+    // maximum), ajv reads json schema (draft 7), where the bound itself stands there
     const withoutIds = (node: unknown) =>
       JSON.parse(
-        JSON.stringify(node, (key, value: unknown) => (key === '$id' ? undefined : value)),
+        JSON.stringify(node, (key, value: unknown) => {
+          if (key === '$id') return undefined;
+          if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+          const schema = { ...(value as Record<string, unknown>) };
+          for (const [flag, bound] of [
+            ['exclusiveMinimum', 'minimum'],
+            ['exclusiveMaximum', 'maximum'],
+          ]) {
+            if (schema[flag] === true) {
+              schema[flag] = schema[bound];
+              delete schema[bound];
+            }
+          }
+          return schema;
+        }),
       );
     const components = withoutIds(doc.components);
     const failures: string[] = [];

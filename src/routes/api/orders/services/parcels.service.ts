@@ -213,7 +213,12 @@ async function writeParcel(
         labelUrl: fitting(parcel.boxes[i]?.labelUrl, 500),
       })),
     });
-    if (parcel.cost > 0) await recordShipmentCost(db, created.id, parcel.cost);
+    if (parcel.cost === null) {
+      log.warn(
+        { orderId, shipmentId: created.id },
+        'the delivery provider told no cost of the parcel',
+      );
+    } else if (parcel.cost > 0) await recordShipmentCost(db, created.id, parcel.cost);
     await writeAdminAuditLog(db, {
       actorId: actor.actorId,
       actorRole: actor.actorRole,

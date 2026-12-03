@@ -92,6 +92,18 @@
     "recoveryHeading": "A recovery code was used to log in",
     "recoveryBody": "Your account was logged in to with a recovery code on {{at}}. Recovery codes left: {{left}}. If you lost your phone, set up the app on a new one from your profile.",
     "recoveryLeadTxt": "Your {{appName}} account was logged in to with a recovery code on {{at}}. Recovery codes left: {{left}}. If you lost your phone, set up the app on a new one from your profile.",
+    "enabledSubject": "{{appName}} — The second step of your login is on",
+    "enabledTitle": "{{appName}} — Second step on",
+    "enabledPreview": "An authenticator app was set up for the login to your {{appName}} account.",
+    "enabledHeading": "The second step of your login is on",
+    "enabledBody": "An authenticator app was set up as the second step of the login to your account on {{at}}. From now on a login asks for its code or for one of the recovery codes shown at the setup.",
+    "enabledLeadTxt": "An authenticator app was set up as the second step of the login to your {{appName}} account on {{at}}. From now on a login asks for its code or for one of the recovery codes shown at the setup.",
+    "replacedSubject": "{{appName}} — Your authenticator app was replaced",
+    "replacedTitle": "{{appName}} — Authenticator app replaced",
+    "replacedPreview": "A new authenticator app is now the second step of the login to your {{appName}} account.",
+    "replacedHeading": "Your authenticator app was replaced",
+    "replacedBody": "A new authenticator app became the second step of the login to your account on {{at}}. The old app no longer works, every other session of the account was closed and the trusted browsers were forgotten.",
+    "replacedLeadTxt": "A new authenticator app became the second step of the login to your {{appName}} account on {{at}}. The old app no longer works, every other session of the account was closed and the trusted browsers were forgotten.",
     "notYou": "If this was not you, tell root at once and change your password.",
     "button": "Open the login page"
   },
@@ -199,6 +211,10 @@
     "headingReturn": "Your return receipt",
     "bodySale": "The receipt of your order #{{orderId}} for {{amount}} is registered with the tax authority.",
     "bodyReturn": "The receipt of the money returned for your order #{{orderId}} ({{amount}}) is registered with the tax authority.",
+    "subjectCorrection": "{{appName}} — Corrected receipt for order #{{orderId}}",
+    "previewCorrection": "A corrected receipt of order #{{orderId}} ({{amount}}) is registered.",
+    "headingCorrection": "Corrected receipt",
+    "bodyCorrection": "A corrected receipt of your order #{{orderId}} ({{amount}}) is registered with the tax authority. It corrects an earlier receipt of the order; there is nothing you need to do.",
     "numberLine": "Receipt number: {{number}}",
     "checkLine": "You can check it with the tax authority here:"
   },
@@ -233,6 +249,7 @@
     "OUT_OF_STOCK": "the reservation of the order was over and some items of it were no longer in stock",
     "ALREADY_PAID_OTHER_PAYMENT": "the order was paid with another payment already",
     "AMOUNT_MISMATCH": "the order changed after the payment page was opened",
+    "ITEMS_CHANGED": "the items of the order changed after the payment page was opened",
     "ORDER_NOT_PAYABLE": "the order could not take a payment any more",
     "ORDER_NOT_FOUND": "the order no longer exists"
   },
@@ -380,6 +397,13 @@
     "proofLineAccountNoProof": "When you have sent the parcel, write the carrier and the number in your order.",
     "linkLabelForm": "Write the parcel",
     "linkIntroForm": "Tell us about the parcel here:"
+  },
+  "returnAccepted": {
+    "subject": "{{appName}} — Withdrawal from order #{{orderId}} accepted",
+    "preview": "We checked your withdrawal from order #{{orderId}} and accepted it.",
+    "heading": "Withdrawal accepted",
+    "body": "We checked your withdrawal from order #{{orderId}} of {{statedAt}} and accepted it.",
+    "proofLine": "When you have sent the parcel, write to us with the carrier and the number of the parcel."
   },
   "accountDeleted": {
     "subject": "{{appName}} — Your account is deleted",

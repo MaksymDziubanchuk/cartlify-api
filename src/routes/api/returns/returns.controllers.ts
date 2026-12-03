@@ -10,6 +10,8 @@ import type {
   CreateReturnBodyDto,
   ReceiveReturnItemsBodyDto,
   RecordMoneyReceivedBodyDto,
+  ReturnMoneyLineParamsDto,
+  CorrectMoneyReceivedBodyDto,
   RefundReturnBodyDto,
   RefundReturnOutsideBodyDto,
   ReturnDto,
@@ -134,6 +136,24 @@ const postMoneyReceived: ControllerRouter<
   return reply.code(200).send(result);
 };
 
+const postMoneyReceivedCorrection: ControllerRouter<
+  ReturnMoneyLineParamsDto,
+  CorrectMoneyReceivedBodyDto,
+  {},
+  ReturnDto
+> = async (req, reply) => {
+  const { id: actorId, role: actorRole } = req.user as User;
+
+  const result = await returnsServices.correctMoneyReceived({
+    ...req.body,
+    actorId,
+    actorRole,
+    returnId: Number(req.params.returnId),
+    moneyLogId: Number(req.params.moneyLogId),
+  });
+  return reply.code(200).send(result);
+};
+
 const postRefundOutside: ControllerRouter<
   ReturnParamsDto,
   RefundReturnOutsideBodyDto,
@@ -194,6 +214,7 @@ const postAccept: ControllerRouter<ReturnParamsDto, {}, {}, ReturnDto> = async (
     actorId,
     actorRole,
     returnId: Number(req.params.returnId),
+    log: req.log,
   });
   return reply.code(200).send(result);
 };
@@ -260,6 +281,7 @@ export const returnsController = {
   postRefund,
   postRefundOutside,
   postMoneyReceived,
+  postMoneyReceivedCorrection,
   postClose,
   postShipment,
   patchShipmentCost,

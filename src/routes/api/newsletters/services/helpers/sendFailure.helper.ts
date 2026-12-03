@@ -12,7 +12,7 @@ import { AppError } from '@utils/errors.js';
 //   rejected, unless the run of refusals it is in turns out to be the stream's fault
 //   (sendRecipient.helper.ts);
 // - halt: a problem of the whole stream (the key or the account is refused: account; a setting of
-//   the stream is missing; the mail cannot be made): sending more would fail the same way for
+//   the stream is missing): sending more would fail the same way for
 //   everyone, so the pass stops and leaves the mails in the queue.
 export type SendFailure = {
   kind: 'retry' | 'refused' | 'halt';

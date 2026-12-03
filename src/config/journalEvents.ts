@@ -118,9 +118,12 @@ export const AUDIT_EVENTS = [
   // line of the money journal
   'payment.compensation',
   // root recorded money the buyer gave back outside the app for rows of a statement, or money a
-  // carrier paid the shop for a send; the line names the line of the money journal
+  // carrier paid the shop for a send, and the correction of either sum written wrong; the line
+  // names the line of the money journal
   'return.money_received',
   'order.carrier_money',
+  'return.money_received_correct',
+  'order.carrier_money_correct',
   // root decided on what holds a paid order from its sending and is root's to let go (a refund made
   // by hand of part of it, an early warning of fraud): send it, or cancel it (the statement of the
   // cancel with it), with the reason
@@ -359,6 +362,7 @@ export const RETURN_LOG_EVENTS = [
   'return.money_covered',
   'return.refund_outside',
   'return.money_received',
+  'return.money_received_correct',
   // rows closed without money; the statement over, and open again; the status of the order changed
   // by a step of the statement
   'return.close',
@@ -403,7 +407,8 @@ export const MONEY_LOG_EVENTS = [
   // what the bank took for a dispute and gave back
   'money.dispute_withdrawn',
   'money.dispute_reinstated',
-  // the correction of a sum a person wrote: a new line with the difference
+  // the correction of a sum a person wrote: a new line with the difference (the cost of a send or
+  // of a parcel back, money the shop got back outside the app)
   'money.correction',
   // money the shop got back outside the app: from the buyer for rows of a statement, from a carrier
   // for a send of an order

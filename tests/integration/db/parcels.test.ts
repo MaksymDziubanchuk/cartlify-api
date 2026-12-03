@@ -3,7 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { prisma } from '@db/client.js';
 
 import { shopCancelIn } from '../../helpers/cancel.js';
-import { inRolledBackTx, type DbSession, type Outcome } from '../../helpers/db.js';
+import { inCommittedTx, inRolledBackTx, type DbSession, type Outcome } from '../../helpers/db.js';
+import { inOwnerTx } from '../../helpers/ownerDb.js';
 import {
   CARRIER_DELIVERY,
   DELIVERY,
@@ -84,6 +85,15 @@ async function insertParcel(db: DbSession, orderId: number, parcel: Parcel = {})
     parcel.shippedAt ?? null,
   );
 }
+
+// the time of the last change of a parcel, as text to the microsecond
+const timeOf = async (db: DbSession, id: number) =>
+  (
+    await db.rows<{ at: string }>(
+      'select "updatedAt"::text as at from cartlify.order_shipments where id = $1',
+      id,
+    )
+  )[0]?.at;
 
 async function parcelOf(db: DbSession, orderId: number, parcel: Parcel = {}) {
   await asAdmin(db);
@@ -320,6 +330,28 @@ describe('a parcel of the delivery provider', () => {
       expect((await stateOf(db, made)).state).toBe('void_pending');
       expect((await stateOf(db, voided)).state).toBe('voided');
     }));
+
+  // the cleanup of the data of a deleted account empties the link of the label: nothing of the
+  // parcel changed, its time stays (the alert parcels_ahead_of_order compares it with the cancel)
+  it('keeps the time of a parcel when only the link of its label is emptied', async () => {
+    const { id, before } = await inCommittedTx(async (db) => {
+      const orderId = await paidCarrierOrder(db);
+      const id = await parcelOf(db, orderId, { labelUrl: 'https://labels.example.com/1.pdf' });
+      return { id, before: (await timeOf(db, id))! };
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const after = await inOwnerTx(async (db) => {
+      await db.rows('update cartlify.order_shipments set "labelUrl" = null where id = $1', id);
+      const [row] = await db.rows<{ at: string }>(
+        'select "updatedAt"::text as at from cartlify.order_shipments where id = $1',
+        id,
+      );
+      return row?.at;
+    });
+
+    expect(after).toBe(before);
+  });
 
   it('voids only a parcel of the provider that is there', () =>
     inRolledBackTx(async (db) => {

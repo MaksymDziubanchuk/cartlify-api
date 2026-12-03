@@ -46,6 +46,8 @@ const tx = {
 
 jest.unstable_mockModule('@db/client.js', () => ({
   prisma: { $transaction: (fn: (db: typeof tx) => Promise<unknown>) => fn(tx) },
+  // the service runs its transaction through tx(), which retries a transient error
+  tx: (fn: (db: typeof tx) => Promise<unknown>) => fn(tx),
   getPgCode: () => undefined,
   getPgMessage: () => undefined,
 }));

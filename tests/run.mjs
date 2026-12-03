@@ -7,6 +7,8 @@
 //   npm test -- unit api:orders       named parts, also the groups: all, unit, integration, api
 //   npm test -- --failed              rerun only the tests that failed in the last selection
 //   npm test -- api:orders --keep-db  leave the test database running after the tests
+//   npm test -- --no-coverage         no coverage: about a sixth faster, for a run that only asks
+//                                     whether the tests pass (the coverage of the files is not kept)
 //   npm test -- --workers=1           integration files one by one (by default by the cores docker
 //                                     has and the ones left to the machine, at most 6 at a time:
 //                                     defaultWorkers; more than the memory takes runs out of time)
@@ -34,7 +36,7 @@ const cloudinaryUseFile = path.join(cacheDir, 'cloudinary-use.json');
 const paceFile = path.join(cacheDir, 'pace.json');
 
 // flags the launcher handles itself, they never reach jest
-const LAUNCHER_FLAGS = ['--failed', '--keep-db'];
+const LAUNCHER_FLAGS = ['--failed', '--keep-db', '--no-coverage'];
 const WORKERS_FLAG = /^--workers=(\d+)$/;
 
 // integration files share one database and redis; every test makes and checks only its own rows,
@@ -174,6 +176,7 @@ function parseArgs(argv) {
   return {
     failedOnly: own.includes('--failed'),
     keepDb: own.includes('--keep-db'),
+    coverage: !own.includes('--no-coverage'),
     workers,
     // flags without values may also stay before the second --
     jestFlags: [
@@ -480,7 +483,7 @@ function filesOf(selected, jestFlags, skipped) {
   return { files, byHand: false, filtered: jestFlags.length > 0 };
 }
 
-function runJest(selected, modes, { failedOnly, jestFlags, workers }, guess) {
+function runJest(selected, modes, { failedOnly, jestFlags, workers, coverage }, guess) {
   const needsDb = selected.some((part) => part.integration);
 
   rmSync(resultFile, { force: true });
@@ -494,7 +497,7 @@ function runJest(selected, modes, { failedOnly, jestFlags, workers }, guess) {
     '--expose-gc',
     '--disable-warning=ExperimentalWarning',
     path.join('node_modules', 'jest', 'bin', 'jest.js'),
-    '--coverage',
+    ...(coverage ? ['--coverage'] : []),
     // empty folders are parts too, they must not fail the run
     '--passWithNoTests',
     // integration files share one database and redis: a few at a time (unit tests alone take
@@ -589,6 +592,10 @@ function printSummary(selected, modes, parts, results, { failedOnly, jestFlags, 
     if (cloudinaryUse) console.log(cloudinaryUse);
   }
 
+  if (!options.coverage) {
+    console.log('\nNo coverage this run (--no-coverage).\n');
+    return;
+  }
   const partial = selected.length < parts.length || failedOnly || jestFlags.length > 0;
 
   console.log(

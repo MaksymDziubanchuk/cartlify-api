@@ -25,11 +25,17 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { takeLogs } from '../../../helpers/logs.js';
-import { holdForReview, placeOrder, shippingCostOf } from '../../../helpers/orders.js';
+import {
+  holdForReview,
+  placeOrder,
+  shippingCostOf,
+  seenStatusOf,
+} from '../../../helpers/orders.js';
 import { resetShopSettings, setShopSettings } from '../../../helpers/shopSettings.js';
 import { resetShopCountries, withCustoms } from '../../../helpers/shopCountries.js';
 import {
   MOCK_CARRIERS,
+  blankShippyPro,
   breakShippyPro,
   mockParcel,
   refuseNextParcel,
@@ -240,7 +246,10 @@ describe('POST /api/orders/:orderId/parcels', () => {
   it('keeps an order of a carrier from being sent by hand before its parcels are made (409 PARCELS_REQUIRED)', async () => {
     const { orderId } = await paidOrder();
 
-    const res = await asStaff('PATCH', `/api/orders/${orderId}/status`, { status: 'shipped' });
+    const res = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
+      status: 'shipped',
+    });
 
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({ errorCode: 'PARCELS_REQUIRED' });
@@ -404,6 +413,52 @@ describe('POST /api/orders/:orderId/parcels', () => {
     expect(res.statusCode).toBe(200);
     expect(calls.filter((call) => call.method === 'Ship')).toEqual([]);
     expect((await parcelsOf(orderId)).length).toBe(1);
+  });
+
+  // the provider made the parcel and no longer tells its cost: the send has none written, which the
+  // alert shipped_without_cost asks the admin for (answer 54 of the check of the logic)
+  it('takes a parcel found again without the cost the provider does not tell, writing no cost', async () => {
+    const { orderId, mugItem, lampItem } = await paidOrder();
+    await deliveryProvider.createParcel(
+      {
+        reference: `${orderId}-1`,
+        option: {
+          carrierName: 'MockExpress',
+          carrierService: 'Express',
+          connection: '7001',
+        },
+        from: { ...SENDER, email: SENDER.email },
+        to: { ...MADRID, name: 'Ana Garcia', apartment: null, phone: '+34910000000', email: null },
+        boxes: [{ weightGrams: 1200, lengthMm: 300, widthMm: 200, heightMm: 150 }],
+        contents: 'Goods',
+        declaredValue: 50,
+        customs: null,
+        taxNumber: null,
+      },
+      { warn: () => undefined },
+    );
+    blankShippyPro('shipment_cost');
+
+    const res = await asStaff('POST', `/api/orders/${orderId}/parcels`, {
+      parcels: [
+        {
+          boxes: [
+            {
+              ...box([
+                { orderItemId: mugItem, quantity: 2 },
+                { orderItemId: lampItem, quantity: 1 },
+              ]),
+              weightGrams: 1200,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(res.statusCode).toBe(200);
+    const [parcel] = await parcelsOf(orderId);
+    expect(await shippingCostOf(parcel!.id)).toBeNull();
+    expect(takeLogs({ msg: 'the delivery provider told no cost of the parcel' })).toHaveLength(1);
   });
 
   it('gives up a parcel the provider made before for another layout, and makes the one asked for', async () => {
@@ -587,6 +642,47 @@ describe('POST /api/orders/:orderId/parcels', () => {
     ]);
   });
 
+  // the weight of a unit goes into the declaration of customs: a variant whose weight the admin
+  // cleared after the payment is a product customs cannot take, not one of 0 grams (answer 56 of the
+  // check of the logic)
+  it('refuses a parcel to a country with customs for a product whose weight was cleared, naming it', async () => {
+    setShopSettings(CARRIER_SHOP);
+    const shirt = await createProduct({
+      name: 'Cotton shirt',
+      price: 25,
+      stock: 5,
+      ...SIZED,
+      hsCode: '610510',
+      originCountry: 'PT',
+    });
+    const { buyer, orderId } = await carrierOrder(
+      app,
+      csrf,
+      [{ variantId: shirt.variantId, quantity: 1 }],
+      { carrier: 'MockExpress' },
+    );
+    userIds.push(buyer.id);
+    setShopSettings(CARRIER_SHOP);
+    withCustoms('ES', 'PL', 'DE', 'GB');
+    await asAdmin((tx) =>
+      tx.productVariant.update({ where: { id: shirt.variantId }, data: { weightGrams: null } }),
+    );
+    const [item] = await asAdmin((tx) =>
+      tx.orderItem.findMany({ where: { orderId }, select: { id: true } }),
+    );
+
+    const res = await asStaff('POST', `/api/orders/${orderId}/parcels`, {
+      parcels: [{ boxes: [box([{ orderItemId: item!.id, quantity: 1 }])] }],
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({
+      errorCode: 'DELIVERY_CUSTOMS_DATA_MISSING',
+      details: { products: [{ productId: shirt.id }] },
+    });
+    expect(await parcelsOf(orderId)).toEqual([]);
+  });
+
   it('refuses a parcel to a country with customs while a product has no customs data, naming it', async () => {
     const { orderId } = await paidOrder('MockExpress');
     // the records of the countries changed after the order was paid
@@ -685,6 +781,64 @@ describe('POST /api/orders/:orderId/parcels', () => {
     const made = await asStaff('POST', `/api/orders/${orderId}/parcels`);
     expect(made.statusCode).toBe(200);
     expect(made.json().order.shipments[0]).toMatchObject({ carrier: 'Generic' });
+  });
+
+  it('changes only the carrier of the units left once no parcel is only made; the parcels taken keep theirs', async () => {
+    // an address of its own: the prices without MockExpress are kept for it five minutes
+    const { orderId, mugItem, lampItem } = await paidOrder('MockExpress', {
+      ...MADRID,
+      house: '18',
+    });
+    await asStaff('POST', `/api/orders/${orderId}/parcels`, {
+      parcels: [
+        { boxes: [box([{ orderItemId: mugItem, quantity: 2 }])] },
+        { boxes: [box([{ orderItemId: lampItem, quantity: 1 }])] },
+      ],
+    });
+    const [taken, left] = await parcelsOf(orderId);
+    await asAdmin(
+      (tx) =>
+        tx.$executeRaw`update cartlify.order_shipments set state = 'sent', "shippedAt" = (now() at time zone 'UTC') where id = ${taken!.id}`,
+    );
+
+    // a parcel only made still carries the label of the carrier
+    const whileMade = await asStaff('PATCH', `/api/orders/${orderId}/delivery`, {
+      carrier: CARRIERS.Generic,
+    });
+    expect(whileMade.statusCode).toBe(409);
+    expect(whileMade.json()).toMatchObject({ errorCode: 'PARCELS_EXIST' });
+
+    // the carrier is gone: the parcel of the lamp is voided, the carrier of the rest changes
+    expect(
+      (await asStaff('POST', `/api/orders/${orderId}/parcels/void`, { shipmentId: left!.id }))
+        .statusCode,
+    ).toBe(200);
+    useCarriers(MOCK_CARRIERS.filter((one) => one.name !== 'MockExpress'));
+    for (const change of [
+      { method: 'manual' },
+      { address: { ...MADRID, house: '19' } },
+      { recipientFirstName: 'Eva' },
+    ]) {
+      const res = await asStaff('PATCH', `/api/orders/${orderId}/delivery`, change);
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toMatchObject({ errorCode: 'PARCELS_EXIST' });
+    }
+    const picked = await asStaff('PATCH', `/api/orders/${orderId}/delivery`, {
+      carrier: CARRIERS.Generic,
+    });
+    expect(picked.statusCode).toBe(200);
+
+    const rest = await asStaff('POST', `/api/orders/${orderId}/parcels`);
+    expect(rest.statusCode).toBe(200);
+    expect(rest.json().made).toHaveLength(1);
+    const carriers = await asAdmin((tx) =>
+      tx.orderShipment.findMany({
+        where: { orderId, returnId: null, state: { notIn: ['voided'] } },
+        orderBy: { id: 'asc' },
+        select: { carrier: true },
+      }),
+    );
+    expect(carriers.map((one) => one.carrier)).toEqual(['MockExpress', 'Generic']);
   });
 
   it.each([
@@ -846,15 +1000,60 @@ describe('the void of the parcels to make them again', () => {
 });
 
 describe('an order of a carrier sent by hand', () => {
+  it.each(['returning', 'returned', 'lost'])(
+    'is not delivered by hand while a parcel is %s with units no statement holds',
+    async (state) => {
+      const { orderId, mugItem, lampItem } = await paidOrder();
+      await asStaff('POST', `/api/orders/${orderId}/parcels`, {
+        parcels: [
+          { boxes: [box([{ orderItemId: mugItem, quantity: 2 }])] },
+          { boxes: [box([{ orderItemId: lampItem, quantity: 1 }])] },
+        ],
+      });
+      expect(
+        (
+          await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+            from: await seenStatusOf(orderId),
+            status: 'shipped',
+          })
+        ).statusCode,
+      ).toBe(200);
+      const [, back] = await parcelsOf(orderId);
+      await asAdmin(
+        (tx) =>
+          tx.$executeRaw`update cartlify.order_shipments set state = ${state}::cartlify."ParcelState" where id = ${back!.id}`,
+      );
+
+      const res = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+        from: await seenStatusOf(orderId),
+        status: 'delivered',
+      });
+
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toMatchObject({
+        errorCode: 'PARCEL_STATE_INVALID',
+        details: { shipmentId: back!.id, state },
+      });
+      expect(await statusOf(orderId)).toBe('shipped');
+      expect((await parcelsOf(orderId)).map((one) => one.state)).toEqual(['sent', state]);
+    },
+  );
+
   it('is not sent without its parcels; with them, they count as taken and then delivered', async () => {
     const { orderId } = await paidOrder();
 
-    const without = await asStaff('PATCH', `/api/orders/${orderId}/status`, { status: 'shipped' });
+    const without = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
+      status: 'shipped',
+    });
     expect(without.statusCode).toBe(409);
     expect(without.json()).toMatchObject({ errorCode: 'PARCELS_REQUIRED' });
 
     await asStaff('POST', `/api/orders/${orderId}/parcels`);
-    const shipped = await asStaff('PATCH', `/api/orders/${orderId}/status`, { status: 'shipped' });
+    const shipped = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
+      status: 'shipped',
+    });
     expect(shipped.statusCode).toBe(200);
     expect(shipped.json().shipments[0]).toMatchObject({
       state: 'sent',
@@ -862,6 +1061,7 @@ describe('an order of a carrier sent by hand', () => {
     });
 
     const delivered = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
       status: 'delivered',
     });
     expect(delivered.statusCode).toBe(200);
@@ -872,6 +1072,7 @@ describe('an order of a carrier sent by hand', () => {
     const { orderId } = await paidOrder();
 
     const res = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
       status: 'shipped',
       shipments: [{ carrier: 'DHL' }],
     });
@@ -888,6 +1089,7 @@ describe('an order of a carrier sent by hand', () => {
     expect(manual.json().delivery).toMatchObject({ method: 'manual', price: 6.5 });
 
     const shipped = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
       status: 'shipped',
       shipments: [{ carrier: 'DHL', trackingNumber: 'D1' }],
     });

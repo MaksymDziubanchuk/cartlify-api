@@ -942,7 +942,7 @@ describe('GET /api/admin/reports/accounting/timeline', () => {
       },
       latePayments: { received: 0, refunded: 0, result: 0 },
       compensations: { given: 0, result: 0 },
-      received: { buyers: 0, carriers: 0, result: 0 },
+      received: { buyers: 0, carriers: 0, corrections: 0, result: 0 },
     };
     expect(whole.json().items.map((item: { payments: unknown }) => item.payments)).toEqual([
       none,
@@ -1234,15 +1234,15 @@ describe('GET /api/admin/reports/accounting/timeline', () => {
           'delivery_result,dispute_withdrawn,dispute_reinstated,dispute_used,dispute_undecided,' +
           'dispute_result,hand_refunded,hand_compensations,hand_coverage,hand_undecided,hand_used,' +
           'hand_result,late_received,late_refunded,late_result,compensations_given,received_buyers,' +
-          'received_carriers,income_items,income_delivery,income_total,' +
+          'received_carriers,received_corrections,income_items,income_delivery,income_total,' +
           'expense_cost_of_goods,expense_write_offs,expense_shipping,expense_other_refunds,' +
           'expense_total,margin_items,margin_delivery,margin_total',
       ),
     ).toBe(true);
-    // the eleven of the delivery and the seventeen of the payments empty, the summary without its
+    // the eleven of the delivery and the eighteen of the payments empty, the summary without its
     // delivery, its sends and the other refunds
     expect(
-      lines[1]!.endsWith(',0.00' + ','.repeat(29) + '0.00,,0.00,0.00,0.00,,,0.00,0.00,,0.00'),
+      lines[1]!.endsWith(',0.00' + ','.repeat(30) + '0.00,,0.00,0.00,0.00,,,0.00,0.00,,0.00'),
     ).toBe(true);
   });
 
@@ -1261,7 +1261,7 @@ describe('GET /api/admin/reports/accounting/timeline', () => {
     // the delivery, the payments and the summary of a month long before the tests: all zeros
     expect(
       lines[1]!.endsWith(
-        ',0.00,0.00,0,0.00,0,0,0.00,0,0.00,0.00,0.00' + ',0.00'.repeat(17) + ',0.00'.repeat(11),
+        ',0.00,0.00,0,0.00,0,0,0.00,0,0.00,0.00,0.00' + ',0.00'.repeat(18) + ',0.00'.repeat(11),
       ),
     ).toBe(true);
   });

@@ -120,3 +120,33 @@ export function assertLaidOut(boxes: readonly BoxData[], items: readonly ItemToS
 
   if (wrong.length) throw new BadRequestError('PARCEL_ITEMS_MISMATCH', { items: wrong });
 }
+
+// the live parcels of an order hold every unit that travels: of each item at least the units
+// still to send and never more than the order bought, only items of the order. A unit the carrier
+// took that a statement brought back after (a parcel lost, the goods the buyer sent back) stays
+// in its parcel: it travelled. The parcels to make hold exactly what is left (assertLaidOut)
+export async function liveParcelsHoldAll(
+  db: Prisma.TransactionClient,
+  orderId: number,
+  boxes: readonly (readonly BoxItem[])[],
+): Promise<boolean> {
+  const bought = await db.orderItem.findMany({
+    where: { orderId },
+    select: { id: true, quantity: true },
+  });
+  const toSend = new Map(
+    (await itemsToSendOf(db, orderId)).map((item) => [item.orderItemId, item.units]),
+  );
+  const packed = new Map<number, number>();
+  for (const items of boxes) {
+    for (const item of items) {
+      packed.set(item.orderItemId, (packed.get(item.orderItemId) ?? 0) + item.quantity);
+    }
+  }
+  const ids = new Set(bought.map((item) => item.id));
+  if ([...packed.keys()].some((id) => !ids.has(id))) return false;
+  return bought.every((item) => {
+    const units = packed.get(item.id) ?? 0;
+    return units >= (toSend.get(item.id) ?? 0) && units <= item.quantity;
+  });
+}

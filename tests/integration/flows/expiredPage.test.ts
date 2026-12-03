@@ -12,7 +12,7 @@ import { startApp, stopApp } from '../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../helpers/csrf.js';
 import { closeSessions, createProduct, createUser, stockOf } from '../../helpers/factories.js';
 import { watchMail } from '../../helpers/mail.js';
-import { placeOrder } from '../../helpers/orders.js';
+import { placeOrder, seenItemsTotal } from '../../helpers/orders.js';
 import { moveClock, openPaymentPage, orderStateOf, payPage } from '../../helpers/payments.js';
 import {
   closeOpenSessions,
@@ -73,7 +73,11 @@ describe('a payment page that runs out', () => {
       method: 'POST',
       url: '/api/orders/current/confirm',
       headers: withCsrf(csrf, accessCookie(buyer)),
-      payload: { orderId, expectedDeliveryPrice: 0 },
+      payload: {
+        orderId,
+        expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
+        expectedDeliveryPrice: 0,
+      },
     });
     expect(confirmed.statusCode).toBe(200);
     expect(confirmed.json()).toMatchObject({ id: orderId, status: 'waiting' });

@@ -1,6 +1,6 @@
 import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { mailLocaleOf } from '@helpers/locale.js';
 import { webPageUrl } from '@helpers/webOrigin.js';
@@ -37,7 +37,7 @@ const orderPage = (orderId: number) => webPageUrl(env.WEB_PAGE_ORDER, { id: orde
 
 // the buyer to write to, none when the account is gone
 async function buyerOf(userId: number) {
-  const user = await prisma.$transaction(async (tx) => {
+  const user = await tx(async (tx) => {
     await setAdminContext(tx);
     return tx.user.findUnique({
       where: { id: userId },

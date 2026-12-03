@@ -111,6 +111,7 @@ async function send(
       row!.id,
     );
   }
+  return row!.id;
 }
 
 // the items of an order and the rows of a statement, read by the admin
@@ -218,6 +219,11 @@ describe('the delivery of a period', () => {
     const { before, after, early } = await inRolledBackTx(async (db) => {
       await pay(db, admin.id, orderId);
       await db.as({ role: 'ADMIN', userId: admin.id });
+      // sent: the goods of a statement of an admin are with the buyer and come back by a parcel
+      await db.rows(
+        `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
+        orderId,
+      );
       const [item] = await db.rows<{ id: number }>(
         `select id from cartlify.order_items where "orderId" = $1 order by id`,
         orderId,
@@ -331,17 +337,30 @@ describe('the delivery of a period', () => {
     });
   });
 
-  it('leaves out a send the shop owes nothing for', async () => {
+  // a send taken back without its cost (the step back of an order sent by hand): its cost stays in
+  // the period it was written in, the step back corrects it to nothing in its own period; the send
+  // is no send any more
+  it('keeps the cost of a send taken back where it was written, and corrects it to nothing', async () => {
     const orderId = await waitingOrder();
 
     const { before, after } = await inRolledBackTx(async (db) => {
       await pay(db, admin.id, orderId);
       const before = await deliveryOf(db);
-      await send(db, orderId, { cost: 9, expense: false });
+      const id = await send(db, orderId, { cost: 9 });
+      // the step back: the cost corrected to 0, the send owes nothing (takeBackParcels)
+      await db.rows('select cartlify.record_order_shipment_cost($1::int, 0) as result', id);
+      await db.rows(
+        'update cartlify.order_shipments set expense = false where id = $1 returning id',
+        id,
+      );
       return { before, after: await deliveryOf(db) };
     }, REPEATABLE_READ);
 
-    expect(diff(after, before)).toMatchObject({ sends: 0, ship_cost: 0, sends_without_cost: 0 });
+    expect(diff(after, before)).toMatchObject({
+      sends: 0,
+      ship_cost: 9,
+      ship_corrections: -9,
+    });
   });
 
   it('counts a period by the times, a period that does not hold them counts nothing', async () => {
@@ -446,6 +465,12 @@ describe('the delivery of a period from the money journal', () => {
 
     const { before, after } = await inRolledBackTx(async (db) => {
       await pay(db, admin.id, orderId);
+      // sent: the goods of a statement of an admin are with the buyer and come back by a parcel
+      await db.as({ role: 'ADMIN', userId: admin.id });
+      await db.rows(
+        `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
+        orderId,
+      );
       const [item] = await itemsOf(db, orderId);
       const [made] = await db.rows<{ id: number }>(
         `select cartlify.create_return(

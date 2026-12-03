@@ -68,8 +68,8 @@ const getAllProductsQuerySchema = {
       pattern: '^[0-9]+(,[0-9]+)*$',
       description:
         'Category ids separated by commas, for example 1,2: the products of each category and ' +
-        'of its whole branch (see branch). Ids that are not positive are dropped; a list with no ' +
-        'valid id is CATEGORY_IDS_INVALID.',
+        'of its whole branch (see branch). Ids that are no id (0, or over 2147483647) are dropped; a ' +
+        'list with no valid id is CATEGORY_IDS_INVALID.',
     },
     branch: {
       type: 'boolean',
@@ -80,6 +80,7 @@ const getAllProductsQuerySchema = {
     minPrice: {
       type: 'number',
       minimum: 0,
+      maximum: moneyField.maximum,
       description:
         'The price of a variant; the rows are variants then, each variant that fits. A buyer: ' +
         'the price a variant sells at now, the sale price while its sale lasts. An admin: the ' +
@@ -88,6 +89,7 @@ const getAllProductsQuerySchema = {
     maxPrice: {
       type: 'number',
       minimum: 0,
+      maximum: moneyField.maximum,
       description:
         'The price of a variant; the rows are variants then, each variant that fits. A buyer: ' +
         'the price a variant sells at now, the sale price while its sale lasts. An admin: the ' +
@@ -222,6 +224,7 @@ const getAllProductsQuerySchema = {
     maxStock: {
       type: 'integer',
       minimum: 0,
+      maximum: MAX_ID,
       description:
         'Admin and root only (FILTER_FORBIDDEN for a buyer), a flag: lists every variant of the ' +
         'catalog with no more free units than the number, whatever else it has (a sale, an ' +
@@ -684,6 +687,7 @@ const taxExceptionsResponseField = {
 const taxGroupIdBodyField = {
   type: ['integer', 'null'],
   minimum: 1,
+  maximum: MAX_ID,
   description:
     'The tax group (GET /api/root/tax-groups), TAX_GROUP_NOT_FOUND for none such; null: the ' +
     'main rate of every country.',
@@ -693,7 +697,7 @@ const taxExceptionsBodyField = {
   type: 'object',
   maxProperties: 300,
   propertyNames: { pattern: '^[A-Z]{2}$' },
-  additionalProperties: { type: ['integer', 'null'], minimum: 1 },
+  additionalProperties: { type: ['integer', 'null'], minimum: 1, maximum: MAX_ID },
   description:
     'The countries that class the product in another group than its own, { country: group id, ' +
     'or null for the main rate }, written whole ({} takes them away); TAX_GROUP_NOT_FOUND for a ' +
@@ -1085,7 +1089,7 @@ const productCreateFormSchema = {
     ...partyIdFormFields,
     ...newPartyFormFields,
     documentIds: documentIdsFormField,
-    categoryId: { type: 'integer', minimum: 1 },
+    categoryId: { type: 'integer', minimum: 1, maximum: MAX_ID },
     variants: {
       type: 'string',
       description:
@@ -1141,6 +1145,7 @@ export const saleDiscountShapes = [
       amount: {
         type: 'number',
         exclusiveMinimum: 0,
+        maximum: moneyField.maximum,
         description: 'Money off the price, above 0 and up to the price.',
       },
       endsAt: saleEndsAtField,
@@ -1181,13 +1186,14 @@ const updateProductBodySchema = {
         'write-off, POST /api/products/stock/deliveries and /write-offs.',
     },
 
-    categoryId: { type: 'integer', minimum: 1 },
+    categoryId: { type: 'integer', minimum: 1, maximum: MAX_ID },
 
     // a type list, not anyOf: with coerceTypes ajv turns null into 0 in the integer shape of an
     // anyOf, and null would set an override of 0 instead of taking it off
     popularityOverride: {
       type: ['integer', 'null'],
       minimum: 0,
+      maximum: MAX_ID,
       description:
         'The popularity the product shows while popularityOverrideUntil is ahead; it goes with an end: after the change the product has both or neither (POPULARITY_OVERRIDE_UNTIL_REQUIRED, POPULARITY_OVERRIDE_REQUIRED). Null takes it off, together with its end.',
     },
@@ -1260,7 +1266,7 @@ const productUpdateFormSchema = {
     },
     ...partyIdFormFields,
     documentIds: documentIdsFormField,
-    categoryId: { type: 'integer', minimum: 1 },
+    categoryId: { type: 'integer', minimum: 1, maximum: MAX_ID },
     popularityOverride: {
       type: 'string',
       description:
@@ -1310,8 +1316,9 @@ const productSaleBodySchema = {
 const salesSaleField = {
   description:
     'The discount until endsAt, by a percent of the price or by an amount of money off it, the ' +
-    'way PATCH /api/products/{productId}/sale takes it.',
-  anyOf: saleDiscountShapes,
+    'way PATCH /api/products/{productId}/sale takes it; null takes the sale off (a variant ' +
+    'without one stays unchanged).',
+  anyOf: [...saleDiscountShapes, { type: 'null' }],
 } as const;
 
 const productSalesBodySchema = {
@@ -1427,23 +1434,24 @@ const bulkUpdateProductsPriceBodySchema = {
   additionalProperties: false,
   properties: {
     mode: { type: 'string', enum: ['percent', 'fixed'] },
-    value: { type: 'number' },
+    // a change of more than the highest price is no change a price can take
+    value: { type: 'number', minimum: -moneyField.maximum, maximum: moneyField.maximum },
 
     scope: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        categoryId: { type: 'integer', minimum: 1 },
+        categoryId: { type: 'integer', minimum: 1, maximum: MAX_ID },
         productIds: {
           type: 'array',
-          items: { type: 'integer', minimum: 1 },
+          items: { type: 'integer', minimum: 1, maximum: MAX_ID },
           minItems: 1,
           uniqueItems: true,
           description: 'The variants of these products.',
         },
         variantIds: {
           type: 'array',
-          items: { type: 'integer', minimum: 1 },
+          items: { type: 'integer', minimum: 1, maximum: MAX_ID },
           minItems: 1,
           uniqueItems: true,
           description: 'These variants.',
@@ -1452,11 +1460,13 @@ const bulkUpdateProductsPriceBodySchema = {
         minPrice: {
           type: 'number',
           minimum: 0,
+          maximum: moneyField.maximum,
           description: 'The usual price of the variant at least, not the sale price.',
         },
         maxPrice: {
           type: 'number',
           minimum: 0,
+          maximum: moneyField.maximum,
           description: 'The usual price of the variant at most, not the sale price.',
         },
 
@@ -1580,6 +1590,14 @@ const stockDeliveryBodySchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
+    deliveryId: {
+      type: 'string',
+      format: 'uuid',
+      description:
+        'An id the client gives the delivery (a uuid it makes once, before the first try), so a ' +
+        'repeat of the request after an answer lost on the way takes in nothing ' +
+        '(STOCK_DELIVERY_REPEATED). Without it the server gives one.',
+    },
     source: {
       type: 'string',
       enum: STOCK_SOURCES,
@@ -1750,6 +1768,14 @@ const stockWriteOffBodySchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
+    writeOffId: {
+      type: 'string',
+      format: 'uuid',
+      description:
+        'An id the client gives the write-off (a uuid it makes once, before the first try), so a ' +
+        'repeat of the request after an answer lost on the way writes off nothing ' +
+        '(STOCK_WRITE_OFF_REPEATED). Without it the server gives one.',
+    },
     reason: {
       type: 'string',
       enum: ['damaged', 'defective', 'expired', 'shortage', 'returned_to_supplier', 'other'],

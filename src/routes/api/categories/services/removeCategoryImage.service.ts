@@ -1,6 +1,6 @@
 import type { FastifyBaseLogger } from 'fastify';
 
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { fileStorage, isOwnFile } from '@providers/files/index.js';
@@ -22,7 +22,7 @@ export async function removeCategoryImage(dto: {
   const { categoryId, actorId, actorRole, log } = dto;
 
   try {
-    const { updated, oldPublicId } = await prisma.$transaction(async (tx) => {
+    const { updated, oldPublicId } = await tx(async (tx) => {
       await setUserContext(tx, { userId: actorId, role: actorRole });
 
       const before = await tx.category.findUnique({

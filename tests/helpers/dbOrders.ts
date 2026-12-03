@@ -221,19 +221,39 @@ export async function pay(
   db: DbSession,
   adminId: number,
   orderId: number,
-  opts: { provider?: string; paymentId?: string; amount?: string; currency?: string } = {},
+  opts: {
+    provider?: string;
+    paymentId?: string;
+    amount?: string;
+    currency?: string;
+    // the mark of the items the page carried, the right one unless given; null: a page without one
+    itemsMark?: string | null;
+  } = {},
 ) {
   const amount = opts.amount ?? (await payableOf(db, adminId, orderId));
+  const itemsMark =
+    opts.itemsMark === undefined ? await itemsMarkOf(db, adminId, orderId) : opts.itemsMark;
   await db.as({ role: 'ADMIN' });
   const outcome = await db.attempt<{ result: string }>(
-    `select cartlify.pay_order($1::int, $2::cartlify."PaymentProvider", $3, $4::numeric, $5) as result`,
+    `select cartlify.pay_order($1::int, $2::cartlify."PaymentProvider", $3, $4::numeric, $5, $6) as result`,
     orderId,
     opts.provider ?? 'stripe',
     opts.paymentId ?? `pi_db_${orderId}`,
     amount,
     opts.currency ?? null,
+    itemsMark,
   );
   return outcome.ok ? outcome.rows[0]!.result : `ERROR ${outcome.message}`;
+}
+
+// the mark of the items of an order as a payment page carries it (order_items_mark)
+export async function itemsMarkOf(db: DbSession, adminId: number, orderId: number) {
+  await db.as({ role: 'ADMIN', userId: adminId });
+  const [row] = await db.rows<{ mark: string }>(
+    'select cartlify.order_items_mark($1::int) as mark',
+    orderId,
+  );
+  return row!.mark;
 }
 
 export async function paidOrderOf(

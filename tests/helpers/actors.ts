@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto';
+
 import type { FastifyInstance } from 'fastify';
 
 import { signAccessToken } from '@utils/jwt.js';
 
 import { cookieHeader, cookieJar } from './cookies.js';
 import { withCsrf, type Csrf } from './csrf.js';
+import { asAdmin } from './db.js';
 import type { TestUser } from './factories.js';
 import { codeOf, newTestApp, postTwoFactor, ticketCookieOf } from './twoFactor.js';
 
@@ -97,12 +100,22 @@ export async function finishLogin(
 
 export const sessionCookie = (session: Partial<Session>) => cookieHeader(session);
 
-// the access cookie of a user without a login: the token the app itself signs for them. For tests
-// of a route that need a signed-in user, not the login; a real login costs a request of the 100 a
+// the access cookie of a user without a login: the token the app itself signs for them, of the
+// session createUser opened for an admin or root (user.sessionId, which the guard asks the database
+// about), of a session nobody has for a customer (a customer's token is not asked). For tests of a
+// route that need a signed-in user, not the login; a real login costs a request of the 100 a
 // minute the rate limit lets one address make, and the time of a password check
-export const accessCookie = (user: Pick<TestUser, 'id' | 'role'>) =>
+export const accessCookie = (user: Pick<TestUser, 'id' | 'role'> & { sessionId?: string }) =>
   cookieHeader({
-    accessToken: signAccessToken({ userId: user.id, role: user.role, type: 'access' }, false),
+    accessToken: signAccessToken(
+      {
+        userId: user.id,
+        role: user.role,
+        type: 'access',
+        sessionId: user.sessionId ?? randomUUID(),
+      },
+      false,
+    ),
   });
 
 // a page for signed-in users: 200 with the profile when the cookies hold a session
@@ -110,6 +123,16 @@ export const getMe = (app: FastifyInstance, cookie: string) =>
   app.inject({ method: 'GET', url: '/api/users/me', headers: cookie ? { cookie } : {} });
 
 // the refresh route with only a refresh cookie, the way the frontend renews a session
+// the renewals of the sessions of the user were a minute ago: a renewed token that comes back
+// now is no other tab of the same moment (REFRESH_REUSE_GRACE_MS) but a copied one
+export const renewedAMinuteAgo = (userId: number) =>
+  asAdmin((tx) =>
+    tx.userToken.updateMany({
+      where: { userId, type: 'REFRESH_TOKEN', usedAt: { not: null } },
+      data: { usedAt: new Date(Date.now() - 60_000) },
+    }),
+  );
+
 export const refreshWith = (app: FastifyInstance, csrf: Csrf, refreshToken: string) =>
   app.inject({
     method: 'POST',

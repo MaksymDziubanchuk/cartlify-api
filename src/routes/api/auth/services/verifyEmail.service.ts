@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { AppError, BadRequestError, InternalError } from '@utils/errors.js';
 import { assertEmail } from '@helpers/validateEmail.js';
 import { mailLocaleOf } from '@helpers/locale.js';
@@ -42,7 +42,7 @@ export async function resendVerify(
 
   let sendPayload: VerifyMailJob | null = null;
 
-  await prisma.$transaction(async (tx) => {
+  await tx(async (tx) => {
     await setGuestNullContext(tx);
 
     // the database gets the hash and closes the earlier links, the mail carries the new link
@@ -91,7 +91,7 @@ export async function resendVerify(
   return { message: 'If the email exists, a verification link was sent.' };
 }
 
-// the link proves the email: the favorites, the chats and the cart of the guest of the browser
+// the link proves the email: the favorites and the chats of the guest of the browser
 // that opens it move to the account, the same as at a login. The person also says here whether the
 // account subscribes to the newsletter (the box of the page): when it does and this call is what
 // confirmed the email, the subscription is made after the confirmation is committed, in a step of
@@ -107,7 +107,7 @@ export async function verifyEmail(
   const tokenHash = hashToken(cleanToken);
 
   try {
-    const confirmed = await prisma.$transaction(async (tx) => {
+    const confirmed = await tx(async (tx) => {
       // the account of the link, read by the system: a guest sees neither links nor users
       await setAdminContext(tx);
       const [link] = await tx.$queryRaw<{ userId: number; role: Role }[]>`

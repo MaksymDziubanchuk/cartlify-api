@@ -32,9 +32,12 @@ const nonNegativeIntegerSchema = {
   minimum: 0,
 } as const;
 
+// an id, a count or a quantity: a column of int holds up to MAX_ID, a bigger number failed at the
+// database instead of being refused
 const positiveIntegerSchema = {
   type: 'integer',
   minimum: 1,
+  maximum: MAX_ID,
 } as const;
 
 const nonNegativeNumberSchema = {
@@ -423,6 +426,8 @@ const adminDeliveryMoneySchema = {
       description:
         'The sends the shop owes the carriers for, by the time they were sent (shippedAt): a ' +
         'send taken back with its cost kept counts, one the carrier was not paid for does not. ' +
+        'A step back takes its send out of the count of its period, one that is over too (a ' +
+        'parcel of a carrier made again counts once it is taken again); the money stays. ' +
         'withoutCost counts the sends of them that have no cost (none written, or 0).',
       properties: {
         sends: nonNegativeIntegerSchema,
@@ -573,9 +578,12 @@ const adminPaymentsMoneySchema = {
       properties: {
         buyers: signedMoney('From buyers.'),
         carriers: signedMoney('From carriers.'),
-        result: signedMoney('buyers + carriers.'),
+        corrections: signedMoney(
+          'The corrections of those sums a person wrote wrong (money.correction): the difference, in the period it was written.',
+        ),
+        result: signedMoney('buyers + carriers + corrections.'),
       },
-      required: ['buyers', 'carriers', 'result'],
+      required: ['buyers', 'carriers', 'corrections', 'result'],
     },
   },
   required: ['disputes', 'handRefunds', 'latePayments', 'compensations', 'received'],
@@ -1529,6 +1537,10 @@ const logEnumFilter = (values: readonly string[], what: string) =>
   ({ type: 'string', enum: [...values], description: `Only the lines ${what}.` }) as const;
 const logBoundFilter = (what: string) =>
   ({ type: 'number', minimum: -99_999_999.99, maximum: 99_999_999.99, description: what }) as const;
+// a change of the stock and the stock after it: whole units (int columns), in the bounds of the
+// other filters of the journals
+const logCountFilter = (what: string) =>
+  ({ type: 'integer', minimum: -99_999_999, maximum: 99_999_999, description: what }) as const;
 const logTimeFilter = (what: string) => ({ ...dateTimeSchema, description: what }) as const;
 const LOG_ROLES = ['USER', 'ADMIN', 'ROOT'] as const;
 
@@ -1667,6 +1679,12 @@ const AUDIT_ACTIONS = [
   'NEWSLETTER_CAMPAIGN_CHANGE',
   'NEWSLETTER_SUBSCRIBER_DELETE',
   'NEWSLETTER_BLOCK_CHANGE',
+  // root: the settings of the shop, a version of a legal document, the countries and the tax groups
+  'SHOP_SETTINGS_CHANGE',
+  'LEGAL_DOCUMENT_PUBLISH',
+  'TAX_CHANGE',
+  // a chat of the support closed by an admin or root
+  'CHAT_CLOSE',
   'OTHER',
 ] as const;
 const AUDIT_ENTITY_TYPES = [
@@ -1682,6 +1700,11 @@ const AUDIT_ENTITY_TYPES = [
   'newsletter_campaign',
   'newsletter_subscriber',
   'newsletter_block',
+  'shop_settings',
+  'legal_document',
+  'tax_country',
+  'tax_group',
+  'chat',
   'other',
 ] as const;
 const auditActionPattern = `(${AUDIT_ACTIONS.join('|')})`;
@@ -1966,10 +1989,10 @@ const adminStockLogQuerySchema = {
     returnId: stockIdQueryField('lines of the units of this statement of return'),
     returnItemId: stockIdQueryField('lines of the units of this row of a statement'),
     categoryId: stockIdQueryField('lines of the products of this category (not of its children)'),
-    quantityFrom: logBoundFilter('Only the lines whose change is at least this (1: what came in).'),
-    quantityTo: logBoundFilter('Only the lines whose change is at most this (-1: what went out).'),
-    stockAfterFrom: logBoundFilter('Only the lines whose stock after the change is at least this.'),
-    stockAfterTo: logBoundFilter('Only the lines whose stock after the change is at most this.'),
+    quantityFrom: logCountFilter('Only the lines whose change is at least this (1: what came in).'),
+    quantityTo: logCountFilter('Only the lines whose change is at most this (-1: what went out).'),
+    stockAfterFrom: logCountFilter('Only the lines whose stock after the change is at least this.'),
+    stockAfterTo: logCountFilter('Only the lines whose stock after the change is at most this.'),
     ...logRequestFilters,
     ...journalQueryFields(STOCK_LOG_SORTS, STOCK_LOG_COLUMNS, STOCK_LOG_EVENTS),
   },
@@ -2482,6 +2505,7 @@ const adminSystemLogQuerySchema = {
         'newsletter_campaign',
         'newsletter_subscriber',
         'task',
+        'chat',
         'other',
       ],
       description: 'Only the lines about this kind of thing.',
@@ -2645,10 +2669,10 @@ const adminStockLogGroupsQuerySchema = {
     returnId: stockIdQueryField('lines of the units of this statement of return'),
     returnItemId: stockIdQueryField('lines of the units of this row of a statement'),
     categoryId: stockIdQueryField('lines of the products of this category (not of its children)'),
-    quantityFrom: logBoundFilter('Only the lines whose change is at least this (1: what came in).'),
-    quantityTo: logBoundFilter('Only the lines whose change is at most this (-1: what went out).'),
-    stockAfterFrom: logBoundFilter('Only the lines whose stock after the change is at least this.'),
-    stockAfterTo: logBoundFilter('Only the lines whose stock after the change is at most this.'),
+    quantityFrom: logCountFilter('Only the lines whose change is at least this (1: what came in).'),
+    quantityTo: logCountFilter('Only the lines whose change is at most this (-1: what went out).'),
+    stockAfterFrom: logCountFilter('Only the lines whose stock after the change is at least this.'),
+    stockAfterTo: logCountFilter('Only the lines whose stock after the change is at most this.'),
     ...logRequestFilters,
     ...groupsQueryFields(STOCK_GROUP_KEYS, ['quantityChange']),
   },

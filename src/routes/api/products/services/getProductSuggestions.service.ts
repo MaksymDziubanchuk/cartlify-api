@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setActorContext } from '@db/dbContext.service.js';
 import { InternalError, isAppError } from '@utils/errors.js';
 
@@ -20,7 +20,7 @@ export async function findSuggestions(
   if (!text) return { items: [] };
 
   try {
-    const rows = await prisma.$transaction(async (tx) => {
+    const rows = await tx(async (tx) => {
       await setActorContext(tx, { actorId: dto.actorId, role: dto.actorRole });
       return tx.$queryRaw<{ id: number; name: string }[]>(
         buildSuggestionsQuery(text, productViewOf(dto.actorRole)),

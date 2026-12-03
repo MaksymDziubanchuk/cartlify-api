@@ -54,6 +54,9 @@ import {
 
 const stripe = stripeOfTests;
 
+// the mark of the items a page of the app carries (order_items_mark makes it of the order)
+const ITEMS_MARK = 'd'.repeat(64);
+
 // this file calls the stripe helpers directly, no startApp (no loadShopSettings read a row):
 // the server defaults are enough, the checkout description is only ever matched loosely here
 setShopSettingsForTest();
@@ -84,6 +87,7 @@ function appPage(opts: { items?: { name: string; unitPrice: number; quantity: nu
       total: items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0),
       reservationExpiresAt,
       items,
+      itemsMark: ITEMS_MARK,
       customerEmail: 'buyer@example.com',
       locale: 'en',
       texts: { delivery: 'Delivery', description: 'Cartlify order #12' },
@@ -167,7 +171,12 @@ describe('a payment page the app opens', () => {
       amount_total: 3430,
       currency: 'eur',
       client_reference_id: String(page.orderId),
-      metadata: { entityType: 'order', entityId: String(page.orderId), userId: '12' },
+      metadata: {
+        entityType: 'order',
+        entityId: String(page.orderId),
+        userId: '12',
+        items: ITEMS_MARK,
+      },
       customer_email: 'buyer@example.com',
       customer_details: expect.objectContaining({ email: 'buyer@example.com', name: null }),
       success_url: page.params.success_url,
@@ -473,6 +482,7 @@ describe('paying a page with a test card', () => {
       paymentId,
       amount: '34.30',
       currency: 'eur',
+      itemsMark: ITEMS_MARK,
     });
     expect(paymentPageReadingOf(event.data.object as Stripe.Checkout.Session)).toEqual(read);
   });
@@ -1028,6 +1038,37 @@ describe('a card payment without a page', () => {
       amount_received: 2000,
       currency: 'eur',
       latest_charge: expect.stringMatching(/^ch_[A-Za-z0-9]{24}$/),
+    });
+  });
+
+  // the app reads the open review of a payment with its payment (openReviewOf)
+  it('names its charge as an object with its latest review when asked to expand it', async () => {
+    const paymentId = await payByCard(2000);
+
+    const payment = await stripe.paymentIntents.retrieve(paymentId, {
+      expand: ['latest_charge.review'],
+    });
+
+    expect(payment.latest_charge).toMatchObject({
+      id: expect.stringMatching(/^ch_/),
+      object: 'charge',
+      payment_intent: paymentId,
+      review: null,
+    });
+  });
+});
+
+describe('a review Stripe does not know', () => {
+  it('is not found by its id', async () => {
+    const id = `prv_${randomText(24)}`;
+
+    const refusal = await refusalOf(stripe.reviews.retrieve(id));
+
+    expect(refusal).toMatchObject({
+      type: 'StripeInvalidRequestError',
+      statusCode: 404,
+      code: 'resource_missing',
+      message: expect.stringContaining(id),
     });
   });
 });

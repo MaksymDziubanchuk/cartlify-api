@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import type { AuditChange } from '@db/adminAudit.helper.js';
@@ -35,7 +35,7 @@ export async function updateDocument({
   };
 
   try {
-    const row = await prisma.$transaction(async (tx) => {
+    const row = await tx(async (tx) => {
       await setUserContext(tx, { userId: actorId, role: actorRole });
 
       const before = await tx.document.findUnique({

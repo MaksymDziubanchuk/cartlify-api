@@ -234,6 +234,42 @@ describe('the receipt of a sale', () => {
     },
     harness.wait,
   );
+
+  it(
+    'mails the receipt of an invoice that reverses a return as a corrected receipt, not as a sale',
+    async () => {
+      const orderId = await placeOrder(app, csrf, buyer, product, 'paid', 1);
+      await cancelAndRefund(admin.id, orderId);
+      // the bank of the card sends the money of the return back after it was sent
+      const refund = await asAdmin((tx) =>
+        tx.moneyLog.findFirstOrThrow({
+          where: { orderId, event: 'money.refund', part: 'goods' },
+          select: { transferKey: true, refundId: true },
+        }),
+      );
+      await testTx(async (tx) => {
+        await setUserContext(tx, { userId: admin.id, role: 'ADMIN' });
+        await tx.$queryRaw`select cartlify.settle_money_refund(
+          ${refund.transferKey}::text, ${refund.refundId}::text, 'failed',
+          'card_unavailable'::cartlify."RefundFailure", 'test') as done`;
+      });
+      const mails = watchMail();
+
+      await untilDone([orderId]);
+
+      expect((await receiptsOf(orderId)).map((r) => [r.kind, r.receiptState])).toEqual([
+        ['receipt', 'registered'],
+        ['return_receipt', 'registered'],
+        ['receipt', 'registered'],
+      ]);
+      const subjects = mails.filter((m) => m.to.includes(buyer.email)).map((m) => m.subject);
+      expect(subjects).toHaveLength(3);
+      expect(subjects.filter((s) => s.includes('Your receipt'))).toHaveLength(1);
+      expect(subjects.filter((s) => s.includes('Your return receipt'))).toHaveLength(1);
+      expect(subjects.filter((s) => s.includes('Corrected receipt'))).toHaveLength(1);
+    },
+    harness.wait,
+  );
 });
 
 describe('a receipt the provider does not take', () => {
@@ -287,6 +323,11 @@ describe('a receipt the provider does not take', () => {
       url: 'https://check.example/hand',
     });
     expect(confirmed.statusCode).toBe(200);
+    // the receipt made by hand is mailed to the buyer, with the number and the link the admin gave
+    const toBuyer = () => mails.filter((m) => m.to.includes(buyer.email));
+    expect(toBuyer()).toHaveLength(1);
+    expect(toBuyer()[0]!.text).toContain('A-HAND-1');
+    expect(toBuyer()[0]!.text).toContain('https://check.example/hand');
     expect(confirmed.json().items[1]).toMatchObject({
       kind: 'receipt',
       receipt: { state: 'manual', number: 'A-HAND-1', url: 'https://check.example/hand' },
@@ -306,6 +347,8 @@ describe('a receipt the provider does not take', () => {
       errorCode: 'RECEIPT_STATE_INVALID',
       details: { state: 'manual' },
     });
+    // once: a confirmation refused mails nothing
+    expect(toBuyer()).toHaveLength(1);
   });
 });
 

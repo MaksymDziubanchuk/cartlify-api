@@ -119,7 +119,11 @@ describe('a subscriber who marks a campaign as spam', () => {
     const resumed = await api.post(`${BASE}/manage/resume`, { token });
     expect(resumed.statusCode).toBe(200);
     expect(resumed.json()).toMatchObject({ status: 'active' });
-    expect(cleared).toEqual([{ email: buyer.email, stream: 'newsletter', status: 204 }]);
+    // once when she subscribed from the profile, once when she resumed
+    expect(cleared).toEqual([
+      { email: buyer.email, stream: 'newsletter', status: 204 },
+      { email: buyer.email, stream: 'newsletter', status: 204 },
+    ]);
     expect((await api.get(`${BASE}/me`, mine)).json()).toMatchObject({
       subscribed: true,
       status: 'active',
@@ -221,7 +225,11 @@ describe('a buyer whose subscription a report paused', () => {
     const resumed = await api.post(`${BASE}/me/resume`, undefined, mine);
     expect(resumed.statusCode).toBe(200);
     expect(resumed.json()).toMatchObject({ status: 'active' });
-    expect(cleared).toEqual([{ email: buyer.email, stream: 'newsletter', status: 204 }]);
+    // once when she subscribed from the profile, once when she resumed
+    expect(cleared).toEqual([
+      { email: buyer.email, stream: 'newsletter', status: 204 },
+      { email: buyer.email, stream: 'newsletter', status: 204 },
+    ]);
 
     const second = await desk.launch('S');
     expect(second.to(buyer.email)).toHaveLength(1);

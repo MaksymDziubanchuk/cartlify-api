@@ -1,13 +1,14 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type { Role } from '@prisma/client';
 
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { closeAllSessions } from '@routes/api/auth/services/helpers/tokenRotation.helper.js';
 import { sendTwoFactorNoticeEmail } from '@routes/api/auth/services/helpers/sendTwoFactorNoticeEmail.helper.js';
 import { ConflictError, InternalError, NotFoundError, isAppError } from '@utils/errors.js';
 import type { UserId } from 'types/ids.js';
+import { chatWsConnectionManager } from '@routes/api/chat/ws/chatWs.connectionManager.js';
 
 // Root resets the second step of the login of an admin who lost the phone and the recovery codes:
 // the secret, the codes and the trusted browsers go, every session of the admin ends, and the next
@@ -23,7 +24,7 @@ export async function resetAdminTwoFactor(args: {
   let admin: { email: string; name: string | null; locale: string | null };
 
   try {
-    admin = await prisma.$transaction(async (tx) => {
+    admin = await tx(async (tx) => {
       await setUserContext(tx, { userId: args.actorId, role: args.actorRole });
 
       const target = await tx.user.findUnique({
@@ -54,6 +55,9 @@ export async function resetAdminTwoFactor(args: {
     if (isAppError(err)) throw err;
     throw new InternalError({ reason: 'ROOT_TWO_FACTOR_RESET_UNEXPECTED' }, err);
   }
+
+  // after the commit: the chat socket of the admin closes with the sessions
+  chatWsConnectionManager.closeActor(args.adminId, 'SESSION_CLOSED');
 
   await sendTwoFactorNoticeEmail(
     { kind: 'reset', to: admin.email, at: now, userName: admin.name, locale: admin.locale },

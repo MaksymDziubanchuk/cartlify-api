@@ -153,6 +153,7 @@ export function paymentsCsvColumns<T>(
     { header: 'compensations_given', kind: 'money', value: (row) => given(row)?.given },
     { header: 'received_buyers', kind: 'money', value: (row) => back(row)?.buyers },
     { header: 'received_carriers', kind: 'money', value: (row) => back(row)?.carriers },
+    { header: 'received_corrections', kind: 'money', value: (row) => back(row)?.corrections },
   ];
 }
 

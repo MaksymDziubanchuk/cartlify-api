@@ -24,6 +24,8 @@ const REFUSALS: Record<string, () => Error> = {
   MONEY_RECEIVED_NOT_REFUNDED: () => new ConflictError('MONEY_RECEIVED_NOT_REFUNDED'),
   MONEY_RECEIVED_EXCEEDS: () => new ConflictError('MONEY_RECEIVED_EXCEEDS'),
   MONEY_RECEIVED_FORBIDDEN: () => new ForbiddenError('MONEY_RECEIVED_FORBIDDEN'),
+  MONEY_RECEIVED_NOT_SENT: () => new ConflictError('MONEY_RECEIVED_NOT_SENT'),
+  MONEY_RECEIVED_REPEATED: () => new ConflictError('MONEY_RECEIVED_REPEATED'),
 };
 
 export async function recordCarrierMoney({

@@ -19,6 +19,7 @@ import { openPaymentPage, payPage } from '../../helpers/payments.js';
 import { deliveryHarness } from '../../helpers/providers.js';
 import { journeyOf, mailTo } from '../../helpers/returnJourney.js';
 import { resetShopSettings, setShopSettings } from '../../helpers/shopSettings.js';
+import { seenItemsTotal } from '../../helpers/orders.js';
 import { closeOpenSessions, deliver } from '../../helpers/stripe.js';
 
 import type { DeliveryEventKind } from '@providers/delivery/index.js';
@@ -112,6 +113,7 @@ async function buy(
 
   const confirmed = await j.post(buyer, '/api/orders/current/confirm', {
     orderId,
+    expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
     expectedDeliveryPrice: line.price,
     delivery: {
       method: line.method,
@@ -176,11 +178,23 @@ async function inAlert(kind: string, orderId: number): Promise<boolean> {
   const { list } = (
     res.json().alerts as { kind: string; list: { path: string; query: Record<string, string> } }[]
   ).find((alert) => alert.kind === kind)!;
-  const page = await j.get(
-    admin,
-    `${list.path}?${new URLSearchParams({ ...list.query, q: String(orderId) })}`,
-  );
-  return (page.json().items as { id: number }[]).some((row) => row.id === orderId);
+  // a number is looked for in the postal codes and the tracking numbers too: the orders of other
+  // files may fill a page, so every page is read
+  let cursor: string | null = null;
+  do {
+    const query = new URLSearchParams({
+      ...list.query,
+      q: String(orderId),
+      ...(cursor ? { cursor } : {}),
+    });
+    const page = (await j.get(admin, `${list.path}?${query}`)).json() as {
+      items: { id: number }[];
+      nextCursor: string | null;
+    };
+    if (page.items.some((row) => row.id === orderId)) return true;
+    cursor = page.nextCursor;
+  } while (cursor);
+  return false;
 }
 
 const sized = (price: number) => createProduct({ price, stock: 5, ...SIZED });
@@ -456,6 +470,7 @@ describe('a delivery by hand', () => {
 
     // the admin sends one of them by hand: it is shipped, the buyer sees the parcel
     const sent = await j.patch(admin, `/api/orders/${inPoland.orderId}/status`, {
+      from: 'paid',
       status: 'shipped',
       shipments: [{ carrier: 'InPost', trackingNumber: 'PL-1' }],
     });

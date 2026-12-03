@@ -5,6 +5,7 @@ import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { closeChatSockets, openChatSocket } from '../../../helpers/chatSocket.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
+import { asAdmin } from '../../../helpers/db.js';
 import {
   closeSessions,
   createChatThread,
@@ -91,10 +92,14 @@ describe('the access log', () => {
     const buyer = await newUser();
     const chat = await createChatThread(buyer.id);
 
+    const [shown] = await asAdmin((tx) =>
+      tx.chatMessage.findMany({ where: { threadId: chat.id }, orderBy: { id: 'desc' }, take: 1 }),
+    );
     const res = await app.inject({
       method: 'POST',
       url: `/api/chat/admin/threads/${chat.id}/read`,
       headers: withCsrf(csrf, accessCookie(admin)),
+      payload: { upToMessageId: shown!.id },
     });
     expect(res.statusCode).toBe(200);
 

@@ -8,7 +8,12 @@ export type AccessTokenPayload = {
   userId: number;
   role: Role;
   type: string;
+  // the session the token was issued for (the sessionId of its refresh rows): the guard asks the
+  // database that it is still open for a token of an admin or root
+  sessionId: string;
 };
+
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type VerifiedAccessToken = AccessTokenPayload & { exp: number };
 
@@ -75,14 +80,24 @@ export function verifyAccessToken(token: string): VerifiedAccessToken {
     throw new UnauthorizedError('ACCESS_TOKEN_PAYLOAD_INVALID');
   }
 
-  // validate access token payload
-  const { userId, role, type, exp } = decoded as Partial<AccessTokenPayload & { exp: number }>;
+  // validate access token payload; a token without a session is one of before sessions were named
+  // in it: refused, the guard renews the session by the refresh cookie
+  const { userId, role, type, exp, sessionId } = decoded as Partial<
+    AccessTokenPayload & { exp: number }
+  >;
 
-  if (typeof userId !== 'number' || !role || type !== 'access' || typeof exp !== 'number') {
+  if (
+    typeof userId !== 'number' ||
+    !role ||
+    type !== 'access' ||
+    typeof exp !== 'number' ||
+    typeof sessionId !== 'string' ||
+    !SESSION_ID.test(sessionId)
+  ) {
     throw new UnauthorizedError('ACCESS_TOKEN_PAYLOAD_INVALID');
   }
 
-  return { userId, role: role as Role, type, exp };
+  return { userId, role: role as Role, type, exp, sessionId };
 }
 
 export function verifyRefreshToken(token: string): VerifiedRefreshToken {

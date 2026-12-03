@@ -15,7 +15,7 @@ import {
   type TestProduct,
   type TestUser,
 } from '../../../helpers/factories.js';
-import { shippingData } from '../../../helpers/orders.js';
+import { shippingData, seenItemsTotal } from '../../../helpers/orders.js';
 
 // What a sale does outside the products routes: the sort and the filters of the catalog and the
 // price of a row, the favorites, the price of a cart and of a confirmation. The sale is the
@@ -85,12 +85,17 @@ const addToCart = (user: TestUser, variantId: number, quantity = 1) =>
     payload: { variantId, quantity },
   });
 
-const confirm = (user: TestUser, orderId: number) =>
+// the confirmation of the sum the page showed; without one, the sum the read of the order shows
+const confirm = async (user: TestUser, orderId: number, expectedItemsTotal?: number) =>
   app.inject({
     method: 'POST',
     url: '/api/orders/current/confirm',
     headers: withCsrf(csrf, accessCookie(user)),
-    payload: { orderId, ...shippingData },
+    payload: {
+      orderId,
+      expectedItemsTotal: expectedItemsTotal ?? (await seenItemsTotal(app, user, orderId)),
+      ...shippingData,
+    },
   });
 
 describe('a sale in the catalog and the favorites', () => {
@@ -300,6 +305,7 @@ describe('a sale past its end', () => {
   let carted: TestProduct;
   let buyer: TestUser;
   let orderId: number;
+  let salePriceSeen: number;
 
   beforeAll(async () => {
     listed = await newProduct(20);
@@ -313,6 +319,7 @@ describe('a sale past its end', () => {
       throw new Error('the cart did not take the sale price before the end of the sale');
     }
     orderId = added.json().id;
+    salePriceSeen = added.json().itemsTotal;
 
     await waitForSalesEnd([listed.id, carted.id]);
   });
@@ -330,7 +337,8 @@ describe('a sale past its end', () => {
   });
 
   it('refuses to confirm an item at the sale price, the cart then shows the price', async () => {
-    const res = await confirm(buyer, orderId);
+    // the page showed the cart while the sale lasted: one unit at the sale price
+    const res = await confirm(buyer, orderId, salePriceSeen);
     const cart = await app.inject({
       method: 'GET',
       url: '/api/orders/current',

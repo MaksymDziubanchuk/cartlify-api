@@ -1,5 +1,5 @@
 import { ReviewVoteAction as ReviewVoteActionDb } from '@prisma/client';
-import { prisma } from '@db/client.js';
+import { RETRY_UNIQUE_RACE, tx as runTx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 
 import {
@@ -18,7 +18,8 @@ async function createVoteReview({
   action,
 }: VoteReviewDto): Promise<VoteReviewResponseDto> {
   try {
-    return await prisma.$transaction(async (tx) => {
+    // a double click: the second vote waits for the first and then finds it
+    return await runTx(async (tx) => {
       // check user id ('USER' only)
       const userId = Number(actorId);
       if (!Number.isInteger(userId) || userId <= 0) throw new BadRequestError('USER_ID_INVALID');
@@ -96,7 +97,7 @@ async function createVoteReview({
         userVote,
         updatedAt: review.updatedAt,
       };
-    });
+    }, RETRY_UNIQUE_RACE);
   } catch (err) {
     if (isAppError(err)) throw err;
 

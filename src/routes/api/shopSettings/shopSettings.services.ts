@@ -198,12 +198,22 @@ function checkTaxSettings(values: ShopSettingsValues, countries: ShopCountriesSt
     }
   }
 
+  // a shop that makes invoices (and the receipts with them) names the language of its documents:
+  // without it none is made, and the orders paid meanwhile never get one
   if (values.invoiceMode !== null) {
-    const missing = (['invoicePrefix', 'creditNotePrefix', 'invoiceYearly'] as const).filter(
-      (key) => values[key] === null,
-    );
+    const missing = (
+      ['invoicePrefix', 'creditNotePrefix', 'invoiceYearly', 'documentLocale'] as const
+    ).filter((key) => values[key] === null);
     if (missing.length) throw new BadRequestError('INVOICE_SERIES_REQUIRED', { fields: missing });
-    if (values.invoicePrefix === values.creditNotePrefix) {
+    // one prefix the other with a year after it meets its series the year the other starts one
+    // every year (F and F2026): the same series for two kinds of documents
+    const withYear = (one: string, other: string) =>
+      one.length === other.length + 4 && one.startsWith(other) && /^[0-9]{4}$/.test(one.slice(-4));
+    if (
+      values.invoicePrefix === values.creditNotePrefix ||
+      withYear(values.invoicePrefix!, values.creditNotePrefix!) ||
+      withYear(values.creditNotePrefix!, values.invoicePrefix!)
+    ) {
       throw new BadRequestError('INVOICE_SERIES_SAME');
     }
   }

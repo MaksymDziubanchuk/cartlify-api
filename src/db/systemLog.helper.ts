@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Prisma } from '@prisma/client';
 
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import type { AuditChange } from '@db/adminAudit.helper.js';
 import type { SystemEvent, SystemSource, WrittenEvent } from '@config/journalEvents.js';
@@ -84,7 +84,7 @@ export async function writeSystemRun(
   event: WrittenEvent<SystemEvent>,
   changes: AuditChange[],
 ): Promise<void> {
-  await prisma.$transaction(async (db) => {
+  await tx(async (db) => {
     await setAdminContext(db);
     await write(
       db,
@@ -104,7 +104,7 @@ export async function writeSystemFailure(
 ): Promise<void> {
   if (!source) return;
 
-  await prisma.$transaction(async (db) => {
+  await tx(async (db) => {
     await setAdminContext(db);
     await write(db, source, line, code.slice(0, 100));
   });
@@ -118,7 +118,7 @@ export async function writeSystemRejection(
   event: WrittenEvent<SystemEvent>,
   code: string,
 ): Promise<void> {
-  await prisma.$transaction(async (db) => {
+  await tx(async (db) => {
     await setAdminContext(db);
     await db.$executeRaw`
       select cartlify.log_system_rejection(${source}, 'other'::cartlify."AuditEntityType", ${event}, ${code.slice(0, 100)})

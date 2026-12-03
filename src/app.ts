@@ -39,7 +39,7 @@ import { newslettersDtoSchemas } from '@schemas/dto/newsletters.dtoSchemas.js';
 import { newslettersAdminDtoSchemas } from '@schemas/dto/newslettersAdmin.dtoSchemas.js';
 import { newslettersCampaignDtoSchemas } from '@schemas/dto/newslettersCampaign.dtoSchemas.js';
 import requestResponseLogger from '@middlewares/requestResponseLogger.js';
-import errorNormalizer from '@middlewares/errorNormalizer.js';
+import errorNormalizer, { frameworkErrorReply } from '@middlewares/errorNormalizer.js';
 import { holdsNul } from '@helpers/nulText.js';
 import { requestContext, requestContextOf } from '@helpers/requestContext.js';
 import { BadRequestError } from '@utils/errors.js';
@@ -67,6 +67,19 @@ export const app = fastify({
   // TRUST_PROXY_HOPS hops are trusted (hop 0 is the connection itself); the left part of the
   // header is written by the client, it is never trusted further
   trustProxy: (_address: string, hop: number) => hop < env.TRUST_PROXY_HOPS,
+
+  // a path parameter the router cannot read (a broken %-sign, over 100 signs) is answered in
+  // the shape of every other api error
+  frameworkErrors: frameworkErrorReply,
+});
+
+// a NUL sign is no text postgres keeps: in the query or in a path parameter of a route that reads
+// them it failed with 500 at the database (the json body has its own check in its parser below)
+app.addHook('preValidation', async (req) => {
+  const schema = req.routeOptions.schema;
+  if ((schema?.querystring && holdsNul(req.query)) || (schema?.params && holdsNul(req.params))) {
+    throw new BadRequestError('TEXT_NUL_FORBIDDEN');
+  }
 });
 
 // the address and the browser of each request go with the work done for it, the admin log keeps

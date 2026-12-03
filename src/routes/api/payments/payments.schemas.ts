@@ -181,7 +181,9 @@ const postRefundOutsideSchema = {
     'admins the line `payment.refund_outside` with both lines; the refund leaves the failures ' +
     'that wait and the alert of its kind (`late_refunds_failed`, `hand_refunds_failed`); the ' +
     'buyer is mailed how much, how and when (the ' +
-    'note is for the shop). The money of a statement goes by `POST ' +
+    'note is for the shop). Money of a refund made by hand that failed before root said what it ' +
+    'was for waits for that decision as the refund did: it holds an order not sent again ' +
+    '(`hand_refund`) and root decides it by the id of the refund. The money of a statement goes by `POST ' +
     '/api/returns/{returnId}/refund/outside`. Two marks at the same time make one: the second ' +
     'is refused.',
 
@@ -319,7 +321,11 @@ const postMoneyDecisionSchema = {
     'for a dispute the shop lost (a line `money.dispute_withdrawn` of the money journal of the ' +
     'admins). `items` are items of its order with the units and the money that went for them, ' +
     'never more than they cost with the other decisions of the order; `delivery` the money of ' +
-    'the delivery. All of the line spent so, it was for the goods; the rest was a compensation ' +
+    'the delivery. What the statements of the order already paid of an item or of the delivery ' +
+    'with money of their own (a transfer on its way or sent, money sent outside the app) is the ' +
+    "buyer's: the part of a sum over what is left of it goes to the rest, the rule the system " +
+    'decides by (`distributed` and `rest` of the answer show it). All of the line spent so, it was ' +
+    'for the goods; the rest was a compensation ' +
     '(by hand) or a loss of the shop (the bank). A hold the refund put on the order goes. The ' +
     'decision is made again while no statement took its shares: the new split takes the place ' +
     'of the old one, which the journal of the admins keeps (`old` of the line ' +

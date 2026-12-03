@@ -12,6 +12,8 @@ const db = { order: { findMany }, $queryRaw: queryRaw };
 
 jest.unstable_mockModule('@db/client.js', () => ({
   prisma: { $transaction: (fn: (tx: typeof db) => Promise<unknown>) => fn(db) },
+  // the helper runs its transaction through tx(), which retries a transient error
+  tx: (fn: (tx: typeof db) => Promise<unknown>) => fn(db),
 }));
 jest.unstable_mockModule('@db/dbContext.service.js', () => ({ setAdminContext }));
 jest.unstable_mockModule('@redis/client.js', () => ({ getRedis: jest.fn() }));

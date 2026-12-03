@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { prisma } from '@db/client.js';
 
 import { inRolledBackTx, type DbSession } from '../../helpers/db.js';
+import { stepOf } from '../../helpers/dbMoney.js';
 import { paidOrderOf } from '../../helpers/dbOrders.js';
 import {
   closeSessions,
@@ -44,9 +45,12 @@ const asRoot = (db: DbSession) => db.as({ role: 'ROOT', userId: root.id });
 const asSystem = (db: DbSession) => db.as({ role: 'ADMIN' });
 const asBuyer = (db: DbSession) => db.as({ role: 'USER', userId: buyer.id });
 
-// a statement of an admin for a unit of a paid order; its id
+// a statement of an admin for a unit of a sent order; its id
 async function statement(db: DbSession): Promise<number> {
   const orderId = await paidOrderOf(db, buyer.id, admin.id, [[plain.variantId, 2]], {});
+  // sent: the goods of a statement of an admin are with the buyer and wait to come back
+  const sent = await stepOf(db, admin.id, orderId, 'shipped');
+  if (!sent.ok) throw new Error(`the order was not shipped: ${sent.message}`);
   await asAdmin(db);
   const [item] = await db.rows<{ id: number }>(
     `select id from cartlify.order_items where "orderId" = $1 order by id`,

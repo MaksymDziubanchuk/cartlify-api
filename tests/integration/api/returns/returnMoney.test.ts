@@ -102,8 +102,10 @@ const get = (url: string, actor: TestUser = admin) =>
 async function paidByCard(units: number, card?: string, owner: TestUser = buyer) {
   const product = await createProduct({ price: 10, stock: 30 });
   products.push(product);
+  // sent: the goods of a statement of an admin are with the buyer and wait to come back
   const { orderId, paymentId } = await placePaidOrder(app, csrf, owner, product, {
     quantity: units,
+    stage: 'shipped',
     ...(card ? { card } : {}),
   });
   const items = await asAdmin((tx) =>
@@ -806,7 +808,9 @@ describe('POST /api/returns/:returnId/refund/outside', () => {
       expect(journals.admin.at(-1)).toEqual([
         'return.refund_outside',
         root.id,
-        ['return.refund_outside', 'return.finish'],
+        // the money of every unit of the sent order is back: where the order stands as to its
+        // statements changes too
+        ['return.refund_outside', 'return.finish', 'return.order_status'],
       ]);
       expect(stepOf(journals.steps, 'return.refund_outside').said).toEqual({
         moneyLogIds: [sent.id],

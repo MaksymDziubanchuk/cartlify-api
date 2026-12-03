@@ -19,7 +19,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { watchMail } from '../../../helpers/mail.js';
-import { placeOrderOf } from '../../../helpers/orders.js';
+import { placeOrderOf, seenStatusOf } from '../../../helpers/orders.js';
 import { placePaidOrder } from '../../../helpers/payments.js';
 import { whileLocked } from '../../../helpers/variants.js';
 import { journalsOf } from '../../../helpers/returnLog.js';
@@ -80,10 +80,11 @@ const get = (url: string, actor: TestUser | null = admin) =>
     ...(actor ? { headers: { cookie: accessCookie(actor) } } : {}),
   });
 
-// a paid order of the buyer with the units asked of the product, and the ids of its items
+// a sent order of the buyer with the units asked of the product, and the ids of its items (the
+// goods of a statement of an admin on an order not sent are on the shelf and come back at once)
 async function paidOrder(units: number, product?: TestProduct, owner: TestUser = buyer) {
   const item = product ?? (await newProduct());
-  const orderId = await placeOrderOf(app, csrf, owner, [{ item, quantity: units }], 'paid');
+  const orderId = await placeOrderOf(app, csrf, owner, [{ item, quantity: units }], 'shipped');
   const orderItems = await asAdmin((tx) =>
     tx.orderItem.findMany({ where: { orderId }, orderBy: { id: 'asc' }, select: { id: true } }),
   );
@@ -108,7 +109,7 @@ const orderOf = async (orderId: number, actor: TestUser = admin) =>
   (await get(`/api/orders/${orderId}`, actor)).json();
 
 describe('POST /api/returns', () => {
-  it('makes the statement of an admin for the items of a paid order and answers with its card', async () => {
+  it('makes the statement of an admin for the items of a sent order and answers with its card', async () => {
     const { orderId, itemId, product } = await paidOrder(3);
 
     const res = await make(orderId, [{ orderItemId: itemId, quantity: 2 }]);
@@ -141,7 +142,7 @@ describe('POST /api/returns', () => {
       updatedAt: expect.any(String),
       order: {
         id: orderId,
-        status: 'paid',
+        status: 'shipped',
         returnStatus: 'open',
         buyer: { id: buyer.id, name: 'Anna Koval', email: buyer.email, deleted: false },
         recipient: expect.objectContaining({ firstName: 'Anna', lastName: 'Koval' }),
@@ -691,16 +692,6 @@ describe('a cancel of the order and the statements', () => {
   const cancelOf = (orderId: number, items: Array<{ orderItemId: number; quantity: number }>) =>
     post('/api/returns', { orderId, items, basis: 'other', reason: 'shop_cancel' });
 
-  // an order paid by a card, as the cancel refunds it; the item of it
-  async function paidByCard(units: number) {
-    const product = await newProduct();
-    const { orderId } = await placePaidOrder(app, csrf, buyer, product, { quantity: units });
-    const items = await asAdmin((tx) =>
-      tx.orderItem.findMany({ where: { orderId }, orderBy: { id: 'asc' }, select: { id: true } }),
-    );
-    return { orderId, itemId: items[0]!.id, product };
-  }
-
   it('gives back only the units not stated yet: the cancel of the rest is a second statement', async () => {
     const product = await newProduct();
     const initial = (await stockOf(product)).stock;
@@ -732,18 +723,64 @@ describe('a cancel of the order and the statements', () => {
     ).toEqual([2, 1]);
   });
 
+  // the statement of an admin for every unit of a sent order waits for the goods; the admin takes the
+  // send back, the goods are on the shelf and the order is cancelled: no mail of a paid order whose
+  // details changed
+  it('mails nothing of changed details when the step back cancels the order', async () => {
+    const product = await newProduct();
+    const { orderId } = await placePaidOrder(app, csrf, buyer, product, {
+      quantity: 2,
+      stage: 'shipped',
+    });
+    const [item] = await asAdmin((tx) =>
+      tx.orderItem.findMany({ where: { orderId }, select: { id: true } }),
+    );
+    const made = await make(orderId, [{ orderItemId: item!.id, quantity: 2 }]);
+    expect(made.statusCode).toBe(201);
+    const mails = watchMail();
+
+    const back = await app.inject({
+      method: 'PATCH',
+      url: `/api/orders/${orderId}/status`,
+      headers: withCsrf(csrf, accessCookie(admin)),
+      payload: { from: await seenStatusOf(orderId), status: 'paid' },
+    });
+
+    expect(back.statusCode).toBe(200);
+    expect(back.json().status).toBe('cancelled');
+    expect(mails.map((mail) => mail.subject)).not.toContain(
+      `Cartlify — The details of order #${orderId} changed`,
+    );
+  });
+
   // the cancel puts back every unit of the order that is not back yet, so a row that waits for its
   // goods cannot be on a cancelled order. What can be left on one is a statement whose rows root
   // closed without goods before the cancel (their units are free to be cancelled): taking units in
-  // on it is refused, as the order is cancelled
+  // on it is refused, as the order is cancelled. The statement waits on a sent order; the admin takes
+  // the send back and the shop cancels it
   it('refuses to take units in on an order that is cancelled (409 RETURN_ORDER_NOT_RETURNABLE)', async () => {
-    const { orderId, itemId } = await paidByCard(2);
+    const product = await newProduct();
+    const { orderId } = await placePaidOrder(app, csrf, buyer, product, {
+      quantity: 2,
+      stage: 'shipped',
+    });
+    const [item] = await asAdmin((tx) =>
+      tx.orderItem.findMany({ where: { orderId }, select: { id: true } }),
+    );
+    const itemId = item!.id;
     const made = await make(orderId, [{ orderItemId: itemId, quantity: 2 }]);
     const closed = await post(
       `/api/returns/${made.json().id}/close`,
       { code: 'not_buyer', note: 'Not the buyer.' },
       root,
     );
+    const back = await app.inject({
+      method: 'PATCH',
+      url: `/api/orders/${orderId}/status`,
+      headers: withCsrf(csrf, accessCookie(admin)),
+      payload: { from: await seenStatusOf(orderId), status: 'paid' },
+    });
+    expect(back.statusCode).toBe(200);
     const cancelled = await cancelOf(orderId, [{ orderItemId: itemId, quantity: 2 }]);
     expect(closed.statusCode).toBe(200);
     expect(cancelled.statusCode).toBe(201);

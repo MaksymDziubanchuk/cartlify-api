@@ -437,6 +437,15 @@ const registerEmail = limitBySuccess(
   (statusCode) => statusCode === 201,
 );
 
+// the files of the data of a person, counted when one is given: an export the database was too
+// busy for, or that failed, can be asked again at once
+const exportOfUser = limitBySuccess(
+  'export',
+  REQUEST_LIMITS.exportPerUser,
+  byUser,
+  (statusCode) => statusCode === 200,
+);
+
 // the preHandlers of each route, after its guards (the checkout counts the requests of a user)
 export const requestLimits = {
   login: [
@@ -474,7 +483,10 @@ export const requestLimits = {
   // the second step of a login and of the signed-in admin or root: each request reads a ticket,
   // decrypts a secret and locks a row, so the address gets the budget of the logins, counted apart
   twoFactor: [limitBy('twoFactor', REQUEST_LIMITS.loginPerAddress, byAddress)],
-  export: [limitBy('export', REQUEST_LIMITS.exportPerUser, byUser)],
+  // the place is taken before the export and given back in its onSend hook (exportDone) when the
+  // answer is not the file
+  export: [exportOfUser.takePlace],
+  exportDone: exportOfUser.settle,
   review: [limitBy('review', REQUEST_LIMITS.reviewPerUser, byUser)],
   newsletterTranslate: [
     limitBy('newsletterTranslate', REQUEST_LIMITS.newsletterTranslatePerUser, byUser),

@@ -12,7 +12,7 @@ of their recovery codes. A customer logs in with the first step alone.
   Each one lets a login in once in place of a code of the app. A used code is told apart from a
   wrong one.
 - **Trusted browsers** (an admin only, root has none). A login can trust the browser for 30 days:
-  the password alone lets the admin in on it. The admin sees the list and forgets any of them.
+  the password alone lets the admin in on it. The admin sees the list and forgets any of them: forgetting one forgets every trusted browser and ends every other session of the account (below).
 
 ## The routes
 
@@ -39,18 +39,25 @@ the guest do not move to the account, the login journal gets no line, no session
 
 - A code works once: the server keeps the last time step it took a code for. It takes the code of
   now and of one step before or after (a clock a little off, a person who types slowly).
-- Five wrong codes in a row (of the app or recovery codes) pause the second step of the account for
-  15 minutes, the right code too: `429 TWO_FACTOR_PAUSED` with `retry-after`. A used recovery code
-  does not count.
+- Five wrong codes in a row (of the app or recovery codes) at the login pause the login of the
+  account for 15 minutes, the right code too: `429 TWO_FACTOR_PAUSED` with `retry-after`. A used
+  recovery code does not count.
+- Five wrong codes in a row in a signed-in session (a new set of recovery codes, a move to a new app)
+  pause those steps for that session only, for 15 minutes; the login and the other sessions go on,
+  and a paused login pauses no session. The count of a session lives on its token and goes on with
+  its renewals.
 - An admin or root without the second step gets no session: the login leads to the setup. A session
   from before the second step (the release of it, a reset by root) is not renewed: the refresh gives
   `401 REFRESH_TWO_FACTOR_REQUIRED` and the session ends.
 - In the 10 minutes after a login with a recovery code, the session it opened moves to a new app
   with no other proof: a lost phone costs one recovery code, not two. Another session of the account
   (a stolen one) gives a proof.
-- A new app forgets every trusted browser: the code is asked on each at its next login.
+- A new app, and forgetting a trusted browser, go as a change of the password: every other session of the account ends and every trusted browser is forgotten (the code is asked on each at its next login); the session that did it goes on.
 - Every way of ending all the sessions of an account (a logout of all devices, a change or a reset
   of the password, a role change, a stolen refresh token) forgets its trusted browsers too.
+- The access token of an admin or root names its session: each request asks the database that the
+  role, the account and the session still hold, so a reset by root, a role taken away or a closed
+  session stops the token at once, not when it runs out.
 - The second step goes with the role: an account that stops being an admin or root loses it, and a
   new promotion sets it up again. A deleted account loses it too.
 
@@ -60,7 +67,7 @@ One table, `user_two_factor`, a row for each admin or root that set it up (`db/0
 `db/06`): the secret encrypted with AES-256-GCM under `TWO_FACTOR_SECRET_KEY` (the version of the
 key in front, `v1:`), the last step taken, the sha256 of the recovery codes not used and used, the
 trusted browsers (the sha256 of the token of each, the name of the browser and the system, never the
-whole User-Agent), and the count of wrong codes with the end of the pause. An account reads and
+whole User-Agent), and the count of wrong codes of the login with the end of its pause (the count of a session is on its token, `user_tokens`). An account reads and
 changes only its own row; root reads every row and removes the row of an admin.
 
 The export of the data of a person has `twoFactor`: when it was set up and the trusted browsers (the
@@ -77,8 +84,10 @@ gets the line of the login when the session opens, with the event of the first s
 the row of the second step, so a term of the journal changes nothing of the login
 ([Journals](journals.md)).
 
-The owner gets a mail when a recovery code lets a login in (with the codes left) and when root
-resets the second step.
+The owner gets a mail when the second step is set up (the first login of an admin or root, and the
+first login after a reset), when a new app replaces the old one, when a recovery code lets a login
+in (with the codes left) and when root resets the second step. Each mail goes after the change is
+saved; a mail that fails is only logged, the change stands.
 
 ## A root without the phone and the codes
 

@@ -5,9 +5,11 @@ import appStripe from '@providers/payments/stripe/stripeClient.js';
 import { followDisputes } from '@routes/api/payments/services/followDisputes.service.js';
 import { asAutomation } from '@db/systemLog.helper.js';
 import { settleRefundsInTransit } from '@routes/api/payments/services/settleRefundsInTransit.service.js';
+import { sendStatementsNotStarted } from '@routes/api/payments/services/helpers/statementsByThemselves.helper.js';
 
 import { accessCookie } from '../../helpers/actors.js';
 import { startApp, stopApp } from '../../helpers/app.js';
+import { cancelPaidOrder } from '../../helpers/cancel.js';
 import { getCsrf, withCsrf, type Csrf } from '../../helpers/csrf.js';
 import { asAdmin } from '../../helpers/db.js';
 import {
@@ -22,6 +24,7 @@ import { latePayment, moneyOfPayment, moneyStepsOf } from '../../helpers/lateRef
 import { takeLogs } from '../../helpers/logs.js';
 import { watchMail } from '../../helpers/mail.js';
 import { journalsOf, stepOf } from '../../helpers/returnLog.js';
+import { inOwnerTx } from '../../helpers/ownerDb.js';
 import { placePaidOrder, placePaidOrderOf } from '../../helpers/payments.js';
 import {
   closeOpenSessions,
@@ -38,6 +41,7 @@ import {
   refundsOf,
   settleRefund,
   stripeOfTests,
+  stripeRequestsDuring,
   withStripeOutOfReach,
 } from '../../helpers/stripe.js';
 
@@ -92,12 +96,14 @@ const post = (url: string, payload: Record<string, unknown> = {}) =>
     payload,
   });
 
-// a statement whose one unit is back on the shelf, for an order paid by a card
+// a statement whose one unit came back by a parcel and is on the shelf, for an order paid by a card
+// and sent (the goods of an order not sent come back at once with their money)
 async function readyStatement(paymentCard?: string) {
   const product = await createProduct({ price: 10, stock: 10 });
   products.push(product);
   const { orderId, paymentId } = await placePaidOrder(app, csrf, buyer, product, {
     quantity: 1,
+    stage: 'shipped',
     ...(paymentCard ? { card: paymentCard } : {}),
   });
   const [item] = await asAdmin((tx) =>
@@ -323,10 +329,17 @@ describe('the transfers of the statements in transit', () => {
     const first = await createProduct({ price: 10, stock: 10 });
     const second = await createProduct({ price: 20, stock: 10 });
     products.push(first, second);
-    const { orderId, paymentId } = await placePaidOrderOf(app, csrf, buyer, [
-      { item: first, quantity: 1 },
-      { item: second, quantity: 1 },
-    ]);
+    // sent: the goods of an order not sent come back at once with their money
+    const { orderId, paymentId } = await placePaidOrderOf(
+      app,
+      csrf,
+      buyer,
+      [
+        { item: first, quantity: 1 },
+        { item: second, quantity: 1 },
+      ],
+      { stage: 'shipped' },
+    );
     const items = await asAdmin((tx) =>
       tx.orderItem.findMany({ where: { orderId }, orderBy: { id: 'asc' }, select: { id: true } }),
     );
@@ -436,6 +449,78 @@ describe('the disputes whose steps are not done', () => {
   const disputeRow = (providerDisputeId: string) =>
     asAdmin((tx) => tx.paymentDispute.findUniqueOrThrow({ where: { providerDisputeId } }));
 
+  // the row as if it was last read two days ago (the system reads it at each event and run)
+  const readTwoDaysAgo = (providerDisputeId: string) =>
+    inOwnerTx(
+      async (db) => {
+        await db.as({ role: 'ADMIN' });
+        await db.rows(
+          `update cartlify.payment_disputes set "updatedAt" = "updatedAt" - interval '2 days'
+           where "providerDisputeId" = $1 returning id`,
+          providerDisputeId,
+        );
+      },
+      { commit: true },
+    );
+
+  mockOnly(
+    'reads again an open dispute not read for a day, whose end did not come as an event',
+    async () => {
+      const product = await createProduct({ price: 10, stock: 10 });
+      products.push(product);
+      const { orderId, paymentId } = await placePaidOrder(app, csrf, buyer, product, {
+        quantity: 1,
+      });
+      const disputeId = openDispute(paymentId);
+      await deliver(app, await disputeEvent('charge.dispute.created', disputeId));
+      expect((await disputeRow(disputeId)).draftedAt).toEqual(expect.any(Date));
+      endDispute(disputeId, 'won');
+      await readTwoDaysAgo(disputeId);
+
+      const followed = await followDisputes(workerLog(), { paymentId });
+      const again = await followDisputes(workerLog(), { paymentId });
+
+      expect(followed).toBe(1);
+      expect(again).toBe(0);
+      expect(await disputeRow(disputeId)).toMatchObject({
+        status: 'won',
+        closedAt: expect.any(Date),
+      });
+      const order = await asAdmin((tx) =>
+        tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { holds: true } }),
+      );
+      expect(order.holds).toEqual([]);
+    },
+  );
+
+  mockOnly(
+    'takes the dispute read longest ago first, so one that keeps failing does not stop another',
+    async () => {
+      const product = await createProduct({ price: 10, stock: 10 });
+      products.push(product);
+      const { paymentId } = await placePaidOrder(app, csrf, buyer, product, { quantity: 1 });
+      outOfReachDuring(appStripe.disputes, 'update');
+      const a = openDispute(paymentId, { status: 'warning_needs_response' });
+      await deliver(app, await disputeEvent('charge.dispute.created', a));
+      const b = openDispute(paymentId, { status: 'warning_needs_response' });
+      await deliver(app, await disputeEvent('charge.dispute.created', b));
+      takeLogs({ msg: 'the draft of the evidence of a dispute was not put' });
+
+      const readOf = async () =>
+        (await stripeRequestsDuring(() => followDisputes(workerLog(), { paymentId, limit: 1 })))
+          .filter(
+            (request) => request.method === 'GET' && request.path?.startsWith('/v1/disputes/'),
+          )
+          .map((request) => request.path);
+      const first = await readOf();
+      const second = await readOf();
+      jest.restoreAllMocks();
+
+      expect(first).toEqual([`/v1/disputes/${a}`]);
+      expect(second).toEqual([`/v1/disputes/${b}`]);
+    },
+  );
+
   mockOnly('puts the draft of the evidence Stripe could not take, once', async () => {
     const product = await createProduct({ price: 10, stock: 10 });
     products.push(product);
@@ -508,5 +593,33 @@ describe('the disputes whose steps are not done', () => {
     const { paymentId } = await placePaidOrder(app, csrf, buyer, product, { quantity: 1 });
 
     expect(await followDisputes(workerLog(), { paymentId })).toBe(0);
+  });
+});
+
+// a statement whose money goes by itself (the shop cancels a paid order) and whose transfer never
+// started: the step after its commit did not run, no line of the money journal names it. The worker
+// starts it, once
+describe('the money of a statement whose transfer never started', () => {
+  it('starts the transfer of the statement once', async () => {
+    const product = await createProduct({ price: 20 });
+    products.push(product);
+    const { orderId, paymentId } = await placePaidOrder(app, csrf, buyer, product, {
+      quantity: 1,
+    });
+    const returnId = await cancelPaidOrder(admin.id, orderId);
+    expect(await refundsOf(paymentId)).toHaveLength(0);
+
+    const run = () =>
+      asAutomation('worker.money_refund', () =>
+        sendStatementsNotStarted(workerLog(), { olderThanMs: 0, returnId }),
+      );
+
+    expect(await run()).toBe(1);
+    expect(await run()).toBe(0);
+    expect(await refundsOf(paymentId)).toHaveLength(1);
+    const lines = await asAdmin((tx) =>
+      tx.moneyLog.count({ where: { returnId, purpose: 'return' } }),
+    );
+    expect(lines).toBeGreaterThan(0);
   });
 });

@@ -5,6 +5,7 @@ import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { asAdmin } from '../../../helpers/db.js';
+import { afterAHeldWrite } from '../../../helpers/interleave.js';
 import {
   closeSessions,
   createProduct,
@@ -87,6 +88,29 @@ describe('POST /api/reviews/:reviewId/vote', () => {
 
     expect(changed.json()).toMatchObject({ upVotes: 1, downVotes: 1, userVote: 'down' });
     expect(removed.json()).toMatchObject({ upVotes: 1, downVotes: 0, userVote: null });
+  });
+
+  it('answers a double click with the one vote it made, the second request does not fail', async () => {
+    const reviewId = await reviewWithVotes({ up: 0, down: 0 });
+    const voter = await newUser();
+
+    // the first click wrote the vote and has not committed when the second one looks for it
+    const second = await afterAHeldWrite(
+      async (db) => {
+        await db.as({ role: 'USER', userId: voter.id });
+        await db.rows(
+          `insert into cartlify.review_votes ("userId", "reviewId", action)
+           values ($1, $2, 'UP') returning id`,
+          voter.id,
+          reviewId,
+        );
+      },
+      'review_votes',
+      () => vote(voter, reviewId, 'up'),
+    );
+
+    expect(second.statusCode).toBe(200);
+    expect(second.json()).toMatchObject({ upVotes: 1, downVotes: 0, userVote: 'up' });
   });
 
   // a vote tells other buyers whether a review helps; it is for the reviews of others

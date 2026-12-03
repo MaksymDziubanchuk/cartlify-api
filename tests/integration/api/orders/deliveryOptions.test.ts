@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/globals';
+import { seenItemsTotal } from '../../../helpers/orders.js';
 
 import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
@@ -137,7 +138,7 @@ const options = (buyer: TestUser, address: Record<string, unknown>) =>
     payload: { address },
   });
 
-const confirm = (
+const confirm = async (
   buyer: TestUser,
   orderId: number,
   delivery: Record<string, unknown>,
@@ -149,6 +150,7 @@ const confirm = (
     headers: withCsrf(csrf, accessCookie(buyer)),
     payload: {
       orderId,
+      expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
       expectedDeliveryPrice,
       delivery: {
         recipientFirstName: 'Ana',

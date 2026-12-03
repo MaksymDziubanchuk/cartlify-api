@@ -5,15 +5,27 @@ import { parseShopTime } from '@helpers/shopTime.js';
 // last good day is behind it. The context of every transaction gives it to the database
 // (cartlify.shop_today), so a moved clock moves the day as well
 export function shopToday(now: number = Date.now(), timeZone: string = env.SHOP_TIME_ZONE): string {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(new Date(now));
+  const parts = dayFormatOf(timeZone).formatToParts(new Date(now));
   const part = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
 
   return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+// the formatter of the day in a time zone, made once a zone: making one costs much more than using it,
+// and every transaction asks the day of the shop
+const dayFormats = new Map<string, Intl.DateTimeFormat>();
+function dayFormatOf(timeZone: string): Intl.DateTimeFormat {
+  let format = dayFormats.get(timeZone);
+  if (!format) {
+    format = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    dayFormats.set(timeZone, format);
+  }
+  return format;
 }
 
 // The two moments the day of the shop (shopToday) begins and ends, as a half-open span [start, end):

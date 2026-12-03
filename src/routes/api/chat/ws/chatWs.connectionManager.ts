@@ -6,6 +6,10 @@ import { SocketLimits } from './chatWs.limits.js';
 import type { UserId } from 'types/ids.js';
 import type { Role } from 'types/user.js';
 
+// the code a socket closes with when its session is to be renewed: the frontend renews the session
+// and connects again (docs/api.md, the chat)
+export const SESSION_CLOSE_CODE = 4401;
+
 interface AddChatSocketDto {
     socket: WebSocket;
     actorId: UserId;
@@ -15,6 +19,8 @@ interface AddChatSocketDto {
     // the language of the page that opened it (the locale of the address
     // /api/chat/thread/current gives): a browser cannot set a header of a socket
     locale?: string | null;
+    // the session of the access token the socket was opened with, none for a guest
+    sessionId?: string | null;
 }
 
 export interface ChatSocketContext {
@@ -23,6 +29,7 @@ export interface ChatSocketContext {
     actorRole: Role;
     ip: string | null;
     locale: string | null;
+    sessionId: string | null;
     joinedThreads: Set<string>;
     // what the socket sent lately, against its limits (chatWs.limits.ts)
     limits: SocketLimits;
@@ -35,7 +42,7 @@ class ChatWsConnectionManager {
     private adminSockets = new Set<string>();
 
     // register socket connection
-    add({ socket, actorId, actorRole, ip, locale }: AddChatSocketDto): string {
+    add({ socket, actorId, actorRole, ip, locale, sessionId }: AddChatSocketDto): string {
         const socketId = randomUUID();
 
         this.sockets.set(socketId, socket);
@@ -46,6 +53,7 @@ class ChatWsConnectionManager {
             actorRole,
             ip: ip ?? null,
             locale: locale ?? null,
+            sessionId: sessionId ?? null,
             joinedThreads: new Set(),
             limits: new SocketLimits(),
         });
@@ -112,15 +120,17 @@ class ChatWsConnectionManager {
         }
     }
 
-    // get sockets by thread
-    getThreadSockets(threadId: string): WebSocket[] {
+    // the sockets of a chat, each with whether it is of the staff (an admin or root): a customer
+    // hears the events of the chat in its own view (chatWs.broadcaster.ts)
+    getThreadAudience(threadId: string): { socket: WebSocket; staff: boolean }[] {
         const socketIds = this.threadSockets.get(threadId);
 
         if (!socketIds) return [];
 
-        return [...socketIds]
-            .map((socketId) => this.sockets.get(socketId))
-            .filter((socket): socket is WebSocket => Boolean(socket));
+        return [...socketIds].flatMap((socketId) => {
+            const socket = this.sockets.get(socketId);
+            return socket ? [{ socket, staff: this.adminSockets.has(socketId) }] : [];
+        });
     }
 
     // get active admin sockets
@@ -143,6 +153,17 @@ class ChatWsConnectionManager {
         }
 
         this.threadSockets.delete(threadId);
+    }
+
+    // closes every socket of an account (root took its role away, it was deleted): the access token
+    // the sockets were opened with still names it until it runs out. A closed socket removes itself
+    // (chatWs.controller.ts). The sockets are of this process: on several servers the others are
+    // caught at their next event (chatWs.handlers.ts)
+    closeActor(actorId: number, reason: string): void {
+        for (const context of [...this.contexts.values()]) {
+            if (Number(context.actorId) !== actorId) continue;
+            this.sockets.get(context.socketId)?.close(SESSION_CLOSE_CODE, reason);
+        }
     }
 }
 

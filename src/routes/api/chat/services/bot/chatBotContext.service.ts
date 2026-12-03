@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { prisma } from '@db/client.js';
+import { prisma, tx } from '@db/client.js';
 import { setActorContext, setAdminContext } from '@db/dbContext.service.js';
 import { variantNamesOf } from '@db/variantNames.helper.js';
 import { answerLocaleOf } from '@helpers/locale.js';
@@ -350,7 +350,7 @@ export const loadChatBotContext = async ({
 }: HandleChatBotTurnDto): Promise<LoadedChatBotContextDto | null> => {
   const chatBotActorRole = getChatBotActorRole(actorRole);
 
-  return prisma.$transaction(async (db) => {
+  return tx(async (db) => {
     // applies RLS context for reading customer thread data
     await setActorContext(db, {
       actorId,
@@ -420,7 +420,7 @@ const ENDED_DISPUTES = ['warning_closed', 'won', 'lost', 'prevented'] as const;
 const disputedOrderIds = async (orderIds: number[]): Promise<Set<number>> => {
   if (orderIds.length === 0) return new Set();
 
-  const disputes = await prisma.$transaction(async (sys) => {
+  const disputes = await tx(async (sys) => {
     await setAdminContext(sys);
 
     return sys.paymentDispute.findMany({

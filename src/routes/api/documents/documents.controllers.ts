@@ -11,6 +11,7 @@ import type {
   UploadedDocumentFile,
 } from 'types/dto/documents.dto.js';
 import { BadRequestError } from '@utils/errors.js';
+import { formParts } from '@helpers/formParts.js';
 import { MAX_DOCUMENT_SIZE_BYTES } from '@config/limits.js';
 import { documentsServices } from './documents.services.js';
 import {
@@ -34,7 +35,7 @@ const postDocument: ControllerRouter<{}, {}, {}, DocumentDto> = async (req, repl
   let kind: string | undefined;
 
   try {
-    for await (const part of req.parts({ limits: { fileSize: MAX_DOCUMENT_SIZE_BYTES } })) {
+    for await (const part of formParts(req, { limits: { fileSize: MAX_DOCUMENT_SIZE_BYTES } })) {
       if (part.type === 'file') {
         if (part.fieldname !== 'file') {
           part.file.resume();

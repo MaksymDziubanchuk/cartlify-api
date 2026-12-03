@@ -69,7 +69,15 @@ const orderCardOf = async (orderId: number) =>
   };
 
 const step = async (orderId: number, status: string) =>
-  expect((await j.patch(admin, `/api/orders/${orderId}/status`, { status })).statusCode).toBe(200);
+  expect(
+    (
+      await j.patch(admin, `/api/orders/${orderId}/status`, {
+        // the status the page of the admin saw: the one before the step
+        from: status === 'shipped' ? 'paid' : 'shipped',
+        status,
+      })
+    ).statusCode,
+  ).toBe(200);
 
 describe('the returns the shop starts', () => {
   it('cancels a paid order the shop cannot send: the goods back at once, the order cancelled, the money back', async () => {

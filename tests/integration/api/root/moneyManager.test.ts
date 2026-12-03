@@ -204,7 +204,7 @@ describe('PATCH /api/root/admins/:adminId with canManageMoney', () => {
       expect(give.statusCode).toBe(404);
       expect(give.json()).toMatchObject({ errorCode: 'USER_NOT_FOUND' });
 
-      const [before] = (await listed(`deleted+${allowed.id}+`)).filter((a) => a.id === allowed.id);
+      const [before] = (await listed(`deleted+${allowed.id}@`)).filter((a) => a.id === allowed.id);
       expect(before).toMatchObject({ canManageMoney: false });
       const takeAway = await setRight(allowed.id, false);
       expect(takeAway.statusCode).toBe(200);

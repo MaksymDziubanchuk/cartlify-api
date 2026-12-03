@@ -286,6 +286,10 @@ const NO_DEFAULT_VALUES = {
   pickupCountry: null,
 } satisfies Partial<ShopSettingsValues>;
 
+// the defaults, for the test that holds the keys of the code and of the database together
+// (tests/integration/db/shopSettingKeys.test.ts)
+export const SHOP_SETTING_DEFAULTS: Readonly<Partial<ShopSettingsValues>> = DEFAULTS;
+
 const NO_DEFAULT_FIELDS = [
   'shopLocale',
   'enabledLocales',

@@ -140,8 +140,8 @@ export function assertParcelsCanBeMade(read: ParcelOrder): void {
   if (!read.items.length) throw new ConflictError('PARCELS_ALREADY_MADE');
 }
 
-// a country with customs takes a parcel only with the customs data of every product in it
-// (DELIVERY_CUSTOMS_DATA_MISSING, the products named): the buyer was checked at the confirmation,
+// a country with customs takes a parcel only with the customs data of every product in it, the
+// weight of a unit too, which the declaration names (DELIVERY_CUSTOMS_DATA_MISSING, the products named): the buyer was checked at the confirmation,
 // but the countries without customs and the address of the order may have changed since
 export function assertCustomsData(read: ParcelOrder): void {
   if (!customsNeededFor(read.order.delivery!.country)) return;
@@ -153,8 +153,10 @@ export function assertCustomsData(read: ParcelOrder): void {
         name: shopText(line.productName) ?? line.product.name,
         hsCode: line.product.hsCode,
         originCountry: line.product.originCountry,
+        weightGrams: line.variant.weightGrams,
       };
     }),
+    { weights: true },
   );
   if (products.length) throw new BadRequestError('DELIVERY_CUSTOMS_DATA_MISSING', { products });
 }

@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setActorContext } from '@db/dbContext.service.js';
 
 import { InternalError, NotFoundError, isAppError } from '@utils/errors.js';
@@ -24,7 +24,7 @@ export async function findById(dto: FindProductByIdDto): Promise<FullProductResp
   const view = productViewOf(dto.actorRole);
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       // set db session context for rls policies
       await setActorContext(tx, { actorId: dto.actorId, role: dto.actorRole });
 
@@ -50,7 +50,7 @@ export async function findVariant(dto: GetVariantDto): Promise<GetVariantRespons
   const view = productViewOf(dto.actorRole);
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       await setActorContext(tx, { actorId: dto.actorId, role: dto.actorRole });
 
       const product = await tx.product.findUnique({

@@ -64,6 +64,8 @@ import { MAX_PRODUCT_IMAGES } from '@config/limits.js';
 import { BadRequestError } from '@utils/errors.js';
 import { partyFromFormFields } from '@helpers/party.js';
 import { formTextField, formTextsOf, type TextsPatch } from '@helpers/texts.js';
+import { formParts } from '@helpers/formParts.js';
+import { MAX_ID } from '@schemas/idPathParam.js';
 import {
   reserveNextProductId,
   beginProductImageUpload,
@@ -125,12 +127,12 @@ const getAllProducts: ControllerRouter<
     ? (q.categoryIds
         .flatMap((v) => String(v).split(','))
         .map((s) => Number(String(s).trim()))
-        .filter((n) => Number.isInteger(n) && n > 0) as CategoryId[])
+        .filter((n) => Number.isInteger(n) && n > 0 && n <= MAX_ID) as CategoryId[])
     : typeof q.categoryIds === 'string' && q.categoryIds.trim()
       ? (q.categoryIds
           .split(',')
           .map((s) => Number(s.trim()))
-          .filter((n) => Number.isInteger(n) && n > 0) as CategoryId[])
+          .filter((n) => Number.isInteger(n) && n > 0 && n <= MAX_ID) as CategoryId[])
       : undefined;
 
   const args = pickDefined<FindAllProductsDto>(
@@ -273,7 +275,7 @@ const postProduct: ControllerRouter<
 
   try {
     // parse multipart parts manually because file streams must be consumed during parsing
-    for await (const part of req.parts()) {
+    for await (const part of formParts(req)) {
       if (part.type === 'file') {
         // accept only images field, drain everything else
         if (part.fieldname !== 'images' && part.fieldname !== 'images[]') {
@@ -450,7 +452,7 @@ const updateProductById: ControllerRouter<
 
   if (req.isMultipart()) {
     // parse multipart parts manually; a form carries the text fields of the json body
-    for await (const part of req.parts()) {
+    for await (const part of formParts(req)) {
       if (part.type === 'file') {
         // the pictures of a product are its gallery: POST /api/products/:productId/images
         part.file.resume();

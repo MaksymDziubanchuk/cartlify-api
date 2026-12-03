@@ -71,9 +71,14 @@ const mailsTo = (mails: ReturnType<typeof watchMail>, subject: string) =>
 async function wayBackOwed(units: number, buyerPaid = 6.5) {
   const product = await createProduct({ price: 10, stock: 20 });
   products.push(product);
-  const { orderId, paymentId } = await placePaidOrderOf(app, csrf, buyer, [
-    { item: product, quantity: units },
-  ]);
+  // sent: the goods of a statement of an admin are with the buyer and wait to come back
+  const { orderId, paymentId } = await placePaidOrderOf(
+    app,
+    csrf,
+    buyer,
+    [{ item: product, quantity: units }],
+    { stage: 'shipped' },
+  );
   const [item] = await asAdmin((tx) =>
     tx.orderItem.findMany({ where: { orderId }, select: { id: true } }),
   );

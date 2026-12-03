@@ -25,6 +25,10 @@ row it is about (the removals of an account, its last login, the step back of an
 with a recovery code). A journal can therefore lose its old lines without the app changing what it
 does.
 
+One exception, by law: the history of the prices of a variant is the state the lowest price of the
+30 days before a sale is read from (Omnibus, `salePriorPrice`), and it lives in the log of prices.
+Its term therefore never removes the lines that price needs (the log of prices, below).
+
 ## The terms
 
 Each journal that may be cleaned has a term in days, set in the environment
@@ -194,9 +198,11 @@ Every change of the price of a variant and of its sales, with who made it.
 
 - Read by: admins and root (`GET /api/admin/price-log`; `productId` gives the history of the price of a product, `variantId`
   of a variant).
-- What goes with its old lines: the history of the prices. The lowest price of the 30 days before a
-  sale (Omnibus) is read from this log from the line that tells the state those days began with:
-  a term shorter than 30 days and the longest sale makes that price wrong.
+- What goes with its old lines: the history of the prices, but never what the lowest price of the
+  30 days before a sale (Omnibus) needs. That price is read from this log from the line that tells
+  the state those days began with (the start of a sale still on then, else the last change before
+  them), so for each variant the term keeps the lines of the last 30 days and every line from the
+  earliest such line on, whatever the term is.
 
 ## Without a term
 

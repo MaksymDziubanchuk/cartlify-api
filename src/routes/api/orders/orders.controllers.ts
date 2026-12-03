@@ -40,6 +40,8 @@ import type {
   DecideOrderHoldBodyDto,
   DecideOrderHoldParamsDto,
   RecordCarrierMoneyBodyDto,
+  OrderMoneyLineParamsDto,
+  CorrectCarrierMoneyBodyDto,
 } from 'types/dto/orders.dto.js';
 import type { UserEntity } from 'types/user.js';
 import pickDefined from '@helpers/parameterNormalize.js';
@@ -122,10 +124,10 @@ const postConfirm: ControllerRouter<{}, ConfirmCurrentOrderBodyDto, {}, OrderRes
   reply,
 ) => {
   const { id: actorId, role: actorRole } = req.user as UserEntity;
-  const { orderId, delivery, expectedDeliveryPrice, invoice } = req.body;
+  const { orderId, delivery, expectedItemsTotal, expectedDeliveryPrice, invoice } = req.body;
 
   const args = pickDefined<ConfirmCurrentOrderDto>(
-    { actorId, actorRole, orderId, expectedDeliveryPrice, log: req.log },
+    { actorId, actorRole, orderId, expectedItemsTotal, expectedDeliveryPrice, log: req.log },
     { delivery, invoice },
   );
 
@@ -405,6 +407,7 @@ const confirmReceipt: ControllerRouter<
     documentId: Number(req.params.documentId),
     number: req.body.number.trim(),
     url: req.body.url ?? null,
+    log: req.log,
   });
   return reply.code(200).send(result);
 };
@@ -454,10 +457,10 @@ const putOrderStatus: ControllerRouter<
 > = async (req, reply) => {
   const { id: actorId, role: actorRole } = req.user as UserEntity;
   const orderId = Number(req.params.orderId);
-  const { status, shipments, keepShippingCost, deliveredAt } = req.body;
+  const { status, from, shipments, keepShippingCost, deliveredAt } = req.body;
 
   const args = pickDefined<UpdateOrderStatusDto>(
-    { actorId, actorRole, orderId, status },
+    { actorId, actorRole, orderId, status, from },
     { shipments, keepShippingCost, deliveredAt, bulk: undefined },
   );
 
@@ -480,6 +483,24 @@ const postCarrierMoney: ControllerRouter<
     actorRole,
     orderId: Number(req.params.orderId),
     shipmentId: Number(req.params.shipmentId),
+  });
+  return reply.code(200).send(result);
+};
+
+const postCarrierMoneyCorrection: ControllerRouter<
+  OrderMoneyLineParamsDto,
+  CorrectCarrierMoneyBodyDto,
+  {},
+  OrderResponseDto
+> = async (req, reply) => {
+  const { id: actorId, role: actorRole } = req.user as UserEntity;
+
+  const result = await ordersServices.correctCarrierMoney({
+    ...req.body,
+    actorId,
+    actorRole,
+    orderId: Number(req.params.orderId),
+    moneyLogId: Number(req.params.moneyLogId),
   });
   return reply.code(200).send(result);
 };
@@ -670,6 +691,7 @@ export const ordersController = {
   postOrdersStatus,
   patchShipment,
   postCarrierMoney,
+  postCarrierMoneyCorrection,
   patchOrderDelivery,
   postHoldDecision,
 

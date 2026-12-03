@@ -112,7 +112,7 @@ describe('the confirmation against the request of the same address', () => {
 
     expect(answers.first).toBe('confirm');
     // the old link died with the new mail
-    expect(answers.second).toEqual([{ outcome: 'invalid', locale: null }]);
+    expect(answers.second).toEqual([{ outcome: 'invalid', locale: null, email: null }]);
 
     const [row] = await rowsOf(waiting.email);
     expect(row).toMatchObject({ status: 'pending', confirmHash: args.confirmHash, locale: 'de' });
@@ -121,7 +121,7 @@ describe('the confirmation against the request of the same address', () => {
     const fresh = await inRolledBackTx((db) =>
       callAs(db, GUEST(), SQL.confirm, args.confirmHash, IP, AGENT),
     );
-    expect(fresh).toEqual([{ outcome: 'confirmed', locale: 'de' }]);
+    expect(fresh).toEqual([{ outcome: 'confirmed', locale: 'de', email: waiting.email }]);
   });
 
   it('answers a request that waits for the confirmation as for a subscription in force', async () => {
@@ -133,7 +133,7 @@ describe('the confirmation against the request of the same address', () => {
       async (db) => outcomeOf(await requestAs(db, GUEST(), args)),
     );
 
-    expect(answers.first).toEqual([{ outcome: 'confirmed', locale: 'es' }]);
+    expect(answers.first).toEqual([{ outcome: 'confirmed', locale: 'es', email: waiting.email }]);
     // the request found the subscription the confirmation made: "already", not a new link
     expect(answers.second).toBe('already');
 

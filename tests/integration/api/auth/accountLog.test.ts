@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import {
   logIn,
   refreshWith,
+  renewedAMinuteAgo,
   sessionCookie,
   signIn,
   type Session,
@@ -158,6 +159,7 @@ describe('the account log', () => {
     const login = await logIn(app, csrf, { email: user.email, password: user.password });
     const first = setCookies(login).refreshToken!.value;
     expect((await refreshWith(app, csrf, first)).statusCode).toBe(204);
+    await renewedAMinuteAgo(user.id);
 
     const reused = await refreshWith(app, csrf, first);
 

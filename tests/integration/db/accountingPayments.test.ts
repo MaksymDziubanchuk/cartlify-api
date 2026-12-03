@@ -100,6 +100,8 @@ const NOTHING: Numbers = {
   compensations_given: 0,
   received_buyers: 0,
   received_carriers: 0,
+  received_buyers_corrected: 0,
+  received_carriers_corrected: 0,
   dispute_goods: 0,
   dispute_delivery_used: 0,
   hand_delivery: 0,

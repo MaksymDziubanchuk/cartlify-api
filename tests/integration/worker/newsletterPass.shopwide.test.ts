@@ -52,7 +52,7 @@ import {
   createNewsletterStaff,
   type NewsletterStaff,
 } from '../../helpers/newsletterStaff.js';
-import { inOwnerTx } from '../../helpers/ownerDb.js';
+import { inOwnerTx, inRoleTx } from '../../helpers/ownerDb.js';
 import {
   createProduct,
   deleteProductFromCatalog,
@@ -2349,7 +2349,7 @@ describe('while a campaign is being sent', () => {
       if (mail.to[0] !== who.email) return undefined;
       await asAdmin(
         (tx) =>
-          tx.$queryRaw`select cartlify.newsletter_apply_event(${Number(mail.tags.recipientId)}::int, 'bounced') as result`,
+          tx.$queryRaw`select cartlify.newsletter_apply_event(${Number(mail.tags.recipientId)}::int, ${Number(mail.tags.campaignId)}::int, 'bounced') as result`,
       );
       return undefined;
     });
@@ -2436,5 +2436,38 @@ describe('what the pass logs', () => {
       reason: 'done',
       launched: 1,
     });
+  });
+
+  it('rejects at once the mails a campaign cannot make, and the other campaigns go on', async () => {
+    const now = dayOfTest();
+    const who = await reader({ locale: 'en' });
+    const broken = await scheduled(now, { tag: 'B' });
+    const sound = await scheduled(now, { tag: 'S' });
+    // both start, nothing goes out yet
+    await pass(now, [broken, sound], { dailyLimit: 0 });
+    // the products of the start of one campaign in a form no mail is made of
+    await inRoleTx(
+      'postgres',
+      (db) =>
+        db.rows(
+          `update cartlify.newsletter_campaigns
+           set "productsSnapshot" = jsonb_set("productsSnapshot", '{currency}', '"X"')
+           where id = $1`,
+          broken,
+        ),
+      { commit: true },
+    );
+    const sent = watchNewsletterMail();
+
+    const summary = await pass(nextDayOf(now), [broken, sound]);
+
+    expect(summary.reason).not.toBe('halted');
+    expect(gotBy(sent, sound, who)).toHaveLength(1);
+    expect(ofCampaign(sent, broken)).toEqual([]);
+    expect((await rowsOf(broken)).every((row) => row.status === 'rejected')).toBe(true);
+    expect((await campaignRowOf(broken))!.status).toBe('finished');
+    const warned = takeLines('warn', 'newsletter mail cannot be made, it is rejected');
+    expect(warned.length).toBeGreaterThan(0);
+    expect(warned.every((line) => line.fields.campaignId === broken)).toBe(true);
   });
 });

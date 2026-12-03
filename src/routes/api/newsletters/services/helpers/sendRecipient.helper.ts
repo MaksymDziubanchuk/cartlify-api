@@ -2,7 +2,10 @@ import type { FastifyBaseLogger } from 'fastify';
 
 import { manageTokenOf, unsubscribeTokenOf } from '@helpers/newsletterTokens.js';
 import { sendNewsletterEmail } from '@services/email/sendNewsletterEmail.js';
-import { CampaignLocaleMissingError } from '@services/email/templates/newsletters/campaign.template.js';
+import {
+  CampaignLocaleMissingError,
+  isCampaignStreamFault,
+} from '@services/email/templates/newsletters/campaign.template.js';
 
 import { mailTagsOf } from './mailEvents.helper.js';
 import { newsletterMailFor } from './newsletterMail.helper.js';
@@ -33,7 +36,8 @@ export type SendingLogger = Pick<FastifyBaseLogger, 'info' | 'warn' | 'error'>;
 //   fault is of this mail or of the whole stream: the mail waits for the answer (see `DeliveryContext.held`)
 //   and is rejected, left to be tried again, kept or given back, when it comes;
 // - rejected: the mail provider refused a mail that was tried before, and the campaign had a mail taken since that
-//   try: the fault is the mail's, so it is rejected at once and is no part of the run of refusals;
+//   try: the fault is the mail's, so it is rejected at once and is no part of the run of refusals; or
+//   the mail cannot be made of what its campaign holds (its content, the products of its start);
 // - skipped: left out (the person unsubscribed, the mail has nothing in it);
 // - released: not tried, the campaign is not sending any more; given back;
 // - gone: the row is not waiting any more or not there (it was deleted with its subscription)
@@ -44,7 +48,7 @@ export type DeliveryResult = 'sent' | 'held' | 'rejected' | 'skipped' | 'release
 export type HaltWhy =
   // the mail provider refuses the key or the account of the stream
   | 'access_refused'
-  // a setting of the stream is missing, or the mail cannot be made: the same for every reader
+  // a setting of the stream is missing, one every mail is made with: the same for every reader
   | 'stream_broken'
   // the data a campaign's mails are made of is not there
   | 'campaign_data_missing'
@@ -58,7 +62,8 @@ export type HaltWhy =
 export class PassHalt extends Error {
   constructor(
     readonly why: HaltWhy,
-    readonly detail: { status?: number | null; reason?: string } = {},
+    // campaignId: the campaign whose mail showed it, for the log
+    readonly detail: { status?: number | null; reason?: string; campaignId?: number } = {},
   ) {
     super(why);
     this.name = 'PassHalt';
@@ -121,7 +126,7 @@ export function materialReader(): DeliveryContext['material'] {
     if (!kept.has(campaignId)) kept.set(campaignId, campaignMaterialOf(campaignId));
 
     const material = await kept.get(campaignId)!;
-    if (!material) throw new PassHalt('campaign_data_missing');
+    if (!material) throw new PassHalt('campaign_data_missing', { campaignId });
     return material;
   };
 }
@@ -262,7 +267,25 @@ export async function deliverRecipient(
     }
 
     const failure = sendFailureOf(err);
-    throw new PassHalt('stream_broken', { status: failure.status, reason: failure.reason });
+
+    // a setting every mail is made with is missing: the same for every reader, the stream stops
+    if (isCampaignStreamFault(err)) {
+      throw new PassHalt('stream_broken', {
+        status: failure.status,
+        reason: failure.reason,
+        campaignId: row.campaignId,
+      });
+    }
+
+    // what its campaign holds cannot make the mail: it is rejected at once and counted in the
+    // campaign (rejectedCount); the mails of the other campaigns go on, the next mails of this one
+    // meet the same and are rejected too, so the campaign ends
+    ctx.log.warn(
+      { campaignId: row.campaignId, recipientId: row.recipientId, reason: failure.reason },
+      'newsletter mail cannot be made, it is rejected',
+    );
+    await recordRejected({ recipientId: row.recipientId, campaignId: row.campaignId });
+    return 'rejected';
   }
 
   // a mail with nothing in it for this language is not sent
@@ -289,6 +312,7 @@ export async function deliverRecipient(
       throw new PassHalt(accessRefused ? 'access_refused' : 'stream_broken', {
         status: failure.status,
         reason: failure.reason,
+        campaignId: row.campaignId,
       });
     }
 

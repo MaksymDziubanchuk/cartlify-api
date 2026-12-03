@@ -121,8 +121,9 @@ const WRITE_REFUSALS =
   '`SELLER_COUNTRY_RATES_REQUIRED`: vatPayer true while the record of sellerCountry has no ' +
   'main rate. `SHOP_COUNTRY_RULE_REQUIRED`: vatPayer true while a country without customs has ' +
   'no rule (`details.countries`). `INVOICE_SERIES_REQUIRED`: invoiceMode set without ' +
-  'invoicePrefix, creditNotePrefix or invoiceYearly (`details.fields`). ' +
-  '`INVOICE_SERIES_SAME`: the same prefix for the invoices and the credit notes. ' +
+  'invoicePrefix, creditNotePrefix, invoiceYearly or documentLocale (`details.fields`). ' +
+  '`INVOICE_SERIES_SAME`: the same prefix for the invoices and the credit notes, or one of ' +
+  'them the other with a year after it (F and F2026). ' +
   '`INVOICE_SERIES_TAKEN`: invoicePrefix a series the credit notes are numbered in, or ' +
   'creditNotePrefix one of the invoices (a series a year of it included). The fiscal ' +
   'receipts (RECEIPT_PROVIDER of the server): `RECEIPT_MOMENT_REQUIRED`: no receiptMoment while ' +

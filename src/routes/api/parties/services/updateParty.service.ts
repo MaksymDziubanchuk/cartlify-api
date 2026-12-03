@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import type { AuditChange } from '@db/adminAudit.helper.js';
@@ -42,7 +42,7 @@ export async function updateParty({
   let target: PartyValues | null = null;
 
   try {
-    const row = await prisma.$transaction(async (tx) => {
+    const row = await tx(async (tx) => {
       await setUserContext(tx, { userId: actorId, role: actorRole });
 
       // the row is held to the end: a product that names the party waits for this change, and the

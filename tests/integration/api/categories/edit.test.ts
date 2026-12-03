@@ -117,6 +117,39 @@ describe('PATCH /api/categories/:categoryId', () => {
     ]);
   });
 
+  it('writes no change of the name or the description they have already', async () => {
+    const category = await createCategory();
+    const tag = uniqueTag();
+    const described = await send('PATCH', `/api/categories/${category.id}`, {
+      description: `A description ${tag}.`,
+    });
+    const linesOf = () =>
+      asAdmin((tx) =>
+        tx.adminAuditLog.findMany({
+          where: { entityType: 'category', entityId: category.id, action: 'CATEGORY_UPDATE' },
+          orderBy: { id: 'asc' },
+          select: { meta: true },
+        }),
+      );
+    const before = await linesOf();
+
+    // the same texts, and a new slug beside them: only the slug is a change
+    const same = await send('PATCH', `/api/categories/${category.id}`, {
+      name: category.name,
+      description: `A description ${tag}.`,
+    });
+    const slugOnly = await send('PATCH', `/api/categories/${category.id}`, {
+      name: category.name,
+      slug: `kept-${tag}`,
+      description: `A description ${tag}.`,
+    });
+
+    expect([described, same, slugOnly].map((res) => res.statusCode)).toEqual([200, 200, 200]);
+    expect((await linesOf()).slice(before.length)).toEqual([
+      { meta: [{ field: 'slug', old: expect.any(String), new: `kept-${tag}` }] },
+    ]);
+  });
+
   it('refuses the slug of another category with 409 and keeps its own', async () => {
     const other = await createCategory();
     const category = await createCategory();

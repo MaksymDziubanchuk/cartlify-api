@@ -67,7 +67,10 @@ describe('chatWsBroadcaster', () => {
 
     broadcaster.broadcastToThread('thread-1', { type: 'message:new', payload: { id: 9 } });
 
-    expect(received(inThread)).toEqual([{ type: 'message:new', payload: { id: 9 } }]);
+    // a socket of a customer hears a message without the account of a sender that is not a customer
+    expect(received(inThread)).toEqual([
+      { type: 'message:new', payload: { id: 9, senderId: null } },
+    ]);
     expect(closedInThread.send).not.toHaveBeenCalled();
     expect(elsewhere.send).not.toHaveBeenCalled();
   });

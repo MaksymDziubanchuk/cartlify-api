@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 
@@ -18,11 +18,13 @@ export async function deleteProductById(
   const { actorId, actorRole } = dto;
 
   try {
-    await prisma.$transaction(async (tx) => {
+    await tx(async (tx) => {
       // set db session context for rls policies
       await setUserContext(tx, { userId: actorId, role: actorRole });
 
       // load product for 404 and idempotency check
+      // two requests at once go one after the other: the second reads what the first wrote
+      await tx.$queryRaw`select 1 from cartlify.products where id = ${productId} for update`;
       const before = await tx.product.findUnique({
         where: { id: productId },
         select: { id: true, deletedAt: true },

@@ -28,7 +28,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { answerAsModel, stopModel, type ModelCall } from '../../../helpers/openai.js';
-import { placeOrder } from '../../../helpers/orders.js';
+import { placeOrder, seenStatusOf } from '../../../helpers/orders.js';
 import { moveClock } from '../../../helpers/payments.js';
 import { returnFlows } from '../../../helpers/returnFlows.js';
 import { beginReturnRefund, failReturnRefund, refundReturn } from '../../../helpers/returns.js';
@@ -128,12 +128,12 @@ async function viewOf(buyer: TestUser, orderId: number) {
   return res.json();
 }
 
-const setStatus = (orderId: number, status: string) =>
+const setStatus = async (orderId: number, status: string) =>
   app.inject({
     method: 'PATCH',
     url: `/api/orders/${orderId}/status`,
     headers: withCsrf(csrf, accessCookie(admin)),
-    payload: { status },
+    payload: { from: await seenStatusOf(orderId), status },
   });
 
 // a customer with the chat open, the product they buy and its name in the order

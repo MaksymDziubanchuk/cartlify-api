@@ -210,6 +210,34 @@ describe('root decides on a refund made by hand of part of an order', () => {
 });
 
 describe('root decides on an early warning of fraud', () => {
+  // two of root decide on one warning at once, from two pages: one decision stands, the other finds
+  // nothing to decide
+  it('takes one of two decisions made at once, and the other finds no hold', async () => {
+    const order = await paidOrder();
+    await warnOfFraud(order.orderId);
+    const otherRoot = await createUser({ role: 'ROOT' });
+    userIds.push(otherRoot.id);
+
+    const answers = await Promise.all([
+      decide(order.orderId, 'fraud_warning', { decision: 'ship', note: 'Checked' }),
+      decide(
+        order.orderId,
+        'fraud_warning',
+        { decision: 'cancel', note: 'Stolen card' },
+        otherRoot,
+      ),
+    ]);
+
+    expect(answers.map((res) => res.statusCode).sort()).toEqual([200, 404]);
+    expect(answers.find((res) => res.statusCode === 404)!.json()).toMatchObject({
+      errorCode: 'ORDER_HOLD_NOT_FOUND',
+    });
+    expect(await auditOf(order.orderId)).toHaveLength(1);
+    const shipped = answers[0]!.statusCode === 200;
+    expect(await statementsOf(order.orderId)).toHaveLength(shipped ? 0 : 1);
+    expect(await refundsOf(order.paymentId)).toHaveLength(shipped ? 0 : 1);
+  });
+
   it('ships: the hold goes, nothing else', async () => {
     const order = await paidOrder();
     await warnOfFraud(order.orderId);

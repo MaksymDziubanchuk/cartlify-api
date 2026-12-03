@@ -64,7 +64,8 @@ const box = (orderItemId: number) => ({
 type Parcel = { id: number; parcelId: string; reference: string; trackingNumber: string | null };
 
 // an order of a mug and a lamp sent by the carrier: one parcel of both, or two, taken by the carrier
-async function sentOrder(two = false) {
+// (all of them, or the ones named: the order is sent once the carrier took them all)
+async function sentOrder(two = false, opts: { collect?: number[] } = {}) {
   setShopSettings(CARRIER_SHOP);
   const mug = await createProduct({ price: 10, stock: 5, ...SIZED });
   const lamp = await createProduct({ price: 30, stock: 5, ...SIZED });
@@ -102,8 +103,9 @@ async function sentOrder(two = false) {
   const { paidAt } = await asAdmin((tx) =>
     tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { paidAt: true } }),
   );
-  for (const parcel of parcels) await event('collected', parcel, paidAt!);
-  expect(await statusOf(orderId)).toBe('shipped');
+  const collect = opts.collect ?? parcels.map((_one, index) => index);
+  for (const index of collect) await event('collected', parcels[index]!, paidAt!);
+  if (collect.length === parcels.length) expect(await statusOf(orderId)).toBe('shipped');
   return { buyer, orderId, mugItem: mugItem!, lampItem: lampItem!, parcels, paidAt: paidAt! };
 }
 
@@ -461,6 +463,51 @@ describe('an order whose parcels end differently', () => {
     });
     expect(lost.statusCode).toBe(200);
     expect(await statusOf(orderId)).toBe('cancelled');
+  });
+});
+
+// the carrier took one parcel of two and lost it; the statement of its goods closed with them lost
+// while the order still waited for the other parcel: the other parcel taken sends the order (the
+// unit of the lost parcel travelled, it still counts in its parcel)
+describe('a parcel the carrier lost while the other waits', () => {
+  it('sends the order once the carrier takes the parcel left', async () => {
+    const { orderId, mugItem, parcels } = await sentOrder(true, { collect: [0] });
+    expect(await statusOf(orderId)).toBe('paid');
+    await event('lost', parcels[0]!);
+
+    const res = await asStaff('/api/returns', {
+      orderId,
+      items: [{ orderItemId: mugItem, quantity: 1 }],
+      basis: 'other',
+      reason: 'not_delivered',
+    });
+    expect(res.statusCode).toBe(201);
+    const returnId = res.json().id as number;
+    expect(
+      (await asStaff(`/api/returns/${returnId}/proof/confirm`, { buyerPaid: 0 })).statusCode,
+    ).toBe(200);
+    const root = await createUser({ role: 'ROOT' });
+    userIds.push(root.id);
+    const back = await app.inject({
+      method: 'POST',
+      url: `/api/returns/${returnId}/refund/outside`,
+      headers: withCsrf(csrf, accessCookie(root)),
+      payload: { method: 'bank_transfer', note: 'LOST-PARCEL-1', at: new Date().toISOString() },
+    });
+    expect(back.statusCode).toBe(200);
+    const lost = await asStaff(`/api/returns/${returnId}/receive`, {
+      results: (back.json().items as { id: number; quantity: number }[]).map((item) => ({
+        itemId: item.id,
+        quantity: item.quantity,
+        goods: 'lost',
+      })),
+    });
+    expect(lost.statusCode).toBe(200);
+    expect(await statusOf(orderId)).toBe('paid');
+
+    await event('collected', parcels[1]!);
+
+    expect(await statusOf(orderId)).toBe('shipped');
   });
 });
 

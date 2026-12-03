@@ -1,5 +1,5 @@
 import { shopSettings } from '@config/shopSettings.js';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { mailLocaleOf } from '@helpers/locale.js';
@@ -37,7 +37,7 @@ export async function deleteProductReview(
   } | null;
 
   try {
-    removal = await prisma.$transaction(async (tx) => {
+    removal = await tx(async (tx) => {
       // set db session context for rls policies
       await setUserContext(tx, { userId: actorId, role: actorRole });
 

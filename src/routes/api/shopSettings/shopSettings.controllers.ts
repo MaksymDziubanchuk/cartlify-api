@@ -1,5 +1,6 @@
 import { putShopSettingBodySchemas } from '@schemas/dto/shopSettings.dtoSchemas.js';
 import { BadRequestError } from '@utils/errors.js';
+import { formParts } from '@helpers/formParts.js';
 import { discardUploads } from '@providers/files/index.js';
 
 import type { FastifyRequest } from 'fastify';
@@ -115,7 +116,7 @@ const postLogo: ControllerRouter<{}, {}, {}, ShopSettingsValuesDto> = async (req
   let upload: Promise<UploadedShopLogo> | undefined;
 
   try {
-    for await (const part of req.parts()) {
+    for await (const part of formParts(req)) {
       // text fields say nothing here
       if (part.type !== 'file') continue;
 

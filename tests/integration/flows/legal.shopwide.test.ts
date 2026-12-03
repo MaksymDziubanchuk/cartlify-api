@@ -11,7 +11,7 @@ import {
   uniqueTag,
   type TestUser,
 } from '../../helpers/factories.js';
-import { shippingData } from '../../helpers/orders.js';
+import { seenItemsTotal, shippingData } from '../../helpers/orders.js';
 import { journeyOf } from '../../helpers/returnJourney.js';
 
 // The versions of the terms, each step with what its actor sees: a buyer accepts the versions in
@@ -112,6 +112,7 @@ describe('a new version of the terms', () => {
     // the confirmation names the new version; the buyer reads it, accepts it and confirms
     const refused = await j.post(buyer, '/api/orders/current/confirm', {
       orderId,
+      expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
       ...shippingData,
     });
     expect(refused.statusCode).toBe(409);
@@ -131,6 +132,7 @@ describe('a new version of the terms', () => {
     ).toEqual([]);
     const confirmed = await j.post(buyer, '/api/orders/current/confirm', {
       orderId,
+      expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
       ...shippingData,
     });
     expect(confirmed.statusCode).toBe(200);

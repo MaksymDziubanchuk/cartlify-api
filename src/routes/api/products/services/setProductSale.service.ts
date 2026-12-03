@@ -1,8 +1,7 @@
-import { ConflictError, NotFoundError } from '@utils/errors.js';
+import { NotFoundError } from '@utils/errors.js';
 
 import {
   applySales,
-  nothingChanged,
   normalizeFindProductByIdInput,
   normalizeSaleEnd,
   saleRowSelect,
@@ -23,8 +22,8 @@ import type { SetProductSaleDto, SetProductSaleResponseDto } from 'types/dto/pro
 // amount off is the same money for each: if it does not fit one price (above it, or nothing) the
 // whole request is refused and names those variants. A sale that was over is no sale: a new one
 // over it starts. The answer gives the state of each variant (set, unchanged, removed); a request
-// that leaves every variant as it was, the same sale that is on or no sale to take off, is done
-// already: 409 and nothing is written
+// that leaves every variant as it was, the same sale that is on or no sale to take off, writes
+// nothing and answers each variant unchanged, the way the route of many sales does
 export async function setProductSale({
   productId: rawProductId,
   variantIds,
@@ -68,13 +67,6 @@ export async function setProductSale({
     const planned: PlannedSale[] = order.map((variantId) => ({ variantId, sale, endsAt }));
 
     const results = await applySales({ db, actorId, actorRole }, planned, byId);
-
-    // done already: nothing was written
-    if (nothingChanged(results.values())) {
-      throw new ConflictError(sale ? 'PRODUCT_SALE_ALREADY_SET' : 'PRODUCT_SALE_ALREADY_REMOVED', {
-        variantIds: order,
-      });
-    }
 
     return { variants: order.map((id) => results.get(id)!) };
   });

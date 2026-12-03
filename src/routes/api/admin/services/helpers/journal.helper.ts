@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
 import { toCsv, type CsvColumn } from '@helpers/csv.js';
@@ -203,7 +203,7 @@ export async function listJournal<Row extends { id: number }, Item extends Recor
   const dir = args.sortOrder === 'asc' ? Prisma.sql`ASC` : Prisma.sql`DESC`;
 
   try {
-    const { rows, total, sums } = await prisma.$transaction(async (tx) => {
+    const { rows, total, sums } = await tx(async (tx) => {
       await setUserContext(tx, { userId: args.actorId, role: args.actorRole });
 
       const pageWhere = cursor
@@ -254,7 +254,7 @@ export async function journalCsv<Row extends { id: number }, Item extends Record
   const dir = args.sortOrder === 'asc' ? Prisma.sql`ASC` : Prisma.sql`DESC`;
 
   try {
-    const rows = await prisma.$transaction(async (tx) => {
+    const rows = await tx(async (tx) => {
       await setUserContext(tx, { userId: args.actorId, role: args.actorRole });
 
       return tx.$queryRaw<Row[]>`
@@ -502,7 +502,7 @@ export async function groupJournal<
   filters: Prisma.Sql[],
 ) {
   try {
-    const rows = await prisma.$transaction(async (tx) => {
+    const rows = await tx(async (tx) => {
       await setUserContext(tx, { userId: args.actorId, role: args.actorRole });
       return tx.$queryRaw<Record<string, unknown>[]>(
         groupsSql(def, groups, args, gargs, filters, true),
@@ -533,7 +533,7 @@ export async function groupJournalCsv<
   filters: Prisma.Sql[],
 ): Promise<{ fileName: string; body: string }> {
   try {
-    const rows = await prisma.$transaction(async (tx) => {
+    const rows = await tx(async (tx) => {
       await setUserContext(tx, { userId: args.actorId, role: args.actorRole });
       return tx.$queryRaw<Record<string, unknown>[]>(
         groupsSql(def, groups, args, gargs, filters, false),

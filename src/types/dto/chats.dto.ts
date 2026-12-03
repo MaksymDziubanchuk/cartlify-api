@@ -156,7 +156,13 @@ export interface AdminChatThreadResponseDto {
 
 // POST /admin/threads/:threadId/read, the event thread:read of the socket
 
-export interface MarkChatThreadReadDto extends ChatThreadIdParamsDto {
+// the last message the reader was shown: what came after it stays unread
+export interface MarkChatThreadReadBodyDto {
+    // null: the page showed the chat with no message
+    upToMessageId: number | null;
+}
+
+export interface MarkChatThreadReadDto extends ChatThreadIdParamsDto, MarkChatThreadReadBodyDto {
     actorId: UserId;
     actorRole: Role;
 }
@@ -241,5 +247,6 @@ export interface ThreadReadWsDto {
     type: 'thread:read';
     payload: {
         threadId: string;
+        upToMessageId: number | null;
     };
 }

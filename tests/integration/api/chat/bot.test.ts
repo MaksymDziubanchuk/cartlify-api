@@ -35,7 +35,7 @@ import {
   stopModel,
   type ModelCall,
 } from '../../../helpers/openai.js';
-import { deliveryBody, placeOrder } from '../../../helpers/orders.js';
+import { deliveryBody, placeOrder, seenStatusOf } from '../../../helpers/orders.js';
 import { placePaidOrder } from '../../../helpers/payments.js';
 import { cancelAndRefund } from '../../../helpers/returns.js';
 
@@ -437,8 +437,9 @@ describe('what the bot knows of the customer', () => {
     const user = { id: chat.userId!, role: 'USER' as const, email: '', password: '' };
 
     const orderIds: number[] = [];
+    // a buyer has at most three orders waiting for their payment (LIMIT_WAITING_ORDERS_PER_USER)
     for (let i = 0; i < 6; i += 1)
-      orderIds.push(await placeOrder(app, csrf, user, product, 'waiting'));
+      orderIds.push(await placeOrder(app, csrf, user, product, i < 3 ? 'paid' : 'waiting'));
     const cart = await placeOrder(app, csrf, user, product, 'cart');
 
     const other = await createUser();
@@ -466,7 +467,7 @@ describe('what the bot knows of the customer', () => {
       method: 'PATCH',
       url: `/api/orders/${orderId}/status`,
       headers: withCsrf(csrf, accessCookie(admin)),
-      payload,
+      payload: { from: await seenStatusOf(orderId), ...payload },
     });
     expect(res.statusCode).toBe(200);
   }

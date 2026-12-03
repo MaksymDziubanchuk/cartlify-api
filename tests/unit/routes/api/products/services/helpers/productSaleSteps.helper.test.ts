@@ -4,11 +4,9 @@ import { describe, expect, it } from '@jest/globals';
 import {
   assertSalesFit,
   isSameSale,
-  nothingChanged,
   type PlannedSale,
   type VariantSaleState,
 } from '@routes/api/products/services/helpers/productSaleSteps.helper.js';
-import type { VariantSaleResultDto } from 'types/dto/products.dto.js';
 
 import { thrownBy } from '../../../../../../helpers/errors.js';
 
@@ -120,17 +118,5 @@ describe('isSameSale', () => {
 
     expect(isSameSale(state({ saleEndsAt: over }), given(), over)).toBe(false);
     expect(isSameSale(state({ salePrice: null, saleEndsAt: null }), given(), endsAt)).toBe(false);
-  });
-});
-
-describe('nothingChanged', () => {
-  const result = (status: VariantSaleResultDto['status']) => ({ status }) as VariantSaleResultDto;
-
-  it('is true when every variant stayed as it was', () => {
-    expect(nothingChanged([result('unchanged'), result('unchanged')])).toBe(true);
-  });
-
-  it.each(['set', 'removed'] as const)('is false when a variant was %s', (status) => {
-    expect(nothingChanged([result('unchanged'), result(status)])).toBe(false);
   });
 });

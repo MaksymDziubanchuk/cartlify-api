@@ -17,10 +17,11 @@ import { readReturnCard } from './helpers/returnCard.helper.js';
 import type { RecordMoneyReceivedDto, ReturnDto } from 'types/dto/returns.dto.js';
 
 // Root, or an admin root allowed to handle the money, records money the buyer gave the shop back
-// outside the app for rows of a statement whose money the buyer had (goods paid ahead that never
-// came, more than the statement owed), on the day it really came
-// (record_money_received, db/05). The money journal gets one line money.received with the rows, the
-// statement has that much less back; its journal gets the step with that line, the admin log who did it.
+// outside the app for a statement whose money the buyer had (goods paid ahead that never came, more
+// than the statement owed; the delivery and the way back that went with it), on the day it really
+// came (record_money_received, db/05). The money journal gets a line money.received for each part
+// (the goods with the rows), the statement has that much less back and owes nothing more; its
+// journal gets the step with those lines, the admin log who did it.
 // No mail: the buyer gave the money. The answer is the card of the statement
 
 const REFUSALS: Record<string, () => Error> = {
@@ -38,6 +39,8 @@ export async function recordMoneyReceived({
   actorRole,
   returnId,
   items,
+  delivery,
+  wayBack,
   method,
   note,
   at,
@@ -58,10 +61,12 @@ export async function recordMoneyReceived({
       const [row] = await db.$queryRaw<{ received: { orderId: number } }[]>(Prisma.sql`
         select cartlify.record_money_received(
           ${returnId}::int,
-          ${JSON.stringify(items)}::jsonb,
+          ${items ? JSON.stringify(items) : null}::jsonb,
           ${method}::cartlify."OutsideMethod",
           ${note}::text,
-          (${day.toISOString()}::timestamptz AT TIME ZONE 'UTC')
+          (${day.toISOString()}::timestamptz AT TIME ZONE 'UTC'),
+          ${delivery ?? null}::numeric,
+          ${wayBack ?? null}::numeric
         ) as received
       `);
       const received = row!.received;

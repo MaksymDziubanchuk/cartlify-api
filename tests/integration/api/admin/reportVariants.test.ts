@@ -362,6 +362,51 @@ describe('GET /api/admin/reports/accounting/variants', () => {
     expect(back[0]!.net).toMatchObject({ units: 0, revenue: 0 });
   });
 
+  // a refund by hand that failed before root said what it was for, and root sent the money another
+  // way: the decision is of that money, and the report counts it as the return of its item once
+  it('counts the decision of money sent another way after a refund by hand failed as the return of its item', async () => {
+    const category = await createCategory();
+    const product = await createProduct({ stock: 0, price: 10, categoryId: category.id });
+    await receiveBatch({ variantId: product.variantId }, { quantity: 2, unitCost: 2 });
+    const buyer = await newUser();
+    const orderId = await placeOrder(app, csrf, buyer, product, 'paid', 2);
+    const query = { ...period(), categoryId: String(category.id) };
+    await asAdmin(async (tx) => {
+      const order = await tx.order.findUniqueOrThrow({
+        where: { id: orderId },
+        select: { paymentId: true, items: { select: { id: true } } },
+      });
+      const refundId = `re_hand_${orderId}`;
+      const [hand] = await tx.$queryRaw<{ result: { id: number } }[]>`
+        select cartlify.record_hand_refund(
+          'stripe'::cartlify."PaymentProvider", ${order.paymentId}, ${refundId}, 10, 'pending', 'eur'
+        ) as result
+      `;
+      await tx.$queryRaw`
+        select cartlify.settle_money_refund(null::text, ${refundId}, 'failed', 'card_unavailable', 'the card is closed') as result
+      `;
+      await setUserContext(tx, { userId: root.id, role: 'ROOT' });
+      await tx.$queryRaw`
+        select cartlify.mark_payment_refund_outside(
+          ${hand!.result.id}::int, 'bank_transfer'::cartlify."OutsideMethod", 'To the account of the buyer.',
+          (now() at time zone 'UTC')::timestamp(3)
+        ) as result
+      `;
+      await tx.$queryRaw`
+        select cartlify.decide_money_use(
+          ${hand!.result.id}::int,
+          ${JSON.stringify([{ orderItemId: order.items[0]!.id, quantity: 1, amount: 10 }])}::jsonb,
+          0,
+          'For one of the units.'
+        ) as result
+      `;
+    });
+
+    const decided = (await get('variants', query)).json().items as VariantRow[];
+
+    expect(decided[0]!.returns).toMatchObject({ units: 0, revenue: 10 });
+  });
+
   it('keeps to the own products of the category without its branch', async () => {
     const top = await createCategory();
     const child = await createCategory({ parentId: top.id });

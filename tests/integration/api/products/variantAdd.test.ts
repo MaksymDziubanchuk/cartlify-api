@@ -394,23 +394,37 @@ describe('POST /api/products/:productId/variants', () => {
       );
     });
 
-    it('counts the variants taken out of sale in the limit of the product', async () => {
+    // the limit counts the variants for sale: one taken out of sale holds no place in it, and
+    // counts again when it is put back on sale
+    it('counts only the variants for sale in the limit of the product, a restore too', async () => {
       const product = await newProduct();
       const [image] = await galleryIdsOf(product.id);
-      // the product has MAX - 1 variants in all, some of them out of sale
+      // MAX - 1 variants for sale in all, and five out of sale on top of them
       await asAdmin((tx) =>
         tx.productVariant.createMany({
-          data: Array.from({ length: MAX_PRODUCT_VARIANTS - 2 }, (_, i) => ({
+          data: Array.from({ length: MAX_PRODUCT_VARIANTS + 3 }, (_, i) => ({
             productId: product.id,
             position: i + 2,
             price: 1,
-            ...(i % 2 ? { deletedAt: new Date() } : {}),
+            ...(i >= MAX_PRODUCT_VARIANTS - 2 ? { deletedAt: new Date() } : {}),
           })),
+        }),
+      );
+      const [out] = await asAdmin((tx) =>
+        tx.productVariant.findMany({
+          where: { productId: product.id, deletedAt: { not: null } },
+          select: { id: true },
+          take: 1,
         }),
       );
 
       const refused = await add(product.id, [variantBody(image!), variantBody(image!)]);
       const taken = await add(product.id, [variantBody(image!)]);
+      const restored = await app.inject({
+        method: 'POST',
+        url: `/api/products/${product.id}/variants/${out!.id}/restore`,
+        headers: withCsrf(csrf, accessCookie(admin)),
+      });
 
       expect(refused.statusCode).toBe(400);
       expect(refused.json()).toMatchObject({
@@ -418,11 +432,11 @@ describe('POST /api/products/:productId/variants', () => {
         details: { max: MAX_PRODUCT_VARIANTS, have: MAX_PRODUCT_VARIANTS - 1 },
       });
       expect(taken.statusCode).toBe(201);
-      expect(await variantRowsOf(product.id)).toHaveLength(MAX_PRODUCT_VARIANTS);
-
-      const full = await add(product.id, [variantBody(image!)]);
-      expect(full.statusCode).toBe(400);
-      expect(full.json()).toMatchObject({ errorCode: 'PRODUCT_VARIANTS_TOO_MANY' });
+      expect(restored.statusCode).toBe(400);
+      expect(restored.json()).toMatchObject({
+        errorCode: 'PRODUCT_VARIANTS_TOO_MANY',
+        details: { max: MAX_PRODUCT_VARIANTS, have: MAX_PRODUCT_VARIANTS },
+      });
     });
   });
 

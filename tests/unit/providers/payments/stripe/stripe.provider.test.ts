@@ -109,6 +109,7 @@ describe('stripeProvider', () => {
       reservationExpiresAt,
       pageClosedAt: null,
       items: [{ name: 'Desk lamp', unitPrice: 19.99, quantity: 1 }],
+      itemsMark: 'a'.repeat(64),
       // free delivery, to nowhere in particular: the line of the delivery is tested apart
       deliveryPrice: 0,
       shipping: null,
@@ -901,6 +902,108 @@ describe('stripeProvider', () => {
     });
   });
 
+  // a review of radar as it stands at stripe now
+  const stripeReview = (patch: Record<string, unknown> = {}) => ({
+    id: 'prv_test_1',
+    object: 'review',
+    charge: 'ch_test_1',
+    payment_intent: 'pi_test_1',
+    open: true,
+    opened_reason: 'rule',
+    closed_reason: null,
+    reason: 'rule',
+    ...patch,
+  });
+
+  describe('getPaymentReview', () => {
+    it('reads whether the review is open and the payment it reviews', async () => {
+      const retrieve = jest
+        .spyOn(stripe.reviews, 'retrieve')
+        .mockResolvedValue(stripeReview() as never);
+
+      expect(await module.stripeProvider.getPaymentReview('prv_test_1')).toEqual({
+        id: 'prv_test_1',
+        paymentId: 'pi_test_1',
+        open: true,
+      });
+      expect(retrieve).toHaveBeenCalledWith('prv_test_1');
+    });
+
+    it.each([
+      [{ id: 'pi_expanded', object: 'payment_intent' }, 'pi_expanded'],
+      [null, null],
+    ])('reads the payment %j as %p', async (paymentIntent, paymentId) => {
+      jest
+        .spyOn(stripe.reviews, 'retrieve')
+        .mockResolvedValue(stripeReview({ payment_intent: paymentIntent, open: false }) as never);
+
+      expect(await module.stripeProvider.getPaymentReview('prv_test_1')).toEqual({
+        id: 'prv_test_1',
+        paymentId,
+        open: false,
+      });
+    });
+
+    it('fails with PAYMENT_PROVIDER_UNAVAILABLE when stripe cannot be reached', async () => {
+      jest.spyOn(stripe.reviews, 'retrieve').mockRejectedValue(connectionError() as never);
+
+      expect(
+        await rejectedBy(() => module.stripeProvider.getPaymentReview('prv_test_1')),
+      ).toMatchObject({ statusCode: 503, errorCode: 'PAYMENT_PROVIDER_UNAVAILABLE' });
+    });
+
+    it('fails with STRIPE_REVIEW_NOT_FOUND for a review stripe does not know', async () => {
+      jest
+        .spyOn(stripe.reviews, 'retrieve')
+        .mockRejectedValue(missing("No such review: 'prv_x'") as never);
+
+      expect(await rejectedBy(() => module.stripeProvider.getPaymentReview('prv_x'))).toMatchObject(
+        {
+          details: { reason: 'STRIPE_REVIEW_NOT_FOUND', reviewId: 'prv_x' },
+        },
+      );
+    });
+  });
+
+  describe('openReviewOf', () => {
+    const paymentWith = (latestCharge: unknown) =>
+      ({ id: 'pi_test_1', object: 'payment_intent', latest_charge: latestCharge }) as never;
+
+    it('reads the open review of the latest charge of the payment', async () => {
+      const retrieve = jest
+        .spyOn(stripe.paymentIntents, 'retrieve')
+        .mockResolvedValue(paymentWith({ id: 'ch_test_1', review: stripeReview() }));
+
+      expect(await module.stripeProvider.openReviewOf('pi_test_1')).toEqual({
+        id: 'prv_test_1',
+        paymentId: 'pi_test_1',
+        open: true,
+      });
+      expect(retrieve).toHaveBeenCalledWith('pi_test_1', { expand: ['latest_charge.review'] });
+    });
+
+    it.each([
+      ['a closed review', { id: 'ch_test_1', review: stripeReview({ open: false }) }],
+      ['a charge without a review', { id: 'ch_test_1', review: null }],
+      ['no charge', null],
+    ])('gives none for %s', async (_what, latestCharge) => {
+      jest.spyOn(stripe.paymentIntents, 'retrieve').mockResolvedValue(paymentWith(latestCharge));
+
+      expect(await module.stripeProvider.openReviewOf('pi_test_1')).toBeNull();
+    });
+
+    it('fails with PAYMENT_PROVIDER_UNAVAILABLE when stripe cannot be reached', async () => {
+      jest.spyOn(stripe.paymentIntents, 'retrieve').mockRejectedValue(connectionError() as never);
+
+      expect(await rejectedBy(() => module.stripeProvider.openReviewOf('pi_test_1'))).toMatchObject(
+        {
+          statusCode: 503,
+          errorCode: 'PAYMENT_PROVIDER_UNAVAILABLE',
+        },
+      );
+    });
+  });
+
   describe('putDisputeEvidence', () => {
     it('puts the evidence given as a draft in the words of stripe and never submits it', async () => {
       const update = jest
@@ -1018,6 +1121,7 @@ describe('stripeProvider', () => {
         paymentId: 'pi_test_1',
         amount: '19.99',
         currency: 'eur',
+        itemsMark: null,
       });
       expect(retrieve).toHaveBeenCalledWith('cs_test_1');
     });

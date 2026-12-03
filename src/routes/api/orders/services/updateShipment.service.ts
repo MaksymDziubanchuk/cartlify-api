@@ -79,8 +79,9 @@ export async function updateShipment(
             trackingUrl: string | null;
             expense: boolean;
             rolledBackAt: Date | null;
+            providerParcelId: string | null;
           }[]
-        >`select id, carrier, "trackingNumber", "trackingUrl",
+        >`select id, carrier, "trackingNumber", "trackingUrl", "providerParcelId",
             (expense and state <> 'voided'::cartlify."ParcelState") as expense, "rolledBackAt"
           from cartlify.order_shipments
           where id = ${shipmentId}::int and "orderId" = ${orderId}::int and "returnId" is null
@@ -114,6 +115,16 @@ export async function updateShipment(
           tracking.push({ field: 'trackingUrl', old: send.trackingUrl, new: trackingUrl });
         }
         const details = tracking.length > 0;
+
+        // the carrier of a parcel of the delivery provider is the one its label was made with: its
+        // void at the provider names it (voidParcels.service.ts)
+        if (send.providerParcelId !== null && !same(carrier, send.carrier)) {
+          throw new ConflictError('SHIPMENT_NOT_EDITABLE', {
+            orderId,
+            shipmentId,
+            status: order.status,
+          });
+        }
 
         // what the send cost the shop so far, the sum of its lines (none while none is written): a
         // new cost changes it, the same cost or 0 while none is written does not (the journal has no

@@ -191,7 +191,7 @@ const paymentsExample = {
   },
   latePayments: { received: 51, refunded: 40, result: 11 },
   compensations: { given: 5, result: -5 },
-  received: { buyers: 10, carriers: 0, result: 10 },
+  received: { buyers: 10, carriers: 0, corrections: 0, result: 10 },
 };
 
 // Schema for the accounting report
@@ -1104,7 +1104,11 @@ const getAlertsSchema = {
     'statement holds (`parcels_coming_back`), lost by the carrier with units no statement holds ' +
     '(`parcels_lost`), ahead of their order (`parcels_ahead_of_order`: a cancelled order a parcel ' +
     'of went after the cancel, a paid order something holds the carrier took a parcel of, a paid ' +
-    'order the carrier has every live parcel of and that is not shipped), the money of the payments, ' +
+    'order the carrier has every live parcel of and that is not shipped, a paid or shipped order a ' +
+    'parcel of which the carrier took while it waited for its void, a shipped order with an open refusal ' +
+    'whose live parcels were all delivered, a shipped order whose live parcels are all over with ' +
+    'nothing left to wait for, a paid or shipped order whose live parcels hold more units than it ' +
+    'bought), the money of the payments, ' +
     'each kind of refund apart (the list GET /api/payments/refunds with its purpose): the ' +
     'refunds of late payments that came to their state in some last days (`late_refunds`), ' +
     'then for each kind, the refunds of late payments (`late_refunds_in_transit`, ' +
@@ -1122,7 +1126,8 @@ const getAlertsSchema = {
     '(`disputes_lost`), statements of return: a statement made without the code ' +
     'that waits for a check (`returns_manual_check`), a proof of the parcel told and not ' +
     'confirmed for some days (`returns_proof_waiting`), no goods and no word of the parcel ' +
-    'some days after the statement (`returns_goods_not_sent`), the money due and not back some ' +
+    'some days after the statement, for one of the form without the code after an admin accepted ' +
+    'it (`returns_goods_not_sent`), the money due and not back some ' +
     'days after the statement while nothing holds it (`returns_money_late`), the money back and ' +
     'the goods not in ' +
     'some days later (`returns_goods_late`), products of the catalog with no free ' +

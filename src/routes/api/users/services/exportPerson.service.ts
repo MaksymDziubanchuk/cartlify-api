@@ -1,5 +1,5 @@
 import { taxDocumentNumberOf } from '@helpers/taxDocumentNumber.js';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { variantNamesOf } from '@db/variantNames.helper.js';
@@ -73,7 +73,7 @@ export async function exportPerson({
   audit,
 }: ExportPersonDto): Promise<ExportPersonResponseDto> {
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       await setUserContext(tx, { userId: actorId, role: actorRole });
 
       const row = await tx.user.findUnique({

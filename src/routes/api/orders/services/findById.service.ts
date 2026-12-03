@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { tx, isRetryableTxError } from '@db/client.js';
+import { undoneTx, isRetryableTxError } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { InternalError, NotFoundError, ResourceBusyError, isAppError } from '@utils/errors.js';
 import {
@@ -17,7 +17,7 @@ export async function findById({
   orderId,
 }: FindOrderByIdDto): Promise<OrderResponseDto> {
   try {
-    return await tx(
+    return await undoneTx(
       async (db) => {
         // set rls session context
         await setUserContext(db, { userId: actorId, role: actorRole });
@@ -25,11 +25,11 @@ export async function findById({
         // bound lock wait
         await db.$executeRawUnsafe(`SET LOCAL lock_timeout = '1500ms'`);
 
-        // bring item prices of an own order that is not confirmed (the cart or an order that lost
-        // its reservation) to current variant prices, and drop the items of variants a buyer does not
-        // see; an order that lost its reservation is no longer the current cart, so this is
-        // where it gets fresh. Rls lets the owner touch only own orders that are not confirmed, for
-        // any other order nothing changes
+        // show an own order that is not confirmed (the cart or an order that lost its reservation)
+        // at current variant prices and without the items of variants a buyer does not see; the
+        // read is undone, nothing of it is kept (the confirmation brings the order there itself).
+        // Rls lets the owner touch only own orders that are not confirmed, for any other order
+        // nothing changes
         if (actorRole === 'USER') {
           await dropHiddenVariantItems(db, Number(actorId), [Number(orderId)]);
           await db.$executeRaw`select cartlify.refresh_order_prices(${Number(orderId)}::int)`;

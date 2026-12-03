@@ -1,5 +1,5 @@
 import type { Role } from '@prisma/client';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 
 import { InternalError, isAppError } from '@utils/errors.js';
 import { verifyRefreshToken } from '@utils/jwt.js';
@@ -16,17 +16,23 @@ import {
   revokeRefreshToken,
 } from './helpers/tokenRotation.helper.js';
 import { insertAccountLog } from './helpers/accountLog.helper.js';
+import { chatWsConnectionManager } from '@routes/api/chat/ws/chatWs.connectionManager.js';
 
 // end every session of the signed-in user, whatever refresh token the browser holds
 async function logoutEverywhere(userId: number, role: Role): Promise<MessageResponseDto> {
   try {
-    return await prisma.$transaction(async (tx) => {
+    const done = await tx(async (tx) => {
       await setUserContext(tx, { userId, role });
       await closeAllSessions(tx, { userId, at: new Date() });
       await insertAccountLog(tx, { userId, event: 'session.close_all' });
 
       return { message: 'ok' };
     });
+
+    // after the commit: a chat socket of the person hears nothing more (it would until its next message)
+    chatWsConnectionManager.closeActor(userId, 'SESSION_CLOSED');
+
+    return done;
   } catch (err) {
     if (isAppError(err)) throw err;
 
@@ -65,7 +71,7 @@ export async function logout({
 
   const now = new Date();
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       // set db actor context
       await setUserContext(tx, { userId: payload.userId, role: payload.role });
 

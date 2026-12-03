@@ -161,3 +161,32 @@ export default function errorNormalizer(app: FastifyInstance) {
     return reply.status(statusCode).send(payload);
   });
 }
+
+// the router of fastify refuses a path parameter that is no valid url component (FST_ERR_BAD_URL)
+// or is longer than it reads (FST_ERR_MAX_PARAM_LENGTH) before any route: without this answer it
+// sends its own body, in no shape of the swagger contract. Its third case, a failed async
+// constraint, the app has none of: should one come, it is a server failure
+const FRAMEWORK_REFUSALS: Record<string, { statusCode: number; errorCode: string }> = {
+  FST_ERR_BAD_URL: { statusCode: 400, errorCode: 'BAD_URL' },
+  FST_ERR_MAX_PARAM_LENGTH: { statusCode: 414, errorCode: 'URI_TOO_LONG' },
+};
+
+export function frameworkErrorReply(error: FastifyError, req: FastifyRequest, reply: FastifyReply) {
+  const refusal = FRAMEWORK_REFUSALS[error.code];
+  const { statusCode, errorCode } = refusal ?? { statusCode: 500, errorCode: 'INTERNAL_ERROR' };
+
+  if (refusal) {
+    req.log.info(
+      { statusCode, errorCode, method: req.method, url: maskUrlSecrets(req.url) },
+      'request rejected',
+    );
+  } else {
+    req.log.error({ err: error }, 'request failed');
+  }
+  return reply.status(statusCode).send({
+    code: statusCode,
+    errorCode,
+    message: httpPhrase(statusCode),
+    reqId: req.id,
+  } satisfies ApiErrorResponse);
+}

@@ -474,8 +474,10 @@ const getUserByIdSchema = {
 // what a deletion does, the same for a root and for the user
 const ACCOUNT_DELETION =
   'The row stays, emptied and marked with `deletedAt`: the email becomes ' +
-  'deleted+<id>+...@<domain of the site>, the name becomes Guest, the password, provider link, ' +
-  'avatar (also the file), locale and phone are removed, the role stays. The account can no ' +
+  'deleted+<id>@<domain of the site>, with nothing of the old address in it (a person who ' +
+  'writes after the deletion is found by an order), the name becomes Guest, the password, ' +
+  'provider link, avatar (also the file), locale and phone are removed, the role stays. The ' +
+  'account can no ' +
   'longer change its own row, and other users get USER_NOT_FOUND for its profile. ' +
   'An order waiting for payment is cancelled, its stock goes back and its payment page is closed; ' +
   'a payment that still comes for it is refunded in full. The cart goes. Paid, shipped and ' +
@@ -587,7 +589,8 @@ const deleteUserByIdSchema = {
     },
     409: {
       description:
-        'A root cannot delete their own account (ROOT_CANNOT_DELETE_SELF), or a waiting order ' +
+        'A root cannot delete their own account (ROOT_CANNOT_DELETE_SELF) nor the account of ' +
+        'another root (USER_IS_ROOT: only the owner of the database removes it), or a waiting order ' +
         'changed at that moment (ACCOUNT_ORDERS_CHANGED, repeat the request).',
       $ref: 'errorResponseSchema#',
     },
@@ -607,7 +610,8 @@ const deleteMeSchema = {
   description:
     'Deletes the account of the signed-in user, only a user (an admin is demoted by root first). ' +
     'A local account sends its password. An account of a provider of accounts has none: ' +
-    'its last login must be at most 10 minutes old, otherwise RECENT_LOGIN_REQUIRED (403) asks ' +
+    'the session of this browser must have been opened by a login at most 10 minutes ago (a login ' +
+    'on another device does not count), otherwise RECENT_LOGIN_REQUIRED (403) asks ' +
     'the page to log out, send the person through the provider again and repeat the request. ' +
     'With an order waiting for payment, paid or shipped, a delivered one the person may still ' +
     'withdraw from, or one with a statement of withdrawal or return open, the first request ' +
@@ -638,7 +642,9 @@ const deleteMeSchema = {
     },
     401: {
       description:
-        'The access cookie is invalid or expired and cannot be renewed (LOGIN_REQUIRED).',
+        'The access cookie is invalid or expired and cannot be renewed (LOGIN_REQUIRED), or root made ' +
+        'the account an admin meanwhile (ACCESS_TOKEN_EXPIRED: renew the session; an admin is demoted ' +
+        'by root first).',
       $ref: 'errorResponseSchema#',
     },
     403: {

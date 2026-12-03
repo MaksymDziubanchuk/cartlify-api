@@ -1,6 +1,6 @@
 import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { mailLocaleOf } from '@helpers/locale.js';
 import { webPageUrl } from '@helpers/webOrigin.js';
@@ -16,7 +16,7 @@ type Log = { error: (obj: unknown, msg?: string) => void };
 
 export type ReceiptMailArgs = {
   orderId: number;
-  kind: 'sale' | 'return';
+  kind: 'sale' | 'return' | 'correction';
   number: string | null;
   url: string | null;
   text: string | null;
@@ -26,7 +26,7 @@ export type ReceiptMailArgs = {
 
 export async function sendReceiptEmail(args: ReceiptMailArgs, log: Log): Promise<void> {
   try {
-    const buyer = await prisma.$transaction(async (db) => {
+    const buyer = await tx(async (db) => {
       await setAdminContext(db);
       const order = await db.order.findUnique({
         where: { id: args.orderId },

@@ -148,7 +148,7 @@ describe('GET /api/admin/reports/accounting', () => {
       },
       latePayments: { received: 0, refunded: 0, result: 0 },
       compensations: { given: 0, result: 0 },
-      received: { buyers: 0, carriers: 0, result: 0 },
+      received: { buyers: 0, carriers: 0, corrections: 0, result: 0 },
     });
     expect(whole.json().summary.expenses).toMatchObject({ otherRefunds: 0 });
     for (const res of [some, variants, category, ofProducts]) {

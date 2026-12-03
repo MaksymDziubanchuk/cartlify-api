@@ -91,6 +91,7 @@ describe('buildCheckoutSessionPayload', () => {
     total,
     reservationExpiresAt,
     items,
+    itemsMark: 'a'.repeat(64),
     customerEmail: 'anna@example.com',
     locale: 'en',
     texts: { delivery: 'Delivery', description: 'Cartlify order #12' },
@@ -193,8 +194,13 @@ describe('buildCheckoutSessionPayload', () => {
     expect(page.line_items?.at(-1)?.price_data?.product_data?.name).toBe('Envío');
   });
 
-  it('keeps the order and its owner in the metadata the webhook reads', () => {
-    expect(payload().metadata).toEqual({ entityType: 'order', entityId: '12', userId: '3' });
+  it('keeps the order, its owner and the mark of its items in the metadata the webhook reads', () => {
+    expect(payload().metadata).toEqual({
+      entityType: 'order',
+      entityId: '12',
+      userId: '3',
+      items: 'a'.repeat(64),
+    });
   });
 
   // stripe replaces only the literal {CHECKOUT_SESSION_ID}, an encoded %7B...%7D stays as it is
@@ -453,7 +459,18 @@ describe('paymentPageReadingOf', () => {
       paymentId: 'pi_test_1',
       amount: '19.99',
       currency: 'eur',
+      itemsMark: null,
     });
+  });
+
+  it('reads the mark of the items of the page, and none for a value that is not one', () => {
+    const marked = (items: string) =>
+      helper.paymentPageReadingOf(
+        paid({ metadata: { entityType: 'order', entityId: '12', userId: '3', items } }),
+      );
+
+    expect(marked('b'.repeat(64))).toMatchObject({ state: 'paid', itemsMark: 'b'.repeat(64) });
+    expect(marked('not a mark')).toMatchObject({ state: 'paid', itemsMark: null });
   });
 
   it('reads the payment of an expanded payment intent', () => {

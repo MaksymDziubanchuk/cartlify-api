@@ -102,6 +102,7 @@ const STEP_FIELDS: Record<string, string[]> = {
   'return.money_covered': ['itemIds', 'paidUnits', 'delivery'],
   'return.refund_outside': ['moneyLogIds'],
   'return.money_received': ['moneyLogIds'],
+  'return.money_received_correct': ['moneyLogIds'],
   'return.close': ['code', 'itemIds', 'note'],
   'return.finish': [],
   'return.reopen': [],

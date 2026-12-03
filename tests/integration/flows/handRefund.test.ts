@@ -301,6 +301,7 @@ describe('part of the payment of an order not sent, given back in the dashboard 
 
     // the admin cannot send it
     const ship = await j.patch(admin, `/api/orders/${order.orderId}/status`, {
+      from: 'paid',
       status: 'shipped',
     });
     expect(ship.statusCode).toBe(409);
@@ -339,6 +340,7 @@ describe('part of the payment of an order not sent, given back in the dashboard 
 
     // the admin sends the order, the buyer is told it is on its way
     const shipped = await j.patch(admin, `/api/orders/${orderId}/status`, {
+      from: 'paid',
       status: 'shipped',
       shipments: [{ carrier: 'Nova Poshta', trackingNumber: '20450000000011' }],
     });
@@ -447,8 +449,12 @@ describe('money given back in the dashboard while a statement of the order waits
   async function waitingWithRefundByHand(units: number) {
     const order = await paidOrder();
     expect(
-      (await j.patch(admin, `/api/orders/${order.orderId}/status`, { status: 'shipped' }))
-        .statusCode,
+      (
+        await j.patch(admin, `/api/orders/${order.orderId}/status`, {
+          from: 'paid',
+          status: 'shipped',
+        })
+      ).statusCode,
     ).toBe(200);
     const mails = watchMail();
     const [free] = (await j.get(order.buyer, `/api/orders/${order.orderId}`)).json().withdrawable;
@@ -696,7 +702,8 @@ describe('money given back in the dashboard of an order already sent (D)', () =>
   it('is given to a lamp by root, and a later return of both lamps takes it first: Stripe sends the other lamp only', async () => {
     const { buyer, orderId, paymentId } = await paidOrder();
     expect(
-      (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' })).statusCode,
+      (await j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' }))
+        .statusCode,
     ).toBe(200);
     const mails = watchMail();
     const byHand = await refundInDashboard(paymentId, 1000);
@@ -751,7 +758,8 @@ describe('money given back in the dashboard of an order already sent (D)', () =>
   it('is decided again by root while no statement took its shares: the later return takes the 10 first', async () => {
     const { buyer, orderId, paymentId } = await paidOrder();
     expect(
-      (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' })).statusCode,
+      (await j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' }))
+        .statusCode,
     ).toBe(200);
     const mails = watchMail();
     await refundInDashboard(paymentId, 1000);
@@ -794,7 +802,8 @@ describe('money given back in the dashboard of an order already sent (D)', () =>
   it('leaves the order to go on and waits for root to say what it was for, the buyer hears nothing of it', async () => {
     const { buyer, orderId, paymentId } = await paidOrder();
     expect(
-      (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' })).statusCode,
+      (await j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' }))
+        .statusCode,
     ).toBe(200);
     const mails = watchMail();
 
@@ -803,7 +812,12 @@ describe('money given back in the dashboard of an order already sent (D)', () =>
 
     // the order goes on: the admin marks it delivered
     expect(
-      (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'delivered' })).statusCode,
+      (
+        await j.patch(admin, `/api/orders/${orderId}/status`, {
+          from: 'shipped',
+          status: 'delivered',
+        })
+      ).statusCode,
     ).toBe(200);
 
     // root is to say what the refund was for, and does: a compensation

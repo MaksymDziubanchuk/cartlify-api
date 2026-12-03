@@ -44,8 +44,16 @@ function escalatedChat(userId: number): Promise<{ id: string }> {
   return testTx(async (tx) => {
     await setUserContext(tx, { userId, role: 'USER' });
     const id = randomUUID();
+    const requestedAt = new Date();
     await tx.chatThread.create({
-      data: { id, userId, type: 'admin', status: 'open', adminRequestedAt: new Date() },
+      data: {
+        id,
+        userId,
+        type: 'admin',
+        status: 'open',
+        adminRequestedAt: requestedAt,
+        lastMessageAt: requestedAt,
+      },
     });
     return { id };
   });
@@ -70,11 +78,26 @@ const openChat = (threadId: string, actor: TestUser = admin) =>
     headers: { cookie: accessCookie(actor) },
   });
 
-const readChat = (threadId: string, actor: TestUser = admin) =>
+// the last message of the chat, the one a page that shows the whole chat names when it reads it
+const lastMessageIdOf = async (threadId: string) =>
+  (
+    await asAdmin((tx) =>
+      tx.chatMessage.findFirst({
+        where: { threadId },
+        orderBy: { id: 'desc' },
+        select: { id: true },
+      }),
+    )
+  )?.id ?? null;
+
+const readChat = async (threadId: string, actor: TestUser = admin, upToMessageId?: number | null) =>
   app.inject({
     method: 'POST',
     url: `/api/chat/admin/threads/${threadId}/read`,
     headers: withCsrf(csrf, accessCookie(actor)),
+    payload: {
+      upToMessageId: upToMessageId === undefined ? await lastMessageIdOf(threadId) : upToMessageId,
+    },
   });
 
 const closeChat = (
@@ -149,12 +172,12 @@ describe('GET /api/chat/admin/threads', () => {
     expect(await queueOf('active')).not.toContain(chat.id);
   });
 
-  it('moves a chat an admin read to the active queue', async () => {
+  it('keeps a chat an admin read but did not answer in the waiting queue, until an admin answers', async () => {
     const chat = await createChatThread((await customer()).id);
     expect((await readChat(chat.id)).statusCode).toBe(200);
 
-    expect(await queueOf('active')).toContain(chat.id);
-    expect(await queueOf('waiting')).not.toContain(chat.id);
+    expect(await queueOf('waiting')).toContain(chat.id);
+    expect(await queueOf('active')).not.toContain(chat.id);
   });
 
   it('leaves out chats with the bot and closed chats', async () => {
@@ -186,15 +209,16 @@ describe('GET /api/chat/admin/threads', () => {
     expect(unread).not.toContain(bot.id);
   });
 
-  it('keeps a chat an admin read in the active queue, out of the unread one', async () => {
+  it('keeps a chat an admin read in the waiting queue, out of the unread one', async () => {
     const chat = await createChatThread((await customer()).id);
     expect(await queueOf('unread')).toContain(chat.id);
 
     expect((await readChat(chat.id)).statusCode).toBe(200);
 
-    expect(await queueOf('active')).toContain(chat.id);
+    expect(await queueOf('waiting')).toContain(chat.id);
     expect(await queueOf('unread')).not.toContain(chat.id);
     expect((await threadOf(chat.id)).adminUnreadSince).toBeNull();
+    expect((await threadOf(chat.id)).adminRequestedAt).not.toBeNull();
   });
 
   it('refuses a page that is no whole number', async () => {
@@ -343,7 +367,7 @@ describe('GET /api/chat/admin/threads/:threadId', () => {
 });
 
 describe('POST /api/chat/admin/threads/:threadId/read', () => {
-  it('marks the messages of the customer as read, nothing waits any more, and the chat hears it', async () => {
+  it('marks the messages of the customer as read, the chat still waits for an answer, and the chat hears it', async () => {
     const user = await customer();
     const chat = await createChatThread(user.id);
     const socket = await socketOf(user);
@@ -356,27 +380,68 @@ describe('POST /api/chat/admin/threads/:threadId/read', () => {
       id: chat.id,
       status: 'open',
       unreadCount: 0,
-      adminRequestedAt: null,
+      adminRequestedAt: expect.any(String),
       adminUnreadSince: null,
     });
     expect(await messagesOf(chat.id)).toEqual([
       { senderType: 'user', isRead: true, content: 'Where is my order?' },
     ]);
-    expect((await socket.take('thread:read')).payload).toMatchObject({
-      thread: { id: chat.id, unreadCount: 0 },
-      readerId: admin.id,
-      readerRole: 'ADMIN',
-    });
+    // the customer hears it by the kind of the reader, without the account of the admin
+    const seen = (await socket.take('thread:read')).payload;
+    expect(seen).toMatchObject({ senderType: 'admin', thread: { id: chat.id, unreadCount: 0 } });
+    expect(seen).not.toHaveProperty('readerId');
+    expect(seen).not.toHaveProperty('readerRole');
   });
 
-  it('takes a chat whose customer has not described the problem yet out of the waiting ones', async () => {
+  it('reads up to the message the page showed: what the customer wrote after it waits', async () => {
+    const user = await customer();
+    const chat = await createChatThread(user.id);
+    const shown = await lastMessageIdOf(chat.id);
+    // the customer writes again after the page was shown
+    const later = await testTx(async (tx) => {
+      await setUserContext(tx, { userId: user.id, role: 'USER' });
+      return tx.chatMessage.create({
+        data: { threadId: chat.id, senderType: 'user', senderId: user.id, content: 'Hello?' },
+        select: { createdAt: true },
+      });
+    });
+
+    const res = await readChat(chat.id, admin, shown);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().thread).toMatchObject({
+      unreadCount: 1,
+      adminRequestedAt: expect.any(String),
+    });
+    expect(new Date(res.json().thread.adminUnreadSince).getTime()).toBe(later.createdAt.getTime());
+    expect(await messagesOf(chat.id)).toEqual([
+      { senderType: 'user', isRead: true, content: 'Where is my order?' },
+      { senderType: 'user', isRead: false, content: 'Hello?' },
+    ]);
+  });
+
+  it('refuses a message of another chat as the one shown, and reads nothing', async () => {
+    const user = await customer();
+    const chat = await createChatThread(user.id);
+    const other = await createChatThread((await customer()).id);
+
+    const res = await readChat(chat.id, admin, await lastMessageIdOf(other.id));
+
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ errorCode: 'CHAT_MESSAGE_NOT_FOUND' });
+    expect(await messagesOf(chat.id)).toEqual([
+      { senderType: 'user', isRead: false, content: 'Where is my order?' },
+    ]);
+  });
+
+  it('leaves a chat whose customer has not described the problem yet out of every queue when an admin reads it', async () => {
     const chat = await escalatedChat((await customer()).id);
 
     const res = await readChat(chat.id);
 
     expect(res.statusCode).toBe(200);
-    // the admin took it: it waits in no queue any more, it is one of the active chats
-    expect(await queueOf('active')).toContain(chat.id);
+    // reading answers nothing: no message of the customer waits, and no admin answered yet
+    expect(await queueOf('active')).not.toContain(chat.id);
     expect(await queueOf('waiting')).not.toContain(chat.id);
   });
 
@@ -388,7 +453,10 @@ describe('POST /api/chat/admin/threads/:threadId/read', () => {
     const again = await readChat(chat.id);
 
     expect(again.statusCode).toBe(200);
-    expect(again.json().thread).toMatchObject({ unreadCount: 0, adminRequestedAt: null });
+    expect(again.json().thread).toMatchObject({
+      unreadCount: 0,
+      adminRequestedAt: expect.any(String),
+    });
     expect(await messagesOf(chat.id)).toEqual(messages);
   });
 
@@ -678,7 +746,10 @@ describe('the chat socket of an admin', () => {
 
     for (const event of [
       { type: 'message:send', payload: { threadId: chat.id, content: 'Hello' } },
-      { type: 'thread:read', payload: { threadId: chat.id } },
+      {
+        type: 'thread:read',
+        payload: { threadId: chat.id, upToMessageId: await lastMessageIdOf(chat.id) },
+      },
       { type: 'typing:start', payload: { threadId: chat.id } },
     ]) {
       expect(await errorAfter(socket, event)).toBe('THREAD_NOT_JOINED');
@@ -702,19 +773,27 @@ describe('the chat socket of an admin', () => {
     await userSocket.join(chat.id);
     await adminSocket.join(chat.id);
 
-    adminSocket.send({ type: 'thread:read', payload: { threadId: chat.id } });
+    adminSocket.send({
+      type: 'thread:read',
+      payload: { threadId: chat.id, upToMessageId: await lastMessageIdOf(chat.id) },
+    });
 
     const seen = await userSocket.take('thread:read');
     expect(seen.payload).toMatchObject({
-      readerRole: 'ADMIN',
+      senderType: 'admin',
       thread: { id: chat.id, unreadCount: 0 },
     });
+    expect(seen.payload).not.toHaveProperty('readerId');
+    // how a chat of the support ends and who joined it are for the staff
+    for (const field of ['adminJoinedAt', 'autoCloseWarnedAt', 'closeOutcome', 'closedById']) {
+      expect(seen.payload.thread).not.toHaveProperty(field);
+    }
     expect(await messagesOf(chat.id)).toEqual([
       { senderType: 'user', isRead: true, content: 'Where is my order?' },
     ]);
-    expect((await threadOf(chat.id)).adminRequestedAt).toBeNull();
+    expect((await threadOf(chat.id)).adminRequestedAt).not.toBeNull();
     expect((await threadOf(chat.id)).adminUnreadSince).toBeNull();
-    expect(await queueOf('active')).toContain(chat.id);
+    expect(await queueOf('waiting')).toContain(chat.id);
     expect(await queueOf('unread')).not.toContain(chat.id);
   });
 
@@ -723,10 +802,14 @@ describe('the chat socket of an admin', () => {
     const socket = await socketOf(admin);
     await socket.join(chat.id);
 
-    socket.send({ type: 'thread:read', payload: { threadId: chat.id } });
+    socket.send({
+      type: 'thread:read',
+      payload: { threadId: chat.id, upToMessageId: await lastMessageIdOf(chat.id) },
+    });
 
     expect((await socket.take('thread:read')).payload.thread.id).toBe(chat.id);
-    expect(await queueOf('active')).toContain(chat.id);
+    expect(await queueOf('active')).not.toContain(chat.id);
+    expect(await queueOf('waiting')).not.toContain(chat.id);
   });
 
   it('marks what the admin wrote read when the customer reads, not what the customer wrote', async () => {
@@ -754,7 +837,10 @@ describe('the chat socket of an admin', () => {
       { senderType: 'admin', isRead: false, content: 'On its way.' },
     ]);
 
-    userSocket.send({ type: 'thread:read', payload: { threadId: chat.id } });
+    userSocket.send({
+      type: 'thread:read',
+      payload: { threadId: chat.id, upToMessageId: await lastMessageIdOf(chat.id) },
+    });
     await adminSocket.take('thread:read', (e) => e.payload?.readerRole === 'USER');
 
     expect((await messagesOf(chat.id)).map((m) => m.isRead)).toEqual([true, true, true]);
@@ -776,11 +862,18 @@ describe('the chat socket of an admin', () => {
       `An agent has joined the chat. Conversation number: ${chat.id}.`,
     );
     const answer = await userSocket.take('message:new', (e) => e.payload?.senderType === 'admin');
+    // the customer sees the kind of the sender, the staff its account
     expect(answer.payload).toMatchObject({
       threadId: chat.id,
       content: 'Hello!',
-      senderId: admin.id,
+      senderType: 'admin',
+      senderId: null,
     });
+    const staffSeen = await adminSocket.take(
+      'message:new',
+      (e) => e.payload?.senderType === 'admin',
+    );
+    expect(staffSeen.payload.senderId).toBe(admin.id);
     expect(answer.payload.id).toBeGreaterThan(joined.payload.id);
     const thread = await threadOf(chat.id);
     expect({

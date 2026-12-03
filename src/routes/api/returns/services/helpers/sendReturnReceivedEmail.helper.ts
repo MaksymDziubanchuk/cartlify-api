@@ -1,10 +1,10 @@
 import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { failureOf } from '@helpers/failureOf.js';
 import { mailLocaleOf } from '@helpers/locale.js';
-import { returnCodeOf } from '@helpers/returns.js';
+import { returnCodeOf, SEND_BACK_DAYS } from '@helpers/returns.js';
 import { webPageUrl } from '@helpers/webOrigin.js';
 import { withdrawalLinkOf } from '@helpers/withdrawalCode.js';
 import { sendEmail } from '@routes/api/auth/services/helpers/sendEmail.helper.js';
@@ -13,16 +13,12 @@ import { buildReturnReceivedTemplate } from '@services/email/templates/returns/r
 
 import type { ReturnMailLogger } from './sendReturnByShopEmail.helper.js';
 
-// the days the law gives to send the goods back after the notice of withdrawal: 14, whatever days the
-// contract gives to withdraw (Directive 2011/83, article 14)
-const SEND_BACK_DAYS = 14;
-
 // frontend page of an order (WEB_PAGE_ORDER)
 const orderPage = (orderId: number) => webPageUrl(env.WEB_PAGE_ORDER, { id: orderId });
 
 // the statement with what the mail shows; it is sent after the statement is kept, as the system
 function loadReturn(returnId: number) {
-  return prisma.$transaction(async (tx) => {
+  return tx(async (tx) => {
     await setAdminContext(tx);
 
     // a query reads at most two relations side by side, so the rows, the order and the contract

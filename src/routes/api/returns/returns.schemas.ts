@@ -165,7 +165,11 @@ const postReturnSchema = {
     'whatever items were named and whatever the right of withdrawal of their products (the ' +
     'money is a decision of the admin), and waits for the parcel and then for its money; the ' +
     'order cannot become delivered while the statement is open, and is cancelled when the ' +
-    'parcel is back with all the money and the delivery. A statement of withdrawal takes no item whose product has no right of withdrawal, and ' +
+    'parcel is back with all the money and the delivery. Any statement whose goods are still on ' +
+    'the shelf (a paid order not sent, a pickup not collected) takes them back to the stock at ' +
+    'once, whatever its basis and reason, and its money goes back at once, as for `shop_cancel`; ' +
+    'on a paid order the carrier took a parcel of, `shop_cancel` takes only the units still on the ' +
+    'shelf. A statement of withdrawal takes no item whose product has no right of withdrawal, and ' +
     'for a delivered order only until the end of the period (the days of the contract the order ' +
     'kept and the days of grace). Each item is named once, with whole units: not more than the ' +
     'order bought less what other statements hold (the units of a row whose money was refused ' +
@@ -204,7 +208,8 @@ const postReturnSchema = {
     409: {
       description:
         'The order is not paid, shipped or delivered, or not in the state the reason needs ' +
-        '(RETURN_ORDER_NOT_RETURNABLE: shop_cancel is for a paid order, refused and not_delivered for a ' +
+        '(RETURN_ORDER_NOT_RETURNABLE: shop_cancel is for a paid order, and on one the carrier took ' +
+        'a parcel of only for the units still on the shelf; refused and not_delivered for a ' +
         'sent one); more units ' +
         'than are left (RETURN_QUANTITY_EXCEEDED); a statement of withdrawal for an item that has ' +
         'no right of withdrawal (RETURN_ITEM_NOT_RETURNABLE); a withdrawal after the period of a ' +
@@ -360,7 +365,8 @@ const postRefundSchema = {
     'is the sum of the rows, and the delivery goes back, all of it, with the transfer that makes ' +
     'the order whole (no unit left that was not accepted or did not arrive). Only root and an ' +
     'admin root allowed to handle the money (`canManageMoney`) lower what a row refunds (`reductions`); the way back the buyer owes is taken off ' +
-    '(`returnShippingDeduction`); money already sent to the buyer another way and tied to the ' +
+    '(`returnShippingDeduction`: the credit note of the transfer is of what goes to the buyer, ' +
+    'less it); money already sent to the buyer another way and tied to the ' +
     'statement (a refund made by hand, what the bank gave for a dispute) is used first, the ' +
     'provider is asked for the rest only. A payment that holds less than the transfer (a ' +
     'compensation or a loss took some of it) gets what is left of it, taken off the goods of the ' +
@@ -435,13 +441,18 @@ const postMoneyReceivedSchema = {
   summary: 'Record money the buyer gave back outside the app',
   description:
     'A root (or an admin root allowed to handle the money, `canManageMoney`) records money the ' +
-    'buyer gave the shop back outside the app (a bank transfer, cash, another way) for rows of the ' +
-    'statement whose money the buyer had: goods paid ahead that never came, more than the statement ' +
-    'owed. The rows named are refunded rows of the statement, each at most what it cost less what ' +
-    'came back for it already; the day is the one the money really came. The money journal gets one ' +
-    'line `money.received` with the rows (the reports take it off the money of those products), the ' +
-    'statement has that much less back (`refundedTotal`), its rows stay as they are; the journal of ' +
-    'the admins gets `return.money_received`. No mail. The answer is the card of the statement.',
+    'buyer gave the shop back outside the app (a bank transfer, cash, another way) for a ' +
+    'statement whose money the buyer had: rows (goods paid ahead that never came, more than the ' +
+    'statement owed), the delivery that went back with it (`delivery`), the way back the shop ' +
+    'paid (`wayBack`). The rows named are refunded rows of the statement, each at most what it ' +
+    'cost less what came back for it already; the delivery and the way back at most what went by ' +
+    'them (a transfer sent, money sent outside the app) less what came back for them already; the ' +
+    'day is the one the money really came. The money journal gets a line `money.received` for each ' +
+    'part (the goods with the rows: the reports take it off the money of those products; the ' +
+    'delivery and the way back: the delivery report takes them off what went back), the statement ' +
+    'has that much less back (`refundedTotal`), its rows, its state and what it owes stay as they ' +
+    'are; the journal of the admins gets `return.money_received`. No mail. The answer is the card ' +
+    'of the statement.',
 
   params: { $ref: 'returnsParamsSchema#', examples: [paramsExample] },
   body: {
@@ -464,7 +475,8 @@ const postMoneyReceivedSchema = {
     },
     400: {
       description:
-        'Invalid request: a wrong field (VALIDATION_ERROR); a row that is not one of the statement, ' +
+        'Invalid request: a wrong field (VALIDATION_ERROR); nothing named (no rows, no delivery, no ' +
+        'way back), a row that is not one of the statement, ' +
         'named twice, or a sum that is not above 0 to the cent (MONEY_RECEIVED_INVALID); no way or ' +
         'note (MONEY_RECEIVED_NOTE_REQUIRED); a day of the future or before the statement ' +
         '(MONEY_RECEIVED_AT_INVALID).',
@@ -484,7 +496,8 @@ const postMoneyReceivedSchema = {
     409: {
       description:
         'A row whose money the buyer does not have (MONEY_RECEIVED_NOT_REFUNDED); more than a row ' +
-        'cost with what came back for it before (MONEY_RECEIVED_EXCEEDS); RESOURCE_BUSY: try again.',
+        'cost, or than went to the buyer by the delivery or the way back of the statement, with what ' +
+        'came back for it before (MONEY_RECEIVED_EXCEEDS); RESOURCE_BUSY: try again.',
       $ref: 'errorResponseSchema#',
     },
   },
@@ -506,7 +519,8 @@ const postRefundOutsideSchema = {
     'delivery) covers its part first: only the rest went outside the app. The money is ' +
     'written into the money journal in parts (the goods, the delivery that goes with the rows, ' +
     'the deduction: what failed transfers meant to take and `returnShippingDeduction`, the way ' +
-    'back, what is covered), the step goes to the log of the statements with the lines ' +
+    'back, what is covered; the credit note is of what went to the buyer, less the deduction), ' +
+    'the step goes to the log of the statements with the lines ' +
     '(`moneyLogIds`), and the admin log gets `return.refund_outside`, which names it. The buyer is mailed. The answer is the card of the statement.',
 
   params: { $ref: 'returnsParamsSchema#', examples: [paramsExample] },
@@ -610,6 +624,69 @@ const listItemExample = {
   goods: { expected: 2, received: 0, declined: 0 },
   money: { notRefunded: 2, pending: 0, refunded: 0, refused: 0, failed: false },
 };
+
+const postMoneyReceivedCorrectionSchema = {
+  operationId: 'correctReturnMoneyReceived',
+  summary: 'Correct money the buyer gave back, written wrong',
+  description:
+    'A root (or an admin root allowed to handle the money, `canManageMoney`) corrects the sums of ' +
+    'rows of a line `money.received` of the statement that a person wrote wrong (`items`), or ' +
+    'the sum of such a line of the delivery or the way back (`amount`). The line keeps ' +
+    'its sums: the money journal gets one line `money.correction` that names it (`coversId`), the ' +
+    'difference of the rows named, with the note; the reports count it in the period it is ' +
+    'written (a past period does not change), the statement counts it (`refundedTotal`), the ' +
+    'documents of the tax follow it (an invoice that reverses the credit note again for more, a ' +
+    'credit note for less); the journal of the statement gets `return.money_received_correct`, the ' +
+    'journal of the admins who did it. No mail. The answer is the card of the statement.',
+
+  params: {
+    $ref: 'returnsMoneyLineParamsSchema#',
+    examples: [{ returnId: '12', moneyLogId: '340' }],
+  },
+  body: {
+    $ref: 'returnsMoneyReceivedCorrectionBodySchema#',
+    examples: [
+      { items: [{ itemId: 31, amount: 15 }], note: 'The bank statement says 15, not 20.' },
+      { amount: 3, note: 'The buyer gave 3 of the delivery back, not 5.' },
+    ],
+  },
+
+  response: {
+    200: {
+      description: 'The correction was recorded: the card of the statement.',
+      $ref: 'returnsResponseSchema#',
+      examples: [returnExample],
+    },
+    400: {
+      description:
+        'Invalid request: a wrong field, or both or none of items and amount (VALIDATION_ERROR); a ' +
+        'row that is not one of the line, named twice, or a sum below 0 or finer than the cent, rows ' +
+        'for a line of the delivery or the way back, a sum for a line of rows ' +
+        '(MONEY_RECEIVED_INVALID); a note of spaces only (MONEY_RECEIVED_NOTE_REQUIRED).',
+      $ref: 'errorResponseSchema#',
+    },
+    403: {
+      description:
+        'INSUFFICIENT_ROLE: only an admin or root; MONEY_MANAGER_REQUIRED: only root and an admin ' +
+        'root allowed to handle the money; MONEY_RECEIVED_FORBIDDEN: the database refused the actor ' +
+        'the same way.',
+      $ref: 'errorResponseSchema#',
+    },
+    404: {
+      description:
+        'The statement has no line money.received with this id (MONEY_RECEIVED_NOT_FOUND).',
+      $ref: 'errorResponseSchema#',
+    },
+    409: {
+      description:
+        'More than a row cost with what the other lines brought back for it, or than went to the ' +
+        'buyer by the delivery or the way back less what the other lines brought back by it ' +
+        '(MONEY_RECEIVED_EXCEEDS); the sum of the line stays what it was (MONEY_RECEIVED_UNCHANGED); ' +
+        'RESOURCE_BUSY: try again.',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
 
 const getReturnsSchema = {
   operationId: 'listReturns',
@@ -763,8 +840,14 @@ const postAcceptSchema = {
     'goods and its money are handled (RETURN_NOT_ACCEPTED before), it leaves the alert ' +
     'returns_manual_check, a statement of the buyer no longer takes its units over, and the form ' +
     'may take another statement without the code for the units left. A statement that is not the ' +
-    "buyer's is closed by root instead (POST /api/returns/:returnId/close, not_buyer). The answer " +
-    'is the card of the statement.',
+    "buyer's is closed by root instead (POST /api/returns/:returnId/close, not_buyer). Goods " +
+    'still on the shelf (an order not sent) come back to the stock with the acceptance and their ' +
+    'money goes back right after, in the name of the admin (a refund that cannot start is logged, ' +
+    'the rows wait for POST /api/returns/:returnId/refund). The person of the form is mailed that ' +
+    'the statement is accepted: for goods that were sent, where to send them, the last day (14 days ' +
+    'from the acceptance), who pays the carrier, and to write the carrier and the number to the ' +
+    'shop, which an admin records (POST /api/returns/:returnId/shipments). The days of the money ' +
+    'still count from the statement. The answer is the card of the statement.',
 
   params: { $ref: 'returnsParamsSchema#', examples: [paramsExample] },
 
@@ -781,7 +864,8 @@ const postAcceptSchema = {
     409: {
       description:
         'The statement is not one of the form without the code (RETURN_NOT_MANUAL), was accepted ' +
-        'already (RETURN_ALREADY_ACCEPTED) or is closed (RETURN_ALREADY_CLOSED).',
+        'already (RETURN_ALREADY_ACCEPTED) or is closed (RETURN_ALREADY_CLOSED); the order did not ' +
+        'take so many units from batches for the goods that come back (RETURN_ALLOCATIONS_MISSING).',
       $ref: 'errorResponseSchema#',
     },
   },
@@ -840,6 +924,7 @@ const taggedReturnsSchemas = withOpenApiTag(
     postRefundSchema,
     postRefundOutsideSchema,
     postMoneyReceivedSchema,
+    postMoneyReceivedCorrectionSchema,
     postCloseSchema,
     postShipmentSchema,
     patchShipmentCostSchema,
@@ -861,6 +946,7 @@ export const returnsSchema = withOpenApiSecurityFor(
     'postRefundSchema',
     'postRefundOutsideSchema',
     'postMoneyReceivedSchema',
+    'postMoneyReceivedCorrectionSchema',
     'postCloseSchema',
     'postShipmentSchema',
     'patchShipmentCostSchema',

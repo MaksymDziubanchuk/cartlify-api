@@ -7,6 +7,7 @@ import { paymentPageBounds } from '@providers/payments/index.js';
 import { LOCALE_CODE_PATTERN } from '@config/locales.js';
 import { MONEY_STEP } from '@helpers/money.js';
 import { textsInputSchema } from '@schemas/textsFields.js';
+import { MAX_ID } from '@schemas/idPathParam.js';
 
 const dateTimeSchema = { type: 'string', format: 'date-time' } as const;
 
@@ -159,11 +160,13 @@ const valueProperties = {
   reservationMinutes: {
     type: 'integer',
     minimum: 1,
+    maximum: paymentPageBounds().mostWithReservation,
     description: 'How long the app holds the stock of a cart before it is confirmed.',
   },
   paymentPageMinutes: {
     type: 'integer',
     minimum: paymentPageBounds().least,
+    maximum: paymentPageBounds().mostWithReservation,
     description:
       'How long the payment page of an order stays open after the reservation ends: at least ' +
       `${paymentPageBounds().least} minutes, and together with reservationMinutes at most ` +
@@ -182,11 +185,13 @@ const valueProperties = {
   avatarRemovalsLimit: {
     type: 'integer',
     minimum: 1,
+    maximum: MAX_ID,
     description: 'Removals of an avatar by a moderator the rules allow.',
   },
   reviewRemovalsLimit: {
     type: 'integer',
     minimum: 1,
+    maximum: MAX_ID,
     description: 'Removals of the reviews of an author by a moderator the rules allow.',
   },
   withdrawalGraceDays: {

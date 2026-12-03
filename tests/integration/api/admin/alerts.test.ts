@@ -22,7 +22,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { takeLogs } from '../../../helpers/logs.js';
-import { deliveryBody, placeOrder } from '../../../helpers/orders.js';
+import { deliveryBody, placeOrder, seenStatusOf } from '../../../helpers/orders.js';
 import { moveClock } from '../../../helpers/payments.js';
 import { asAdmin, testTx } from '../../../helpers/db.js';
 import { resetShopSettings, setShopSettings } from '../../../helpers/shopSettings.js';
@@ -216,6 +216,7 @@ const day = (days: number) => new Date(Date.now() + days * DAY).toISOString().sl
 async function sentOrder(actor: TestUser): Promise<number> {
   const orderId = await paidOrder();
   const res = await change(actor, 'PATCH', `/api/orders/${orderId}/status`, {
+    from: await seenStatusOf(orderId),
     status: 'shipped',
     shipments: [{ carrier: 'DHL' }],
   });
@@ -582,6 +583,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
     const sent = await sentOrder(someone);
     // rolled back and the send is not owed
     const back = await change(someone, 'PATCH', `/api/orders/${sent}/status`, {
+      from: await seenStatusOf(sent),
       status: 'paid',
       keepShippingCost: false,
     });
@@ -1222,7 +1224,7 @@ describe('a case of an alert put aside', () => {
       method: 'PATCH',
       url: `/api/orders/${orderId}/status`,
       headers: withCsrf(csrf, accessCookie(someone)),
-      payload: { status: 'shipped' },
+      payload: { from: await seenStatusOf(orderId), status: 'shipped' },
     });
     expect(shipped.statusCode).toBe(200);
 

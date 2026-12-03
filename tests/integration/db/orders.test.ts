@@ -266,8 +266,9 @@ describe('orders: a user changes an own order', () => {
 
   it('lets a user delete an own cart, not an order that is confirmed', async () => {
     const { cart, waiting } = await inRolledBackTx(async (db) => {
-      const cartId = await cartOf(db, owner.id, [[product.variantId, 1]]);
+      // the order waits for its payment first: a user has one cart at a time
       const waitingId = await waitingOrderOf(db, owner.id, [[cheap.variantId, 1]]);
+      const cartId = await cartOf(db, owner.id, [[product.variantId, 1]]);
       await db.as({ role: 'USER', userId: owner.id });
       return {
         cart: await db.attempt('delete from cartlify.orders where id = $1 returning id', cartId),

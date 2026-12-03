@@ -10,7 +10,9 @@ import {
   createUser,
   type TestUser,
 } from '../../../helpers/factories.js';
+import { asAdmin } from '../../../helpers/db.js';
 import { placeOrder } from '../../../helpers/orders.js';
+import { whileLocked } from '../../../helpers/variants.js';
 import {
   applyTestShopSettingsBaseline,
   INTEGRATION_SHOP_BASELINE,
@@ -32,8 +34,9 @@ const SETTINGS: [string, unknown][] = [
   ['invoicePrefix', 'APIDOC'],
   ['creditNotePrefix', 'APIDOCR'],
   ['invoiceYearly', false],
-  ['invoiceMode', 'every_order'],
+  // the language of the documents before the invoices: a shop makes none without it
   ['documentLocale', 'shop'],
+  ['invoiceMode', 'every_order'],
 ];
 
 const putSetting = (key: string, value: unknown) =>
@@ -134,5 +137,59 @@ describe('the series of the documents', () => {
     expect(taken.statusCode).toBe(400);
     expect(taken.json()).toMatchObject({ errorCode: 'INVOICE_SERIES_TAKEN' });
     expect(back.statusCode).toBe(200);
+  });
+
+  // a payment whose invoice waited for the lock of its series (another document of the series was
+  // being made): the invoice is dated when it got its number, after the one before it
+  it('dates an invoice that waited for its series after the moment the series was free', async () => {
+    const product = await createProduct({ price: 6, stock: 5 });
+    let released!: Date;
+
+    const orderId = await whileLocked(
+      async (tx) => {
+        await tx.$executeRaw`select pg_advisory_xact_lock(hashtext(${'cartlify.tax_documents:APIDOC'}))`;
+      },
+      () => placeOrder(app, csrf, buyer, product, 'paid', 1),
+      {
+        waiters: 1,
+        beforeRelease: async (tx) => {
+          const [now] = await tx.$queryRaw<{ at: Date }[]>`
+            select clock_timestamp() at time zone 'utc' as at
+          `;
+          released = now!.at;
+        },
+      },
+    );
+
+    const invoice = await asAdmin((tx) =>
+      tx.taxDocument.findFirstOrThrow({
+        where: { orderId, kind: 'invoice' },
+        select: { createdAt: true },
+      }),
+    );
+    expect(invoice.createdAt.getTime()).toBeGreaterThanOrEqual(released.getTime());
+  });
+
+  // a prefix the other one with a year after it (APIDOC and APIDOC2026): the year the yearly series
+  // starts, the invoices would take the series of the credit notes
+  it('refuses a prefix that is the other one with a year after it (INVOICE_SERIES_SAME)', async () => {
+    const credit = await putSetting('creditNotePrefix', 'APIDOC2026');
+    applyTestShopSettingsBaseline(INTEGRATION_SHOP_BASELINE);
+
+    expect(credit.statusCode).toBe(400);
+    expect(credit.json()).toMatchObject({ errorCode: 'INVOICE_SERIES_SAME' });
+  });
+
+  // the documents of a paid order are made at its payment: without the language of the documents
+  // none would be, and the order would never get one
+  it('refuses to take away the language of the documents while the shop makes invoices', async () => {
+    const res = await putSetting('documentLocale', null);
+    applyTestShopSettingsBaseline(INTEGRATION_SHOP_BASELINE);
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({
+      errorCode: 'INVOICE_SERIES_REQUIRED',
+      details: { fields: ['documentLocale'] },
+    });
   });
 });

@@ -23,6 +23,7 @@ import {
   placeOrder,
   placeUnconfirmedOrder,
   deliveryAnswer,
+  seenItemsTotal,
 } from '../../../helpers/orders.js';
 import { openPaymentPage, redisStateOf } from '../../../helpers/payments.js';
 import {
@@ -129,7 +130,11 @@ describe('POST /api/orders/:orderId/cancel-payment', () => {
       method: 'POST',
       url: '/api/orders/current/confirm',
       headers: withCsrf(csrf, accessCookie(user)),
-      payload: { orderId, expectedDeliveryPrice: 0 },
+      payload: {
+        orderId,
+        expectedItemsTotal: await seenItemsTotal(app, user, orderId),
+        expectedDeliveryPrice: 0,
+      },
     });
 
     expect(res.statusCode).toBe(200);

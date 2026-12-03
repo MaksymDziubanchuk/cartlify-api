@@ -10,6 +10,8 @@ import type {
 } from 'types/dto/newsletters.dto.js';
 
 import { withNewsletterErrors } from './helpers/newsletterErrors.helper.js';
+import type { FastifyBaseLogger } from 'fastify';
+import { mailProvider } from '@providers/mail/index.js';
 
 // The database keeps only the hash of the token of a mail. A token with nothing but spaces in it is
 // one nobody was given, like any other
@@ -26,15 +28,16 @@ export function tokenHashOf(token: string): string {
 // the database function does not look at who asks
 export async function confirmSubscription(
   dto: ConfirmSubscriptionDto,
+  log: Pick<FastifyBaseLogger, 'warn'>,
 ): Promise<ConfirmSubscriptionResponseDto> {
   const hash = tokenHashOf(dto.token);
 
-  return withNewsletterErrors(() =>
+  const confirmed = await withNewsletterErrors(() =>
     tx(async (db) => {
       await setGuestNullContext(db);
 
       const rows = await db.$queryRaw<
-        { outcome: 'confirmed' | 'invalid'; locale: string | null }[]
+        { outcome: 'confirmed' | 'invalid'; locale: string | null; email: string | null }[]
       >`
         select * from cartlify.newsletter_confirm(${hash}::text, ${dto.ip}::text, ${dto.userAgent}::text)
       `;
@@ -42,9 +45,16 @@ export async function confirmSubscription(
       const row = rows[0];
       if (!row || row.outcome !== 'confirmed') throw new BadRequestError('NEWSLETTER_LINK_INVALID');
 
-      return { status: 'active' as const, locale: row.locale };
+      return { status: 'active' as const, locale: row.locale, email: row.email };
     }),
   );
+
+  // the click of the mail proves the box is alive: it leaves the list of the bounces of the
+  // provider (the list of the complaints stays: a complaint is the person's own word), after the
+  // commit, a failure only logged by the provider
+  if (confirmed.email) await mailProvider.clearBounce(confirmed.email, log);
+
+  return { status: confirmed.status, locale: confirmed.locale };
 }
 
 // The second button of the same mail, "This is not me": the address goes to the blocklist of the

@@ -20,6 +20,7 @@ import type {
   UploadedCategoryImage,
 } from 'types/dto/categories.dto.js';
 import pickDefined from '@helpers/parameterNormalize.js';
+import { formParts } from '@helpers/formParts.js';
 import { BadRequestError } from '@utils/errors.js';
 import { discardUploads } from '@providers/files/index.js';
 import { categoriesServices } from './categories.services.js';
@@ -119,7 +120,7 @@ const putCategoryImage: ControllerRouter<
   let upload: Promise<UploadedCategoryImage> | undefined;
 
   try {
-    for await (const part of req.parts()) {
+    for await (const part of formParts(req)) {
       // text fields say nothing here
       if (part.type !== 'file') continue;
 

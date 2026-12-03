@@ -166,7 +166,7 @@ async function statementCardOf(returnId: number) {
 }
 
 const ship = (orderId: number) =>
-  j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' });
+  j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' });
 
 const toBuyer = (mails: SentMail[], buyer: TestUser) => mailsTo(mails, buyer.email, '');
 
@@ -289,6 +289,7 @@ describeMock('a dispute of an order not sent', () => {
     ).toEqual([orderId]);
     expect(await listedIn('disputes_lost', { orderId })).toEqual([]);
     const shipped = await j.patch(admin, `/api/orders/${orderId}/status`, {
+      from: 'paid',
       status: 'shipped',
       shipments: [{ carrier: 'Nova Poshta', trackingNumber: '20450000000021' }],
     });

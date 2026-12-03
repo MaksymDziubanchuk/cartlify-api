@@ -603,7 +603,12 @@ const restoreVariantRouterSchema = {
       $ref: 'variantChangeResponseSchema#',
       examples: [{ product: productPartExample, variant: variantAdminExample }],
     },
-    400: { description: 'Invalid product id or variant id.', $ref: 'errorResponseSchema#' },
+    400: {
+      description:
+        'Invalid product id or variant id. PRODUCT_VARIANTS_TOO_MANY: the product has as many ' +
+        'variants for sale as the limit already (`details.max`, `details.have`).',
+      $ref: 'errorResponseSchema#',
+    },
     401: { description: 'Authentication is required.', $ref: 'errorResponseSchema#' },
     403: {
       description: 'Only admin and root put a variant back (INSUFFICIENT_ROLE).',

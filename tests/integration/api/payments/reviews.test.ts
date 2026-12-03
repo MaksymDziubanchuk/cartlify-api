@@ -15,18 +15,22 @@ import {
 } from '../../../helpers/factories.js';
 import { takeLogs } from '../../../helpers/logs.js';
 import { watchMail, type SentMail } from '../../../helpers/mail.js';
-import { warnOfFraud } from '../../../helpers/orders.js';
-import { placePaidOrder } from '../../../helpers/payments.js';
+import { placeOrder, warnOfFraud } from '../../../helpers/orders.js';
+import { openPaymentPage, payPage, placePaidOrder } from '../../../helpers/payments.js';
 import {
   closeOpenSessions,
-  craftEvent,
+  closeReview,
   deliver,
+  openReview,
   payByCard,
-  paymentReviewOf,
+  realStripe,
+  stripeEvent,
 } from '../../../helpers/stripe.js';
 
 // POST /api/payments/stripe/webhook with a review of a payment Stripe holds for the shop to look at
-// (review.opened, review.closed; only a rule of Radar the owner turns on makes them, so only the mock gives one).
+// (review.opened, review.closed; only a rule of Radar the owner turns on makes them, so only the mock
+// gives one). The review is read from Stripe at each event, whatever their order, and once more when
+// the payment of its order is recorded.
 // An open review holds an order not sent; the buyer is told once that the payment is checked and the
 // order says so (paymentCheck); the review closed lets the order go (money refunded in the review is
 // a refund made by hand, api/payments/handRefunds.test.ts). The function of the database is
@@ -61,16 +65,26 @@ async function paidOrder(stage: 'paid' | 'shipped' = 'paid') {
   return { ...placed, buyer };
 }
 
-async function review(
-  type: 'review.opened' | 'review.closed',
-  paymentId: string,
-  opts: Parameters<typeof paymentReviewOf>[1] = {},
-) {
-  const object = await paymentReviewOf(paymentId, opts);
-  const event = craftEvent(type, object);
+const describeMock = realStripe ? describe.skip : describe;
+
+// Stripe delivers the event of the review, as it recorded it
+async function told(type: 'review.opened' | 'review.closed', reviewId: string) {
+  const event = await stripeEvent(type, reviewId);
   const res = await deliver(app, event);
   expect(res.statusCode).toBe(200);
-  return { review: object, event, res };
+  return { event, res };
+}
+
+// Radar opens a review of the payment, and Stripe tells of it
+async function opened(paymentId: string) {
+  const id = openReview(paymentId);
+  return { id, ...(await told('review.opened', id)) };
+}
+
+// the review ends as approved, and Stripe tells of it
+async function closed(reviewId: string) {
+  closeReview(reviewId, 'approved');
+  return told('review.closed', reviewId);
 }
 
 const holdsOf = async (orderId: number) =>
@@ -96,17 +110,17 @@ const checkMailsTo = (mails: SentMail[], email: string) =>
       mail.to.includes(email) && mail.subject.includes('We are checking the payment for order #'),
   );
 
-describe('a review of the payment of an order not sent', () => {
+describeMock('a review of the payment of an order not sent', () => {
   it('holds the order and tells the buyer once that the payment is checked', async () => {
     const order = await paidOrder();
     const mails = watchMail();
 
-    const { review: opened, res } = await review('review.opened', order.paymentId);
-    await review('review.opened', order.paymentId, { id: opened.id });
+    const review = await opened(order.paymentId);
+    expect((await deliver(app, review.event)).statusCode).toBe(200);
 
-    expect(res.json()).toEqual({ received: true });
+    expect(review.res.json()).toEqual({ received: true });
     expect(await holdsOf(order.orderId)).toEqual([
-      { reason: 'payment_review', since: expect.any(String), ref: opened.id },
+      { reason: 'payment_review', since: expect.any(String), ref: review.id },
     ]);
     expect(checkMailsTo(mails, order.buyer.email)).toHaveLength(1);
     expect(await paymentCheckOf(order.buyer, order.orderId)).toBe(true);
@@ -114,10 +128,10 @@ describe('a review of the payment of an order not sent', () => {
 
   it('lets the order go when Stripe closes it, without a mail', async () => {
     const order = await paidOrder();
-    const { review: opened } = await review('review.opened', order.paymentId);
+    const review = await opened(order.paymentId);
     const mails = watchMail();
 
-    await review('review.closed', order.paymentId, { id: opened.id, closedReason: 'approved' });
+    await closed(review.id);
 
     expect(await holdsOf(order.orderId)).toEqual([]);
     expect(mails.filter((mail) => mail.to.includes(order.buyer.email))).toEqual([]);
@@ -130,8 +144,8 @@ describe('a review of the payment of an order not sent', () => {
     await warnOfFraud(order.orderId);
     const mails = watchMail();
 
-    const { review: opened } = await review('review.opened', order.paymentId);
-    await review('review.closed', order.paymentId, { id: opened.id, closedReason: 'approved' });
+    const review = await opened(order.paymentId);
+    await closed(review.id);
 
     expect(checkMailsTo(mails, order.buyer.email)).toEqual([]);
     expect((await holdsOf(order.orderId)).map((hold) => hold.reason)).toEqual(['fraud_warning']);
@@ -139,27 +153,67 @@ describe('a review of the payment of an order not sent', () => {
   });
 });
 
-describe('a review of the payment of an order sent', () => {
+describeMock('a review of the payment of an order sent', () => {
   it('holds nothing and mails nothing', async () => {
     const order = await paidOrder('shipped');
     const mails = watchMail();
 
-    await review('review.opened', order.paymentId);
+    await opened(order.paymentId);
 
     expect(await holdsOf(order.orderId)).toEqual([]);
     expect(checkMailsTo(mails, order.buyer.email)).toEqual([]);
   });
 });
 
-describe('a review of a payment that is none of the shop', () => {
+describeMock('a review of a payment that is none of the shop', () => {
   it('is acknowledged and named in the log', async () => {
     const paymentId = await payByCard(1000);
 
-    const { event, res } = await review('review.opened', paymentId);
+    const { event, res } = await opened(paymentId);
 
     expect(res.json()).toEqual({ received: true, skipped: 'NOT_AN_ORDER' });
     expect(takeLogs({ msg: 'stripe event was skipped', skipped: 'NOT_AN_ORDER' })).toEqual([
       expect.objectContaining({ eventId: event.id, paymentId }),
     ]);
+  });
+});
+
+describeMock('the events of a review in any order', () => {
+  // Radar held the payment before the shop recorded it: its event found no order
+  it('holds the order when the review opened before the payment was recorded', async () => {
+    const buyer = await createUser({ name: 'Anna Koval' });
+    userIds.push(buyer.id);
+    const product = await createProduct({ price: 10, stock: 10 });
+    products.push(product);
+    const orderId = await placeOrder(app, csrf, buyer, product, 'waiting', 1);
+    const sessionId = await openPaymentPage(app, csrf, buyer, orderId);
+    const { paymentId, event } = await payPage(sessionId);
+    const review = await opened(paymentId);
+    expect(review.res.json()).toEqual({ received: true, skipped: 'NOT_AN_ORDER' });
+    takeLogs({ msg: 'stripe event was skipped' });
+    const mails = watchMail();
+
+    expect((await deliver(app, event)).statusCode).toBe(200);
+
+    expect(await holdsOf(orderId)).toEqual([
+      { reason: 'payment_review', since: expect.any(String), ref: review.id },
+    ]);
+    expect(checkMailsTo(mails, buyer.email)).toHaveLength(1);
+    expect(await paymentCheckOf(buyer, orderId)).toBe(true);
+  });
+
+  it('lets the order go when the review closed before its opening came, and holds nothing for the opening told again', async () => {
+    const order = await paidOrder();
+    const id = openReview(order.paymentId);
+    const opening = await stripeEvent('review.opened', id);
+    closeReview(id, 'approved');
+    const mails = watchMail();
+
+    await told('review.closed', id);
+    expect((await deliver(app, opening)).statusCode).toBe(200);
+
+    expect(await holdsOf(order.orderId)).toEqual([]);
+    expect(checkMailsTo(mails, order.buyer.email)).toEqual([]);
+    expect(await paymentCheckOf(order.buyer, order.orderId)).toBe(false);
   });
 });

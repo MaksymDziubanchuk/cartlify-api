@@ -366,6 +366,23 @@ function renderBlock(
   }
 }
 
+// The faults of a mail that are the stream's, not of one campaign: a setting of the server every mail
+// is made with (the address of the shop, the links of the subscription, the pages of the shop) is
+// missing or broken, the same for every reader. Any other fault of the making is the campaign's: its
+// content or the products of its start
+const STREAM_FAULTS = new Set([
+  'WEB_ORIGIN_REQUIRED',
+  'NEWSLETTER_PAGE_LINK_INVALID',
+  'MANAGE_URL_REQUIRED',
+  'UNSUBSCRIBE_URL_INVALID',
+]);
+
+export const isCampaignStreamFault = (err: unknown): boolean => {
+  const reason =
+    err instanceof InternalError ? (err.details as { reason?: unknown } | undefined)?.reason : null;
+  return typeof reason === 'string' && STREAM_FAULTS.has(reason);
+};
+
 // The mail of a campaign for a reader of the language `locale`: the subject and the preview of that
 // language, the html and the plain text, the headers of the one-click unsubscribe, and what was wrong or
 // left out (the warnings, by block). A language the campaign has no subject in is an error
@@ -381,8 +398,9 @@ export function renderCampaignMail(args: CampaignMailArgs): CampaignMail {
 
   const manageUrl = args.manageUrl?.trim() || '';
   const unsubscribeUrl = args.unsubscribeUrl?.trim() || '';
-  if (!manageUrl) throw new Error('MANAGE_URL_REQUIRED');
-  if (!HEADER_URL.test(unsubscribeUrl)) throw new Error('UNSUBSCRIBE_URL_INVALID');
+  if (!manageUrl) throw new InternalError({ reason: 'MANAGE_URL_REQUIRED' });
+  if (!HEADER_URL.test(unsubscribeUrl))
+    throw new InternalError({ reason: 'UNSUBSCRIBE_URL_INVALID' });
 
   const origin = args.origin === undefined ? webOrigin : args.origin;
   if (!origin) throw new InternalError({ reason: 'WEB_ORIGIN_REQUIRED' });
