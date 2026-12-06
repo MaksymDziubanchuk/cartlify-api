@@ -54,6 +54,7 @@ Cartlify/
 │   └── tools/                  # test database build, the apply of the migrations and the scripts to dev or prod (npm run db:apply), structure snapshot (the reference of the structure), anonymized copy of prod for dev, demo data
 ├── prisma/                     # Prisma schema and migrations (tables only)
 ├── src/
+│   ├── assets/fonts/           # the fonts of the PDF documents (Noto Sans, OFL-1.1)
 │   ├── config/                 # env and service configs, the shop settings module, i18next (src/locales/*.json)
 │   ├── locales/                # one dictionary file per language the server answers in (en.json, uk.json, es.json)
 │   ├── db/                     # Prisma client and transactions, DB actor context, admin log and system log writers, whom the system works for and the links to the return log, names of variants, expired stock, cost of the last delivery
@@ -68,7 +69,9 @@ Cartlify/
 │   │   ├── files/              # cloudinary/
 │   │   ├── ai/                 # openai/
 │   │   ├── captcha/            # turnstile/
-│   │   └── identity/           # google/, github/, linkedin/
+│   │   ├── identity/           # google/, github/, linkedin/
+│   │   ├── tax/                # own/: the tax of a cart by the rules root wrote
+│   │   └── receipts/           # fiskaly/, none/: the fiscal receipt of a document
 │   ├── redis/                  # Redis client and keys
 │   ├── routes/api/
 │   │   ├── auth/
@@ -94,6 +97,7 @@ Cartlify/
 │   │   └── legal/
 │   ├── schemas/                # shared AJV schemas and DTO schemas
 │   ├── services/               # cross-module services
+│   │   ├── documents/          # the PDF of an invoice or a credit note, drawn from the row the database keeps
 │   │   └── email/templates/    # mails as .html and .txt files with {{marks}}: auth/, newsletters/, orders/, returns/, users/
 │   ├── types/                  # DTOs and shared TypeScript types
 │   ├── utils/                  # JWT, the avatar of an account, app errors
