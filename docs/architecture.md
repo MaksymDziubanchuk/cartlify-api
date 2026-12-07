@@ -13,7 +13,7 @@ Cartlify was built to demonstrate backend engineering decisions that are relevan
 - real-time support chat with guest/user/admin flows
 - AI-assisted product and support conversations with fallback behavior
 - shop data root changes without a deploy (a table with versions, not environment variables) and mails, the chat bot and the payment page that answer in the customer's own language, through a shared dictionary (i18next)
-- every outside service (payments, delivery, mail, files, AI, captcha, login with an account elsewhere) behind an interface of its kind, so a provider is replaced or joined by another without touching the rest of the app ([providers](providers.md))
+- every outside service (payments, delivery, taxes, fiscal receipts, mail, files, AI, captcha, login with an account elsewhere) behind an interface of its kind, so a provider is replaced or joined by another without touching the rest of the app ([providers](providers.md))
 - documented REST API surface through Swagger/OpenAPI
 - API design that can later support SSR, GraphQL, and additional real-time features
 
@@ -59,7 +59,7 @@ Cartlify/
 │   ├── locales/                # one dictionary file per language the server answers in (en.json, uk.json, es.json)
 │   ├── db/                     # Prisma client and transactions, DB actor context, admin log and system log writers, whom the system works for and the links to the return log, names of variants, expired stock, cost of the last delivery
 │   ├── helpers/                # shared helpers / normalizers (fields of variants, characteristics, parties, the filter by characteristics, locale)
-│   ├── jobs/                   # commands run on a schedule, not by a request: the pass of the newsletters (npm run newsletter:run)
+│   ├── jobs/                   # commands run on a schedule, not by a request: the pass of the newsletters (npm run newsletter:run) and the cleanup of the journals by their terms (npm run journals:cleanup)
 │   ├── middlewares/            # auth, RBAC, logging, error handling, id validation
 │   ├── plugins/                # Fastify plugins, including Swagger/OpenAPI registration
 │   ├── providers/              # the outside services, a folder for each kind and in it one for each provider (see providers.md)
