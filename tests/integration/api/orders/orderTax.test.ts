@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/globals';
+import { seenItemsTotal } from '../../../helpers/orders.js';
 
 import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
@@ -112,7 +113,7 @@ const options = (buyer: TestUser, country: string) =>
     payload: { address: ADDRESS[country] },
   });
 
-const confirm = (
+const confirm = async (
   buyer: TestUser,
   orderId: number,
   country: string | null,
@@ -125,6 +126,7 @@ const confirm = (
     headers: withCsrf(csrf, accessCookie(buyer)),
     payload: {
       orderId,
+      expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
       expectedDeliveryPrice,
       delivery: {
         method: country ? 'manual' : 'pickup',
@@ -260,6 +262,32 @@ describe('the refusals of the confirmation', () => {
     expect(listed.tax.refusal).toEqual({ code: 'TAX_SALES_STOPPED' });
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({ errorCode: 'TAX_SALES_STOPPED' });
+  });
+
+  // no rate in force is no tax of 0 (docs/architecture.md): the page and the confirmation name the
+  // country whose record root completes
+  it('refuses a sale to a country with no rate in force yet, with the country', async () => {
+    shop();
+    setShopCountries([
+      UA,
+      testCountry('DE', {
+        rule: 'recipient',
+        registered: true,
+        taxNumber: 'DE123456789',
+        taxNumberLabel: { en: 'USt-IdNr.' },
+        taxNumberKind: 'other',
+        deliveryVat: 'main',
+        rates: [{ group: null, rate: 19, from: '2099-01-01T00:00:00.000Z' }],
+      }),
+    ]);
+    const { buyer, orderId } = await cartOf(10, 1);
+
+    const listed = manualOf((await options(buyer, 'DE')).json());
+    const res = await confirm(buyer, orderId, 'DE', 5);
+
+    expect(listed.tax.refusal).toEqual({ code: 'TAX_RATE_MISSING', country: 'DE' });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ errorCode: 'TAX_RATE_MISSING', details: { country: 'DE' } });
   });
 
   it('refuses a total above the largest one of the shop, with the sum', async () => {

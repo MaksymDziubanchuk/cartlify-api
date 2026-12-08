@@ -1,4 +1,5 @@
-import { shopSettings } from '@config/shopSettings.js';
+import env from '@config/env.js';
+import { shopSettings, vatPayerChangeWaits } from '@config/shopSettings.js';
 import {
   noteTaxRefusal,
   quoteOrder,
@@ -11,6 +12,7 @@ import {
 import { shopCountry } from '@config/shopCountries.js';
 import { Prisma } from '@prisma/client';
 import { tx, isRetryableTxError } from '@db/client.js';
+import { failureOf } from '@helpers/failureOf.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import {
   assertAcceptedForOrder,
@@ -41,6 +43,7 @@ import {
   writeDeliveryOfCart,
 } from './helpers/confirmDelivery.helper.js';
 import {
+  confirmItemsTotal,
   readItemsToConfirm,
   refuseConfirmation,
   unavailableOf,
@@ -48,6 +51,7 @@ import {
 } from './helpers/confirmRefusals.helper.js';
 
 import type { DeliveryWriteData } from './helpers/confirmOrder.helper.js';
+import type { FastifyBaseLogger } from 'fastify';
 import type { ConfirmCurrentOrderDto, OrderResponseDto } from 'types/dto/orders.dto.js';
 
 // What the order costs the buyer now, and by which rules, or the refusal of its total or its tax.
@@ -66,6 +70,7 @@ async function priceConfirmation(
     sent: DeliveryWriteData | null;
     carrier: CarrierPrice | null;
   },
+  log: FastifyBaseLogger,
 ) {
   const { orderId, items, sent, carrier } = order;
 
@@ -113,12 +118,49 @@ async function priceConfirmation(
   // the tax of a country where the shop is not registered, and the largest total of the shop
   const refusal = refusalOf(quote, totalCents / 100);
   if (refusal) {
-    // root is told of the sales a threshold stopped and of the parcels refused
-    if (method) await noteTaxRefusal(quote, method, country);
+    // root is told of the sales a threshold stopped and of the parcels refused; a note that could
+    // not be written changes nothing of the refusal the buyer gets (item 12 of the last round of the
+    // logic): it is logged
+    if (method) {
+      try {
+        await noteTaxRefusal(quote, method, country);
+      } catch (err) {
+        log.error(
+          { ...failureOf(err), orderId, country, code: refusal.errorCode },
+          'the tax refusal of a confirmation was not noted for root',
+        );
+      }
+    }
     throw refusal;
   }
 
   return { method, country, quote, carrierPrice };
+}
+
+// a buyer holds the units of a few orders at once, never the stock of the shop: the orders that
+// wait for their payment are counted under a lock of the buyer, so two confirmations at the same
+// moment count each other; the order confirmed now is not one of them (ORDER_WAITING_LIMIT)
+async function assertWaitingRoom(
+  db: Prisma.TransactionClient,
+  userId: number,
+  orderId: number,
+): Promise<void> {
+  await db.$executeRaw`select pg_advisory_xact_lock(hashtext(${`cartlify.waiting_orders:${userId}`}))`;
+  const waiting = await db.order.count({
+    where: { userId, status: 'waiting', id: { not: orderId } },
+  });
+  if (waiting >= env.LIMIT_WAITING_ORDERS_PER_USER) {
+    throw new ConflictError('ORDER_WAITING_LIMIT', { limit: env.LIMIT_WAITING_ORDERS_PER_USER });
+  }
+}
+
+// whether root blocked the account: the own row, read as the person
+async function isBlocked(userId: number): Promise<boolean> {
+  return tx(async (db) => {
+    await setUserContext(db, { userId, role: 'USER' });
+    const row = await db.user.findUnique({ where: { id: userId }, select: { blockedAt: true } });
+    return row?.blockedAt != null;
+  });
 }
 
 export async function confirmOrder({
@@ -126,11 +168,15 @@ export async function confirmOrder({
   actorRole,
   orderId,
   delivery,
+  expectedItemsTotal,
   expectedDeliveryPrice,
   invoice,
   log,
 }: ConfirmCurrentOrderDto): Promise<OrderResponseDto> {
   if (actorRole !== 'USER') throw new ForbiddenError('FORBIDDEN_ROLE');
+  // a blocked buyer places no new order (decision 17 of the check of the logic): an access token
+  // still alive for some minutes does not open the way
+  if (await isBlocked(Number(actorId))) throw new ForbiddenError('ACCOUNT_BLOCKED');
 
   // check the delivery before anything is written; a delivery that is not sent leaves the one the
   // order already has
@@ -138,6 +184,9 @@ export async function confirmOrder({
 
   // refuse early so nothing is confirmed in db while redis is down
   assertRedisReady();
+
+  // the order at the prices of now, its sum the one the page showed (its read keeps nothing)
+  await confirmItemsTotal(actorId, Number(orderId), expectedItemsTotal);
 
   const { carrier, checked } = await checkDeliveryOfCart(
     actorId,
@@ -151,6 +200,14 @@ export async function confirmOrder({
       async (db) => {
         await setUserContext(db, { userId: actorId, role: actorRole });
         await db.$executeRawUnsafe(`SET LOCAL lock_timeout = '1500ms'`);
+        // the data of the shop the confirmation fixes (the tax of the shop itself) is not written
+        // meanwhile, and a write that counts the orders waiting for their payment sees this one.
+        // While a change of the tax of the shop waits for those orders, no order is confirmed: its
+        // tax would be fixed by the rule about to end (decision 4 of the final check of the logic)
+        await db.$executeRaw`select pg_advisory_xact_lock_shared(hashtext('cartlify.shop_settings'))`;
+        if (await vatPayerChangeWaits()) throw new ConflictError('SHOP_VAT_CHANGE_PENDING');
+
+        await assertWaitingRoom(db, Number(actorId), Number(orderId));
 
         // only a customer who accepted the versions of the terms and of the contract in force
         // confirms an order; the order keeps them for the mail after the payment
@@ -170,12 +227,16 @@ export async function confirmOrder({
           throw new ConflictError('ORDER_ITEMS_UNAVAILABLE', { items: unavailable });
         }
 
-        const { method, country, quote, carrierPrice } = await priceConfirmation(db, {
-          orderId: Number(orderId),
-          items,
-          sent: deliveryData,
-          carrier,
-        });
+        const { method, country, quote, carrierPrice } = await priceConfirmation(
+          db,
+          {
+            orderId: Number(orderId),
+            items,
+            sent: deliveryData,
+            carrier,
+          },
+          log,
+        );
 
         // confirm in db; the order holds its units reservationMinutes (15 unless root set one)
         // and its delivery is priced by the rule of the zone of its country

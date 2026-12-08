@@ -594,6 +594,8 @@ export interface DeleteProductByIdDto {
 
 export interface DeleteProductByIdResponseDto {
   message: string;
+  // the orders that wait for their payment with a variant of it
+  waitingOrderIds: number[];
 }
 
 // CREATE REVIEW
@@ -645,13 +647,14 @@ export interface DeleteProductReviewResponseDto {
 
 // SALES OF MANY VARIANTS: a sale for each variant (or for all the variants of a product), or one
 // sale for the variants of the products of a category
-export type ProductSalesItemDto = { sale: ProductSaleDto } & (
+// a sale null takes the sale off
+export type ProductSalesItemDto = { sale: ProductSaleDto | null } & (
   { variantId: number; productId?: never } | { productId: ProductId; variantId?: never }
 );
 
 export type ProductSalesBodyDto =
   | { items: ProductSalesItemDto[] }
-  | { categoryId: CategoryId; branch?: boolean; sale: ProductSaleDto };
+  | { categoryId: CategoryId; branch?: boolean; sale: ProductSaleDto | null };
 
 export type SetProductSalesDto = ProductSalesBodyDto & { actorId: UserId; actorRole: Role };
 
@@ -756,6 +759,8 @@ export interface DeliveryItemBodyDto {
 }
 
 export interface DeliveryBodyDto {
+  // an id the client gives the delivery once, before the first try: a repeat takes in nothing
+  deliveryId?: string;
   source: StockSourceName;
   supplier?: string;
   document?: string;
@@ -815,6 +820,8 @@ export interface WriteOffItemBodyDto {
 }
 
 export interface WriteOffBodyDto {
+  // an id the client gives the write-off once, before the first try: a repeat writes off nothing
+  writeOffId?: string;
   reason: WriteOffReason;
   note?: string;
   items: WriteOffItemBodyDto[];
@@ -829,7 +836,8 @@ export interface WriteOffStockDto extends Omit<WriteOffBodyDto, 'items'> {
 export interface WriteOffTakenDto {
   batchId: number;
   quantity: number;
-  unitCost: number;
+  // null for an admin without the right of the money
+  unitCost: number | null;
 }
 
 export interface WriteOffStockResponseDto {

@@ -24,6 +24,13 @@ import {
   stockLinesOf,
 } from '../../../helpers/returns.js';
 import { markVariantDeleted } from '../../../helpers/variants.js';
+import {
+  resetShopCountries,
+  setShopCountries,
+  testCountry,
+} from '../../../helpers/shopCountries.js';
+import { resetShopSettings, setShopSettings } from '../../../helpers/shopSettings.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 
 // GET /api/admin/reports/accounting: what the shop sold in a period and what it cost, the returns
 // that took money back, what came in and what was written off, and the stock. The money is read
@@ -76,7 +83,7 @@ const utcDay = (offsetDays = 0) =>
   new Date(Date.now() + offsetDays * 86_400_000).toISOString().slice(0, 10);
 
 const NOTHING = { units: 0, value: 0 };
-const NO_RETURNS = { units: 0, revenue: 0, cost: 0 };
+const NO_RETURNS = { units: 0, revenue: 0, tax: 0, cost: 0 };
 const NO_KINDS = {
   withdrawal: NO_RETURNS,
   refused: NO_RETURNS,
@@ -100,6 +107,8 @@ beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
   admin = await newUser({ role: 'ADMIN' });
+  // the money of the shop is for an admin root allowed to handle the money (decision 21)
+  await giveMoneyRight((await newUser({ role: 'ROOT' })).id, admin.id);
 });
 
 afterAll(async () => {
@@ -129,10 +138,17 @@ describe('GET /api/admin/reports/accounting', () => {
     const ofProducts = await reportOf([product], startedAt);
 
     expect(whole.json().delivery).toEqual({
-      income: { orders: 0, revenue: 0 },
-      refunded: { orders: 0, revenue: 0 },
+      income: { orders: 0, revenue: 0, tax: 0 },
+      refunded: { orders: 0, revenue: 0, tax: 0 },
       shipping: { sends: 0, cost: 0, withoutCost: 0 },
-      returnShipping: { sends: 0, cost: 0, withoutCost: 0, deducted: 0, reimbursed: 0 },
+      returnShipping: {
+        sends: 0,
+        cost: 0,
+        withoutCost: 0,
+        deducted: 0,
+        deductedTax: 0,
+        reimbursed: 0,
+      },
       corrections: 0,
       result: 0,
     });
@@ -147,8 +163,9 @@ describe('GET /api/admin/reports/accounting', () => {
         result: 0,
       },
       latePayments: { received: 0, refunded: 0, result: 0 },
-      compensations: { given: 0, result: 0 },
-      received: { buyers: 0, carriers: 0, result: 0 },
+      compensations: { given: 0, tax: 0, result: 0 },
+      decidedTax: 0,
+      received: { buyers: 0, carriers: 0, corrections: 0, result: 0 },
     });
     expect(whole.json().summary.expenses).toMatchObject({ otherRefunds: 0 });
     for (const res of [some, variants, category, ofProducts]) {
@@ -172,13 +189,20 @@ describe('GET /api/admin/reports/accounting', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({
       currency: 'eur',
-      sales: { orders: 1, units: 4, revenue: 40, cost: 9, margin: 31 },
-      returns: { orders: 0, units: 0, revenue: 0, cost: 0, byKind: NO_KINDS },
-      net: { units: 4, revenue: 40, cost: 9, margin: 31, marginPercent: 77.5 },
+      sales: { orders: 1, units: 4, revenue: 40, tax: 0, cost: 9, margin: 31 },
+      returns: { orders: 0, units: 0, revenue: 0, tax: 0, cost: 0, byKind: NO_KINDS },
+      net: { units: 4, revenue: 40, tax: 0, cost: 9, margin: 31, marginPercent: 77.5 },
       // a report of some products: no delivery, the totals are of the items
       summary: {
         income: { items: 40, delivery: null, total: 40 },
-        expenses: { costOfGoods: 9, writeOffs: 0, shipping: null, otherRefunds: null, total: 9 },
+        expenses: {
+          costOfGoods: 9,
+          writeOffs: 0,
+          shipping: null,
+          otherRefunds: null,
+          paymentFees: null,
+          total: 9,
+        },
         margin: { items: 31, delivery: null, total: 31 },
       },
       // what is left: 4 of the batch at 3 (8 came in at 3 and 2 at 5, 4 went out)
@@ -190,6 +214,47 @@ describe('GET /api/admin/reports/accounting', () => {
         onTheWayBack: NOTHING,
       },
     });
+  });
+
+  // the revenue and the margin of a shop that takes the tax are without it: the tax is the state's,
+  // given apart (the VAT report counts it, docs/taxes.md)
+  it('counts the revenue and the margin without the tax, and gives the tax apart', async () => {
+    setShopSettings({
+      vatPayer: true,
+      sellerCountry: 'UA',
+      sellerTaxId: 'UA1234567890',
+      sellerTaxIdLabel: { en: 'IPN' },
+    });
+    setShopCountries([
+      testCountry('UA', {
+        rule: 'seller',
+        deliveryVat: 'main',
+        rates: [{ group: null, rate: 20, from: null }],
+      }),
+    ]);
+    try {
+      const startedAt = Date.now();
+      // 12 with the tax of 20 %: 10 and the tax of 2 a unit
+      const product = await newProduct(12);
+      await receiveBatch(product.id, { quantity: 5, unitCost: 4 });
+      const orderId = await placeOrder(app, csrf, await newUser(), product, 'paid', 2);
+      const sold = (await reportOf([product], startedAt)).json();
+      await cancelAndRefund(admin.id, orderId);
+      const whole = (await reportOf([product], startedAt)).json();
+
+      expect(sold).toMatchObject({
+        sales: { units: 2, revenue: 20, tax: 4, cost: 8, margin: 12 },
+        net: { revenue: 20, tax: 4, margin: 12, marginPercent: 60 },
+        summary: { income: { items: 20, total: 20 }, margin: { items: 12, total: 12 } },
+      });
+      expect(whole).toMatchObject({
+        returns: { units: 2, revenue: 20, tax: 4, cost: 8 },
+        net: { revenue: 0, tax: 0, margin: 0 },
+      });
+    } finally {
+      resetShopSettings();
+      resetShopCountries();
+    }
   });
 
   it('counts an order of several products once, and only the products asked for', async () => {
@@ -206,8 +271,22 @@ describe('GET /api/admin/reports/accounting', () => {
     const one = await reportOf([asked], startedAt);
     const both = await reportOf([asked, notAsked], startedAt);
 
-    expect(one.json().sales).toEqual({ orders: 1, units: 2, revenue: 20, cost: 8, margin: 12 });
-    expect(both.json().sales).toEqual({ orders: 1, units: 3, revenue: 40, cost: 23, margin: 17 });
+    expect(one.json().sales).toEqual({
+      orders: 1,
+      units: 2,
+      revenue: 20,
+      tax: 0,
+      cost: 8,
+      margin: 12,
+    });
+    expect(both.json().sales).toEqual({
+      orders: 1,
+      units: 3,
+      revenue: 40,
+      tax: 0,
+      cost: 23,
+      margin: 17,
+    });
   });
 
   // the order keeps the time it was paid and its sale stays in that period whatever happens to it
@@ -237,7 +316,7 @@ describe('GET /api/admin/reports/accounting', () => {
     const whole = await reportOf([product], startedAt);
 
     expect(beforeCancel.json()).toMatchObject({
-      sales: { orders: 1, units: 2, revenue: 20, cost: 8, margin: 12 },
+      sales: { orders: 1, units: 2, revenue: 20, tax: 0, cost: 8, margin: 12 },
       summary: { income: { items: 20, total: 20 }, margin: { total: 12 } },
     });
     // the period of the payment is the same after the cancel: nothing of it changed
@@ -246,17 +325,17 @@ describe('GET /api/admin/reports/accounting', () => {
 
     // the period of the return has the return and no sale
     expect(ofReturn.json()).toMatchObject({
-      sales: { orders: 0, units: 0, revenue: 0, cost: 0, margin: 0 },
-      returns: { orders: 1, units: 2, revenue: 20, cost: 8 },
-      net: { units: -2, revenue: -20, cost: -8, margin: -12 },
+      sales: { orders: 0, units: 0, revenue: 0, tax: 0, cost: 0, margin: 0 },
+      returns: { orders: 1, units: 2, revenue: 20, tax: 0, cost: 8 },
+      net: { units: -2, revenue: -20, tax: 0, cost: -8, margin: -12 },
       summary: { income: { items: -20, total: -20 }, margin: { total: -12 } },
     });
 
     // both together: the net is nothing, the units went back into their batch
     expect(whole.json()).toMatchObject({
-      sales: { orders: 1, units: 2, revenue: 20, cost: 8, margin: 12 },
-      returns: { orders: 1, units: 2, revenue: 20, cost: 8 },
-      net: { units: 0, revenue: 0, cost: 0, margin: 0, marginPercent: null },
+      sales: { orders: 1, units: 2, revenue: 20, tax: 0, cost: 8, margin: 12 },
+      returns: { orders: 1, units: 2, revenue: 20, tax: 0, cost: 8 },
+      net: { units: 0, revenue: 0, tax: 0, cost: 0, margin: 0, marginPercent: null },
       summary: { income: { items: 0, total: 0 }, expenses: { costOfGoods: 0 } },
     });
     expect(whole.json().stock).toEqual({
@@ -282,8 +361,9 @@ describe('GET /api/admin/reports/accounting', () => {
       orders: 1,
       units: 3,
       revenue: 30,
+      tax: 0,
       cost: 12,
-      byKind: { ...NO_KINDS, shop_cancel: { units: 3, revenue: 30, cost: 12 } },
+      byKind: { ...NO_KINDS, shop_cancel: { units: 3, revenue: 30, tax: 0, cost: 12 } },
     });
   });
 
@@ -316,7 +396,7 @@ describe('GET /api/admin/reports/accounting', () => {
 
     expect(res.json().returns.byKind).toEqual({
       ...NO_KINDS,
-      withdrawal: { units: 1, revenue: 10, cost: 4 },
+      withdrawal: { units: 1, revenue: 10, tax: 0, cost: 4 },
     });
   });
 
@@ -331,9 +411,9 @@ describe('GET /api/admin/reports/accounting', () => {
     const res = await reportOf([product], startedAt);
 
     expect(res.json()).toMatchObject({
-      sales: { orders: 1, units: 2, revenue: 20, cost: 4 },
-      returns: { orders: 0, units: 0, revenue: 0, cost: 0 },
-      net: { units: 2, revenue: 20, cost: 4, margin: 16 },
+      sales: { orders: 1, units: 2, revenue: 20, tax: 0, cost: 4 },
+      returns: { orders: 0, units: 0, revenue: 0, tax: 0, cost: 0 },
+      net: { units: 2, revenue: 20, tax: 0, cost: 4, margin: 16 },
     });
     expect(res.json().stock).toMatchObject({
       received: { units: 6, value: 12 },
@@ -352,8 +432,15 @@ describe('GET /api/admin/reports/accounting', () => {
     const res = await reportOf([product], startedAt);
 
     expect(res.json().summary).toEqual({
-      income: { items: 20, delivery: null, total: 20 },
-      expenses: { costOfGoods: 8, writeOffs: 4, shipping: null, otherRefunds: null, total: 12 },
+      income: { items: 20, delivery: null, total: 20, afterFees: null },
+      expenses: {
+        costOfGoods: 8,
+        writeOffs: 4,
+        shipping: null,
+        otherRefunds: null,
+        paymentFees: null,
+        total: 12,
+      },
       margin: { items: 12, delivery: null, total: 8 },
     });
   });
@@ -369,8 +456,8 @@ describe('GET /api/admin/reports/accounting', () => {
     const fromPayment = await query(paidAt!, new Date(paidAt!.getTime() + 60_000));
     const untilPayment = await query(new Date(paidAt!.getTime() - 60_000), paidAt!);
 
-    expect(fromPayment.json().sales).toMatchObject({ orders: 1, revenue: 10 });
-    expect(untilPayment.json().sales).toMatchObject({ orders: 0, revenue: 0 });
+    expect(fromPayment.json().sales).toMatchObject({ orders: 1, revenue: 10, tax: 0 });
+    expect(untilPayment.json().sales).toMatchObject({ orders: 0, revenue: 0, tax: 0 });
   });
 
   it('counts what came in by source at its cost', async () => {
@@ -433,12 +520,19 @@ describe('GET /api/admin/reports/accounting', () => {
     expect(res.json()).toEqual({
       period: { from, to },
       currency: 'eur',
-      sales: { orders: 0, units: 0, revenue: 0, cost: 0, margin: 0 },
-      returns: { orders: 0, units: 0, revenue: 0, cost: 0, byKind: NO_KINDS },
-      net: { units: 0, revenue: 0, cost: 0, margin: 0, marginPercent: null },
+      sales: { orders: 0, units: 0, revenue: 0, tax: 0, cost: 0, margin: 0 },
+      returns: { orders: 0, units: 0, revenue: 0, tax: 0, cost: 0, byKind: NO_KINDS },
+      net: { units: 0, revenue: 0, tax: 0, cost: 0, margin: 0, marginPercent: null },
       summary: {
-        income: { items: 0, delivery: null, total: 0 },
-        expenses: { costOfGoods: 0, writeOffs: 0, shipping: null, otherRefunds: null, total: 0 },
+        income: { items: 0, delivery: null, total: 0, afterFees: null },
+        expenses: {
+          costOfGoods: 0,
+          writeOffs: 0,
+          shipping: null,
+          otherRefunds: null,
+          paymentFees: null,
+          total: 0,
+        },
         margin: { items: 0, delivery: null, total: 0 },
       },
       purchases: {
@@ -518,7 +612,7 @@ describe('GET /api/admin/reports/accounting', () => {
       const other = await ofVariants(startedAt, [second.id]);
 
       expect(whole.json()).toMatchObject({
-        sales: { orders: 2, units: 3, revenue: 45, cost: 14, margin: 31 },
+        sales: { orders: 2, units: 3, revenue: 45, tax: 0, cost: 14, margin: 31 },
         purchases: { units: 8, value: 38 },
         writeOffs: { units: 1, value: 6 },
         // what is left: 3 at 4 and 1 at 6
@@ -526,14 +620,14 @@ describe('GET /api/admin/reports/accounting', () => {
         delivery: null,
       });
       expect(first.json()).toMatchObject({
-        sales: { orders: 1, units: 2, revenue: 20, cost: 8, margin: 12 },
+        sales: { orders: 1, units: 2, revenue: 20, tax: 0, cost: 8, margin: 12 },
         purchases: { units: 5, value: 20 },
         writeOffs: { units: 0, value: 0 },
         stock: { closing: { units: 3, value: 12 } },
         delivery: null,
       });
       expect(other.json()).toMatchObject({
-        sales: { orders: 1, units: 1, revenue: 25, cost: 6, margin: 19 },
+        sales: { orders: 1, units: 1, revenue: 25, tax: 0, cost: 6, margin: 19 },
         purchases: { units: 3, value: 18 },
         writeOffs: { units: 1, value: 6 },
         stock: { closing: { units: 1, value: 6 } },
@@ -602,8 +696,20 @@ describe('GET /api/admin/reports/accounting', () => {
       const first = await ofVariants(startedAt, [product.variantId]);
       const other = await ofVariants(startedAt, [second.id]);
 
-      expect(first.json().returns).toMatchObject({ orders: 0, units: 0, revenue: 0, cost: 0 });
-      expect(other.json().returns).toMatchObject({ orders: 1, units: 2, revenue: 50, cost: 6 });
+      expect(first.json().returns).toMatchObject({
+        orders: 0,
+        units: 0,
+        revenue: 0,
+        tax: 0,
+        cost: 0,
+      });
+      expect(other.json().returns).toMatchObject({
+        orders: 1,
+        units: 2,
+        revenue: 50,
+        tax: 0,
+        cost: 6,
+      });
       expect(other.json().stock).toMatchObject({ closing: { units: 2, value: 6 } });
     });
   });
@@ -827,25 +933,25 @@ describe('GET /api/admin/reports/accounting: the periods of the stock, the goods
     expect(refundedAt.getTime()).toBeLessThan(goodsAt.getTime());
     // the sale: three units at 10, cost 4 each
     expect(sold.json()).toMatchObject({
-      sales: { units: 3, revenue: 30, cost: 12 },
-      returns: { units: 0, revenue: 0, cost: 0 },
+      sales: { units: 3, revenue: 30, tax: 0, cost: 12 },
+      returns: { units: 0, revenue: 0, tax: 0, cost: 0 },
     });
     // the money went back: 20 less, and the units are not in yet, so no cost comes back
     expect(refunded.json()).toMatchObject({
-      sales: { units: 0, revenue: 0, cost: 0 },
-      returns: { units: 2, revenue: 20, cost: 0 },
-      net: { units: -2, revenue: -20, cost: 0, margin: -20 },
+      sales: { units: 0, revenue: 0, tax: 0, cost: 0 },
+      returns: { units: 2, revenue: 20, tax: 0, cost: 0 },
+      net: { units: -2, revenue: -20, tax: 0, cost: 0, margin: -20 },
     });
     // the units came in: the cost comes back, with no money in this period
     expect(inGoods.json()).toMatchObject({
-      returns: { units: 0, revenue: 0, cost: 8 },
-      net: { units: 0, revenue: 0, cost: -8, margin: 8 },
+      returns: { units: 0, revenue: 0, tax: 0, cost: 8 },
+      net: { units: 0, revenue: 0, tax: 0, cost: -8, margin: 8 },
       stock: { received: { units: 2, value: 8 } },
     });
     // all of it: 1 unit kept, 10 earned, 4 spent
     expect(whole.json()).toMatchObject({
-      returns: { units: 2, revenue: 20, cost: 8 },
-      net: { units: 1, revenue: 10, cost: 4, margin: 6 },
+      returns: { units: 2, revenue: 20, tax: 0, cost: 8 },
+      net: { units: 1, revenue: 10, tax: 0, cost: 4, margin: 6 },
     });
   });
 
@@ -875,12 +981,12 @@ describe('GET /api/admin/reports/accounting: the periods of the stock, the goods
     const whole = await ofProduct(product, start, end);
 
     // the money of both units and the cost of the first one that came in
-    expect(money.json().returns).toMatchObject({ units: 2, revenue: 20, cost: 4 });
+    expect(money.json().returns).toMatchObject({ units: 2, revenue: 20, tax: 0, cost: 4 });
     // the second unit came in later: its cost, no money
-    expect(later.json().returns).toMatchObject({ units: 0, revenue: 0, cost: 4 });
+    expect(later.json().returns).toMatchObject({ units: 0, revenue: 0, tax: 0, cost: 4 });
     expect(whole.json()).toMatchObject({
-      returns: { units: 2, revenue: 20, cost: 8 },
-      net: { units: 1, revenue: 10, cost: 4, margin: 6 },
+      returns: { units: 2, revenue: 20, tax: 0, cost: 8 },
+      net: { units: 1, revenue: 10, tax: 0, cost: 4, margin: 6 },
       stock: { closing: { units: 4, value: 16 } },
     });
   });
@@ -926,7 +1032,7 @@ describe('GET /api/admin/reports/accounting: the periods of the stock, the goods
       units: 2,
       revenue: 20,
       cost: 8,
-      byKind: { shop_cancel: { units: 2, revenue: 20, cost: 8 } },
+      byKind: { shop_cancel: { units: 2, revenue: 20, tax: 0, cost: 8 } },
     });
     // the period of the transfer is the same after the money went another way
     expect((await ofTransfer()).json()).toEqual(beforeOutside.json());
@@ -936,15 +1042,21 @@ describe('GET /api/admin/reports/accounting: the periods of the stock, the goods
         units: -2,
         revenue: -20,
         cost: -8,
-        byKind: { shop_cancel: { units: -2, revenue: -20, cost: -8 } },
+        byKind: { shop_cancel: { units: -2, revenue: -20, tax: 0, cost: -8 } },
       },
-      net: { units: 2, revenue: 20, cost: 8, margin: 12 },
+      net: { units: 2, revenue: 20, tax: 0, cost: 8, margin: 12 },
     });
-    expect(ofOutside.json().returns).toMatchObject({ orders: 1, units: 2, revenue: 20, cost: 8 });
+    expect(ofOutside.json().returns).toMatchObject({
+      orders: 1,
+      units: 2,
+      revenue: 20,
+      tax: 0,
+      cost: 8,
+    });
     expect(whole.json()).toMatchObject({
-      sales: { units: 2, revenue: 20, cost: 8 },
-      returns: { orders: 1, units: 2, revenue: 20, cost: 8 },
-      net: { units: 0, revenue: 0, cost: 0, margin: 0 },
+      sales: { units: 2, revenue: 20, tax: 0, cost: 8 },
+      returns: { orders: 1, units: 2, revenue: 20, tax: 0, cost: 8 },
+      net: { units: 0, revenue: 0, tax: 0, cost: 0, margin: 0 },
     });
   });
 });

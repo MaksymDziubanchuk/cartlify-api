@@ -56,12 +56,23 @@ const PRISMA_TX_TIMEOUT_MS = 5_000;
 const isTransactionExpired = (err: unknown) =>
   err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2028';
 
+// the reason of a transaction prisma could not start in its maxWait
+export const TRANSACTION_NOT_STARTED = 'TRANSACTION_NOT_STARTED';
+
+// the answer a read made inside the transaction it undoes: carried out by a throw, the only way
+// prisma rolls an interactive transaction back
+class UndoneRead<T> {
+  constructor(readonly value: T) {}
+}
+
 // A transaction whose time runs out is rolled back by prisma, and a nested write still on its way
 // runs the rest of its statements outside it, with no context: rls refuses them (42501), or prisma
 // says the transaction expired (P2028). Whatever comes of it, the database was too busy for the
-// request: RESOURCE_BUSY, the client repeats it (tx() does not, it would only run out again). An
-// error of the app itself stays as it is; a failure of the server after the time ran out is the
-// time too. Every transaction of the app goes through here, the ones of tx() too
+// request: RESOURCE_BUSY, the client repeats it (tx() repeats only a transaction that never started,
+// TRANSACTION_NOT_STARTED: one whose time ran out would only run out again). An error of the app
+// itself stays as it is, and so does the answer of a read undoneTx undoes (every query of it ran in
+// the transaction); a failure of the server after the time ran out is the time too. Every
+// transaction of the app goes through here, the ones of tx() too
 function guardTransactionTime(client: PrismaClient): void {
   const run = client.$transaction.bind(client) as (
     arg: unknown,
@@ -80,7 +91,7 @@ function guardTransactionTime(client: PrismaClient): void {
       startedAt = Date.now();
       return fn(db);
     }, opts).catch((err: unknown) => {
-      if (isAppError(err) && err.statusCode !== 500) throw err;
+      if ((isAppError(err) && err.statusCode !== 500) || err instanceof UndoneRead) throw err;
 
       const ranOut =
         isTransactionExpired(err) || (startedAt !== null && Date.now() - startedAt >= timeout);
@@ -88,7 +99,9 @@ function guardTransactionTime(client: PrismaClient): void {
 
       throw new ResourceBusyError(
         {
-          reason: 'TRANSACTION_TIME_RAN_OUT',
+          // not started: no connection, or no BEGIN, within maxWait; nothing of it ran, tx() runs it
+          // again
+          reason: startedAt === null ? TRANSACTION_NOT_STARTED : 'TRANSACTION_TIME_RAN_OUT',
           timeoutMs: timeout,
           pgCode: getPgCode(err),
           prismaCode: err instanceof Prisma.PrismaClientKnownRequestError ? err.code : undefined,
@@ -106,6 +119,9 @@ guardTransactionTime(prisma);
 
 type TxOptions = {
   maxRetries?: number;
+  // a write of a row another request made at the same time (a double click: both found none and
+  // both insert it) is tried again too, once the other committed: the next attempt finds the row
+  retryUniqueViolation?: boolean;
   isolationLevel?: Prisma.TransactionIsolationLevel;
   maxWait?: number;
   timeout?: number;
@@ -160,6 +176,16 @@ export function isRetryableTxError(err: unknown): boolean {
   return pg === '55P03' || pg === '57014' || pg === '40P01' || pg === '40001';
 }
 
+// the options of a transaction that writes a row of a kind one person has one of (a review, a
+// vote): a double click tries it again once the other request committed
+export const RETRY_UNIQUE_RACE = { retryUniqueViolation: true } as const;
+
+// a unique key the row would break, from a prisma write or from raw sql
+export function isUniqueViolation(err: unknown): boolean {
+  if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') return true;
+  return getPgCode(err) === '23505';
+}
+
 function buildTxOptions(opts: TxOptions): TxOptions | undefined {
   const txOpts: TxOptions = {};
 
@@ -180,16 +206,30 @@ export async function tx<T>(
   let attempt = 0;
 
   while (true) {
+    // whether the work of this attempt began: a transaction that did not start ran nothing
+    let ran = false;
+    const work = (db: Prisma.TransactionClient) => {
+      ran = true;
+      return fn(db);
+    };
+
     try {
-      return txOpts ? await prisma.$transaction(fn, txOpts) : await prisma.$transaction(fn);
+      return txOpts ? await prisma.$transaction(work, txOpts) : await prisma.$transaction(work);
     } catch (err) {
-      if (!isRetryableTxError(err)) throw err;
+      const uniqueRace = opts.retryUniqueViolation === true && isUniqueViolation(err);
+      // no connection or no BEGIN within maxWait (guardTransactionTime): tried again as a busy lock is
+      const notStarted =
+        !ran &&
+        isAppError(err) &&
+        (err.details as { reason?: unknown } | undefined)?.reason === TRANSACTION_NOT_STARTED;
+      if (!isRetryableTxError(err) && !uniqueRace && !notStarted) throw err;
 
       if (attempt >= maxRetries) {
         throw new ResourceBusyError(
           {
             attempts: attempt + 1,
             maxRetries,
+            ...(notStarted ? { reason: TRANSACTION_NOT_STARTED } : {}),
             pgCode: getPgCode(err),
             prismaCode: err instanceof Prisma.PrismaClientKnownRequestError ? err.code : undefined,
           },
@@ -202,4 +242,23 @@ export async function tx<T>(
       attempt += 1;
     }
   }
+}
+
+// A read that has to work on the state the data would be in after a change, without the change:
+// a GET of a cart shows it at the prices of now and without the items a buyer does not see, and
+// writes none of it (the confirmation brings the cart there itself). `fn` may change rows; every
+// change goes with the transaction, its answer comes back. The retries and the refusals are tx()'s
+export async function undoneTx<T>(
+  fn: (db: Prisma.TransactionClient) => Promise<T>,
+  opts: TxOptions = {},
+): Promise<T> {
+  try {
+    await tx(async (db) => {
+      throw new UndoneRead(await fn(db));
+    }, opts);
+  } catch (err) {
+    if (err instanceof UndoneRead) return err.value as T;
+    throw err;
+  }
+  throw new Error('undoneTx: the transaction ended without its answer');
 }

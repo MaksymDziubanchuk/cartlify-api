@@ -10,7 +10,10 @@ import { BadRequestError } from '@utils/errors.js';
 // wait). A server without a provider makes no receipts: no moment. `current` is the moment the
 // shop has now
 export function checkReceiptSettings(
-  values: Pick<ShopSettingsValues, 'receiptMoment' | 'invoiceMode' | 'sellerCountry'>,
+  values: Pick<
+    ShopSettingsValues,
+    'receiptMoment' | 'invoiceMode' | 'sellerCountry' | 'maxOrderTotal'
+  >,
   provider: ReceiptProvider,
   current: ShopSettingsValues['receiptMoment'],
 ): void {
@@ -29,6 +32,12 @@ export function checkReceiptSettings(
   const moment = provider.fixedMoment();
   if (moment && values.receiptMoment !== moment) {
     throw new BadRequestError('RECEIPT_MOMENT_FIXED', { moment });
+  }
+  // a receipt the provider cannot make for a larger total: the confirmation refuses one above
+  // maxOrderTotal, so the shop writes it within the limit
+  const limit = provider.simplifiedLimit();
+  if (limit !== null && (values.maxOrderTotal === null || values.maxOrderTotal > limit)) {
+    throw new BadRequestError('RECEIPT_MAX_ORDER_TOTAL_REQUIRED', { limit });
   }
   const sellers = provider.sellerCountries();
   if (sellers && !sellers.includes(values.sellerCountry ?? '')) {

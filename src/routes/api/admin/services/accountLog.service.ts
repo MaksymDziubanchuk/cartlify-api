@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 
 import { ACCOUNT_EVENTS } from '@config/journalEvents.js';
-import { HIDDEN_ID, hiddenAccount, hiddenText } from '@helpers/rootHidden.js';
+import { hiddenAccount, hiddenText } from '@helpers/rootHidden.js';
 
 import {
   type ColumnFilter,
@@ -28,8 +28,9 @@ import type { Role } from 'types/user.js';
 // account (a login and how, a failed one, a logout, the sessions, the password, the second step),
 // from which address and browser; the failed logins of an hour on unknown emails are one line
 // without an account. A person reads their own lines in their export; this is the journal of the
-// shop. An admin sees the same lines as root with the same filters, and not who root is: in the
-// lines of root the account, the email, the address and the browser are hidden (the role stays)
+// shop. An admin sees the same lines as root with the same filters, but none of root (when root
+// logs in is not told, decision 2 of the fourth check); what an admin may not see of root is hidden
+// in a line all the same, should one reach it
 
 export type AccountLogArgs = JournalArgs & {
   // the values of the filters of the other columns, by their names
@@ -107,13 +108,16 @@ const ACCOUNT_DEF: JournalDef<LoginRow, LoginItem> = {
 
     return {
       id: row.id,
-      createdAt: row.createdAt.toISOString(),
-      userId: row.userId === null ? null : hide ? HIDDEN_ID : (row.userId as UserId),
+      createdAt: hide ? null : row.createdAt.toISOString(),
+      userId: row.userId === null ? null : (row.userId as UserId),
       user:
         account === null
           ? null
           : hide
-            ? { ...hiddenAccount(row.userName, row.email ?? ''), deleted: row.userDeleted === true }
+            ? {
+                ...hiddenAccount(row.userId!, row.userName, row.email ?? ''),
+                deleted: row.userDeleted === true,
+              }
             : {
                 id: row.userId as UserId,
                 name: row.userName,
@@ -134,7 +138,9 @@ const ACCOUNT_DEF: JournalDef<LoginRow, LoginItem> = {
   },
   csv: {
     id: [{ header: 'id', kind: 'number', value: (row) => row.id as number }],
-    createdAt: [{ header: 'createdAt', kind: 'text', value: (row) => row.createdAt as string }],
+    createdAt: [
+      { header: 'createdAt', kind: 'text', value: (row) => row.createdAt as string | null },
+    ],
     userId: [{ header: 'userId', kind: 'number', value: (row) => row.userId as number | null }],
     user: [
       {
@@ -201,17 +207,19 @@ function filtersOf(args: AccountLogArgs): Prisma.Sql[] {
 
   parts.push(...columnFiltersSql(ACCOUNT_DEF, ACCOUNT_FILTERS, args.filterValues, args.actorRole));
   // a filter of a person picks none of the lines of root for an admin (journal.helper.ts)
-  parts.push(
-    ...rootNotPickedSql(
-      args.actorRole,
-      args.userId !== undefined || args.roles !== undefined || args.email !== undefined,
-      ACCOUNT_DEF.rootLine!,
-    ),
-  );
+  parts.push(...rootNotPickedSql(args.actorRole, args.email !== undefined, ACCOUNT_DEF.rootLine!));
+  // the lines of root are no lines for an admin at all (decision 2 of the fourth check): a line
+  // without its time would still stand between the lines with theirs (a wrong code, a logout told
+  // when root came in). A line of no account (login.failed_unknown: no role, no person) is no line
+  // of root: NULL is not root
+  if (args.actorRole !== 'ROOT') {
+    parts.push(Prisma.sql`NOT COALESCE(${ACCOUNT_DEF.rootLine!}, false)`);
+  }
   return parts;
 }
 
 export const listAccountLog = (args: AccountLogArgs) =>
   listJournal(ACCOUNT_DEF, args, filtersOf(args)) as Promise<GetAdminAccountLogResponseDto>;
 
-export const accountLogCsv = (args: AccountLogArgs) => journalCsv(ACCOUNT_DEF, args, filtersOf(args));
+export const accountLogCsv = (args: AccountLogArgs) =>
+  journalCsv(ACCOUNT_DEF, args, filtersOf(args));

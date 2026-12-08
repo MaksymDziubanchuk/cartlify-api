@@ -17,7 +17,8 @@ import {
   type TestProduct,
   type TestUser,
 } from '../../../helpers/factories.js';
-import { placeOrder } from '../../../helpers/orders.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
+import { deliverByHand, placeOrder, recordSend } from '../../../helpers/orders.js';
 import { moveClock } from '../../../helpers/payments.js';
 import { returnFlows } from '../../../helpers/returnFlows.js';
 import { beginReturnRefund, failReturnRefund, refundReturn } from '../../../helpers/returns.js';
@@ -64,7 +65,13 @@ const newUser = async (opts: Parameters<typeof createUser>[0] = {}) => {
 
 // the buyer of a scenario, and the admin who reads the alerts
 const newBuyer = () => newUser({ name: 'Anna Koval' });
-const newAdmin = () => newUser({ role: 'ADMIN' });
+// the lists of the refunds and of the disputes are money of the whole shop: the admin who reads
+// them here has the right of the money (an admin without it: api/admin/financeAccess.test.ts)
+const newAdmin = async () => {
+  const user = await newUser({ role: 'ADMIN', money: false });
+  await giveMoneyRight(root.id, user.id);
+  return user;
+};
 
 const flows = returnFlows({ app: () => app, csrf: () => csrf, admin: () => admin });
 const { shippedOrder, adminStatement, setGoods, cardOf, confirmProof, post } = flows;
@@ -72,8 +79,8 @@ const { shippedOrder, adminStatement, setGoods, cardOf, confirmProof, post } = f
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
-  admin = await newUser({ role: 'ADMIN' });
   root = await newUser({ role: 'ROOT' });
+  admin = await newAdmin();
   product = await createProduct({ price: 10, stock: 500 });
 });
 
@@ -124,8 +131,9 @@ const alertsOf = async (actor: TestUser, query = '') => {
   return res.json() as Alerts;
 };
 
+// the one kind, as a page that shows one alert asks for it: the other kinds are not counted
 const alertOf = async (actor: TestUser, kind: string) =>
-  (await alertsOf(actor)).alerts.find((alert) => alert.kind === kind)!;
+  (await alertsOf(actor, `?kinds=${kind}`)).alerts.find((alert) => alert.kind === kind)!;
 
 const setThreshold = async (actor: TestUser, kind: string, value: unknown) =>
   change(actor, 'PUT', `/api/admin/alerts/subscriptions/${kind}/threshold`, { value });
@@ -296,19 +304,24 @@ const DAYS_PARAMETER = {
 
 describe('the new kinds in GET /api/admin/alerts', () => {
   it('puts the kinds of the statements after the money and the kind of the tracking after the cost of the send', async () => {
-    const { alerts, total } = await alertsOf(await newAdmin());
+    // the kinds of an admin without the right of the money (the transfers of the statements are
+    // among the kinds of the money, after the late refunds: alertsLateRefunds.test.ts)
+    const { alerts, total } = await alertsOf(await newUser({ role: 'ADMIN', money: false }));
     const kinds = alerts.map((alert) => alert.kind);
+    const money = (await alertsOf(await newAdmin())).alerts.map((alert) => alert.kind);
 
     expect(kinds.indexOf('shipped_without_tracking')).toBe(
       kinds.indexOf('shipped_without_cost') + 1,
     );
-    expect(kinds.indexOf('return_refunds_failed')).toBe(
-      kinds.indexOf('return_refunds_in_transit') + 1,
+    expect(money.indexOf('return_refunds_failed')).toBe(
+      money.indexOf('return_refunds_in_transit') + 1,
     );
-    expect(kinds.slice(kinds.indexOf('disputes_lost'))).toEqual([
-      'disputes_lost',
+    expect(kinds.slice(kinds.indexOf('chats_waiting'))).toEqual([
+      'chats_waiting',
       ...NEW_KINDS,
+      'buyer_mails_bounced',
       'worker_stalled',
+      'automation_failed',
       'delivery_provider_down',
       'shop_settings_incomplete',
       'shop_locale_missing',
@@ -381,10 +394,12 @@ describe('the new kinds in GET /api/admin/alerts', () => {
     }
     expect(kinds.slice(kinds.indexOf('admin_actions'))).toEqual([
       'admin_actions',
+      'shop_mails_bouncing',
       'tax_threshold_near',
       'tax_threshold_passed',
       'tax_threshold_dropped',
       'tax_sales_stopped',
+      'tax_vat_change_pending',
       'tax_parcel_limit_refusals',
       'tax_rate_soon',
       'tax_threshold_period_ended',
@@ -402,12 +417,13 @@ describe('the subscriptions to the new kinds', () => {
   it.each(Object.keys(DEFAULT_DAYS))(
     'has %s not followed and without a number, from 1 to 365 days, until the admin writes one',
     async (kind) => {
-      const fresh = await createUser({ role: 'ADMIN' });
+      const fresh = await createUser({ role: 'ADMIN', money: false });
       userIds.push(fresh.id);
 
       expect(await itemOf(fresh, kind)).toEqual({
         kind,
         subscribed: false,
+        mail: 'none',
         threshold: { value: null, min: 1, max: 365, unit: 'days', window: null },
       });
     },
@@ -419,6 +435,7 @@ describe('the subscriptions to the new kinds', () => {
       expect(await itemOf(await newAdmin(), kind)).toEqual({
         kind,
         subscribed: false,
+        mail: 'none',
         threshold: null,
       });
     },
@@ -516,10 +533,7 @@ describe('shipped_without_tracking', () => {
   // an order paid and sent by an admin with a send (a carrier, and a number when it is given)
   async function sent(buyer: TestUser, shipment: Record<string, unknown>) {
     const orderId = await placeOrder(app, csrf, buyer, product, 'paid');
-    const res = await change(admin, 'PATCH', `/api/orders/${orderId}/status`, {
-      status: 'shipped',
-      shipments: [shipment],
-    });
+    const res = await recordSend(app, csrf, admin, orderId, [shipment]);
     expect(res.statusCode).toBe(200);
     return { orderId, shipmentId: res.json().shipments[0].id as number };
   }
@@ -559,43 +573,16 @@ describe('shipped_without_tracking', () => {
     await expectListed(someone, 'shipped_without_tracking', buyer, [], [order.orderId]);
   });
 
-  it('counts only an order that is shipped now, with the send that is on its way', async () => {
+  it('counts only an order that is shipped now', async () => {
     const someone = await newAdmin();
     const buyer = await newBuyer();
     // sent without a number, then delivered: not shipped any more
     const delivered = await sent(buyer, { carrier: 'DHL' });
-    const done = await change(admin, 'PATCH', `/api/orders/${delivered.orderId}/status`, {
-      status: 'delivered',
-    });
+    const done = await deliverByHand(app, csrf, admin, delivered.orderId);
     expect(done.statusCode).toBe(200);
-    // sent without a number, taken back and sent again with one: the send taken back does not count
-    const again = await sent(buyer, { carrier: 'DHL' });
-    const back = await change(admin, 'PATCH', `/api/orders/${again.orderId}/status`, {
-      status: 'paid',
-      keepShippingCost: false,
-    });
-    expect(back.statusCode).toBe(200);
-    const resent = await change(admin, 'PATCH', `/api/orders/${again.orderId}/status`, {
-      status: 'shipped',
-      shipments: [{ carrier: 'UPS', trackingNumber: 'C3' }],
-    });
-    expect(resent.statusCode).toBe(200);
-    // sent without a number and taken back, not sent again
-    const taken = await sent(buyer, { carrier: 'DHL' });
-    const takenBack = await change(admin, 'PATCH', `/api/orders/${taken.orderId}/status`, {
-      status: 'paid',
-      keepShippingCost: false,
-    });
-    expect(takenBack.statusCode).toBe(200);
     runClock(10 * DAY);
 
-    await expectCases(
-      someone,
-      'shipped_without_tracking',
-      buyer,
-      [],
-      [delivered.orderId, again.orderId, taken.orderId],
-    );
+    await expectCases(someone, 'shipped_without_tracking', buyer, [], [delivered.orderId]);
   });
 
   it('counts with the threshold the admin sets, and names its days in the list', async () => {
@@ -753,13 +740,16 @@ describe('return_refunds_in_transit', () => {
   const kind = 'return_refunds_in_transit';
 
   it('has a threshold of days from 1 to 365, none until the admin writes one', async () => {
-    const fresh = await createUser({ role: 'ADMIN' });
+    // an admin with the right of the money (a kind of the money) who wrote no number yet
+    const fresh = await createUser({ role: 'ADMIN', money: false });
     userIds.push(fresh.id);
+    await giveMoneyRight(root.id, fresh.id);
     const res = await get(fresh, '/api/admin/alerts/subscriptions');
 
     expect((res.json().items as Array<{ kind: string }>).find((one) => one.kind === kind)).toEqual({
       kind,
       subscribed: false,
+      mail: 'none',
       threshold: { value: null, min: 1, max: 365, unit: 'days', window: null },
     });
   });
@@ -960,6 +950,26 @@ describe('returns_proof_waiting', () => {
 describe('returns_goods_not_sent', () => {
   const kind = 'returns_goods_not_sent';
   const days = DEFAULT_DAYS.returns_goods_not_sent;
+
+  // a statement of the form without the code: its person is told to send nothing until an admin
+  // accepts it, so its days start with the acceptance (decision 4 of the check of the logic)
+  it('counts a statement of the form without the code from the moment an admin accepted it', async () => {
+    const someone = await newAdmin();
+    const buyer = await newBuyer();
+    const byHand = await fromForm(buyer, false);
+
+    runClock(days * DAY + HOUR);
+    await expectCases(someone, kind, buyer, [], [byHand]);
+
+    runClock(0);
+    await flows.acceptStatement(byHand);
+
+    runClock(days * DAY - HOUR);
+    await expectListed(someone, kind, buyer, [], [byHand]);
+
+    runClock(days * DAY + HOUR);
+    await expectListed(someone, kind, buyer, [byHand], []);
+  });
 
   it('counts the open statements whose goods are expected and whose buyer told nothing of the parcel, stated more than the days ago', async () => {
     const someone = await newAdmin();

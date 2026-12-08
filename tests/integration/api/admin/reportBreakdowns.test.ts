@@ -21,6 +21,7 @@ import {
 import { orderRowOf, placeOrder } from '../../../helpers/orders.js';
 import { cancelAndRefund } from '../../../helpers/returns.js';
 import { markVariantDeleted } from '../../../helpers/variants.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 
 // GET /api/admin/reports/accounting/products, /categories and /timeline: the money of a period by
 // product (a row is a product, the money of its variants added up; the breakdown by variant is
@@ -70,18 +71,18 @@ const period = () => ({
   to: new Date(Date.now() + 60_000).toISOString(),
 });
 
-const NO_SALES = { units: 0, revenue: 0, cost: 0, margin: 0 };
-const NO_RETURNS = { units: 0, revenue: 0, cost: 0 };
-const NO_NET = { units: 0, revenue: 0, cost: 0, margin: 0, marginPercent: null };
+const NO_SALES = { units: 0, revenue: 0, tax: 0, cost: 0, margin: 0 };
+const NO_RETURNS = { units: 0, revenue: 0, tax: 0, cost: 0 };
+const NO_NET = { units: 0, revenue: 0, tax: 0, cost: 0, margin: 0, marginPercent: null };
 const NOTHING = { units: 0, value: 0 };
 
 // the order of alpha that was cancelled is a sale of the period it was paid in, whole; its return is
 // in the period the money went back in, and the net is the sales less the returns. The units that
 // came back are in the stock again: they came in (received) and went out with the sale (left)
 const ALPHA = {
-  sales: { units: 5, revenue: 50, cost: 10, margin: 40, marginPercent: 80 },
-  returns: { units: 2, revenue: 20, cost: 4 },
-  net: { units: 3, revenue: 30, cost: 6, margin: 24, marginPercent: 80 },
+  sales: { units: 5, revenue: 50, tax: 0, cost: 10, margin: 40, marginPercent: 80 },
+  returns: { units: 2, revenue: 20, tax: 0, cost: 4 },
+  net: { units: 3, revenue: 30, tax: 0, cost: 6, margin: 24, marginPercent: 80 },
   writeOffs: { units: 1, value: 2 },
   afterWriteOffs: { margin: 22, marginPercent: 73.33 },
   purchases: { units: 10, value: 20 },
@@ -94,9 +95,9 @@ const ALPHA = {
   },
 };
 const BETA = {
-  sales: { units: 2, revenue: 40, cost: 10, margin: 30, marginPercent: 75 },
+  sales: { units: 2, revenue: 40, tax: 0, cost: 10, margin: 30, marginPercent: 75 },
   returns: NO_RETURNS,
-  net: { units: 2, revenue: 40, cost: 10, margin: 30, marginPercent: 75 },
+  net: { units: 2, revenue: 40, tax: 0, cost: 10, margin: 30, marginPercent: 75 },
   writeOffs: NOTHING,
   afterWriteOffs: { margin: 30, marginPercent: 75 },
   purchases: { units: 5, value: 25 },
@@ -126,9 +127,9 @@ const ZETA = {
 
 // the branch of top: alpha, beta, zeta
 const TREE = {
-  sales: { units: 7, revenue: 90, cost: 20, margin: 70, marginPercent: 77.78 },
-  returns: { units: 2, revenue: 20, cost: 4 },
-  net: { units: 5, revenue: 70, cost: 16, margin: 54, marginPercent: 77.14 },
+  sales: { units: 7, revenue: 90, tax: 0, cost: 20, margin: 70, marginPercent: 77.78 },
+  returns: { units: 2, revenue: 20, tax: 0, cost: 4 },
+  net: { units: 5, revenue: 70, tax: 0, cost: 16, margin: 54, marginPercent: 77.14 },
   writeOffs: { units: 1, value: 2 },
   afterWriteOffs: { margin: 52, marginPercent: 74.29 },
   purchases: { units: 17, value: 48 },
@@ -145,6 +146,8 @@ beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
   admin = await newUser({ role: 'ADMIN' });
+  // the money of the shop is for an admin root allowed to handle the money (decision 21)
+  await giveMoneyRight((await newUser({ role: 'ROOT' })).id, admin.id);
   startedAt = Date.now();
 
   top = await createCategory({ name: `Report top ${tag}` });
@@ -340,9 +343,9 @@ describe('GET /api/admin/reports/accounting/products', () => {
 
     expect(res.json().items).toHaveLength(1);
     expect(res.json().items[0]).toMatchObject({
-      sales: { units: 2, revenue: 20, cost: 4, margin: 16, marginPercent: 80 },
+      sales: { units: 2, revenue: 20, tax: 0, cost: 4, margin: 16, marginPercent: 80 },
       returns: NO_RETURNS,
-      net: { units: 2, revenue: 20, cost: 4, margin: 16, marginPercent: 80 },
+      net: { units: 2, revenue: 20, tax: 0, cost: 4, margin: 16, marginPercent: 80 },
       stock: {
         opening: NOTHING,
         received: { units: 6, value: 12 },
@@ -353,7 +356,7 @@ describe('GET /api/admin/reports/accounting/products', () => {
     });
     expect(res.json().totals).toMatchObject({
       returns: NO_RETURNS,
-      net: { units: 2, revenue: 20, cost: 4, margin: 16 },
+      net: { units: 2, revenue: 20, tax: 0, cost: 4, margin: 16 },
     });
   });
 
@@ -376,9 +379,9 @@ describe('GET /api/admin/reports/accounting/products', () => {
       .split('\r\n');
     expect(lines[0]).toBe(
       'product_id,product_name,category,deleted,' +
-        'sold_units,sold_revenue,sold_cost,sold_margin,sold_margin_percent,' +
-        'returned_units,returned_revenue,returned_cost,' +
-        'net_units,net_revenue,net_cost,net_margin,net_margin_percent,' +
+        'sold_units,sold_revenue,sold_tax,sold_cost,sold_margin,sold_margin_percent,' +
+        'returned_units,returned_revenue,returned_tax,returned_cost,' +
+        'net_units,net_revenue,net_tax,net_cost,net_margin,net_margin_percent,' +
         'written_off_units,written_off_value,margin_after_write_offs,' +
         'margin_after_write_offs_percent,purchased_units,purchased_value,' +
         'stock_opening_units,stock_opening_value,stock_received_units,stock_received_value,' +
@@ -388,16 +391,16 @@ describe('GET /api/admin/reports/accounting/products', () => {
     // every product, not a page; the most revenue of the sales first
     expect(lines).toHaveLength(5);
     expect(lines[1]).toBe(
-      `${alpha.id},Alpha ${tag},${top.name},no,5,50.00,10.00,40.00,80.00,2,20.00,4.00,3,30.00,6.00,24.00,80.00,1,2.00,22.00,73.33,10,20.00,0,0.00,12,24.00,6,12.00,6,12.00,0,0.00`,
+      `${alpha.id},Alpha ${tag},${top.name},no,5,50.00,0.00,10.00,40.00,80.00,2,20.00,0.00,4.00,3,30.00,0.00,6.00,24.00,80.00,1,2.00,22.00,73.33,10,20.00,0,0.00,12,24.00,6,12.00,6,12.00,0,0.00`,
     );
     expect(lines[2]).toBe(
-      `${beta.id},Beta ${tag},${child.name},no,2,40.00,10.00,30.00,75.00,0,0.00,0.00,2,40.00,10.00,30.00,75.00,0,0.00,30.00,75.00,5,25.00,0,0.00,5,25.00,2,10.00,3,15.00,0,0.00`,
+      `${beta.id},Beta ${tag},${child.name},no,2,40.00,0.00,10.00,30.00,75.00,0,0.00,0.00,0.00,2,40.00,0.00,10.00,30.00,75.00,0,0.00,30.00,75.00,5,25.00,0,0.00,5,25.00,2,10.00,3,15.00,0,0.00`,
     );
     expect(lines[3]).toBe(
-      `${zeta.id},"Zeta, the ""quoted"" ${tag}",${child.name},no,0,0.00,0.00,0.00,,0,0.00,0.00,0,0.00,0.00,0.00,,0,0.00,0.00,,2,3.00,0,0.00,2,3.00,0,0.00,2,3.00,0,0.00`,
+      `${zeta.id},"Zeta, the ""quoted"" ${tag}",${child.name},no,0,0.00,0.00,0.00,0.00,,0,0.00,0.00,0.00,0,0.00,0.00,0.00,0.00,,0,0.00,0.00,,2,3.00,0,0.00,2,3.00,0,0.00,2,3.00,0,0.00`,
     );
     expect(lines[4]).toBe(
-      ',Total,,,7,90.00,20.00,70.00,77.78,2,20.00,4.00,5,70.00,16.00,54.00,77.14,1,2.00,52.00,74.29,17,48.00,0,0.00,19,52.00,8,22.00,11,30.00,0,0.00',
+      ',Total,,,7,90.00,0.00,20.00,70.00,77.78,2,20.00,0.00,4.00,5,70.00,0.00,16.00,54.00,77.14,1,2.00,52.00,74.29,17,48.00,0,0.00,19,52.00,8,22.00,11,30.00,0,0.00',
     );
   });
 
@@ -439,9 +442,9 @@ describe('GET /api/admin/reports/accounting/products', () => {
     }
 
     const SUM = {
-      sales: { units: 3, revenue: 50, cost: 9, margin: 41, marginPercent: 82 },
+      sales: { units: 3, revenue: 50, tax: 0, cost: 9, margin: 41, marginPercent: 82 },
       returns: NO_RETURNS,
-      net: { units: 3, revenue: 50, cost: 9, margin: 41, marginPercent: 82 },
+      net: { units: 3, revenue: 50, tax: 0, cost: 9, margin: 41, marginPercent: 82 },
       writeOffs: { units: 1, value: 5 },
       afterWriteOffs: { margin: 36, marginPercent: 72 },
       purchases: { units: 11, value: 35 },
@@ -481,9 +484,9 @@ describe('GET /api/admin/reports/accounting/products', () => {
 
       type UnitsValue = { units: number; value: number };
       const rows = variants.json().items as Array<{
-        sales: { units: number; revenue: number; cost: number };
-        returns: { units: number; revenue: number; cost: number };
-        net: { units: number; revenue: number; cost: number };
+        sales: { units: number; revenue: number; tax: number; cost: number };
+        returns: { units: number; revenue: number; tax: number; cost: number };
+        net: { units: number; revenue: number; tax: number; cost: number };
         writeOffs: UnitsValue;
         purchases: UnitsValue;
         stock: Record<'opening' | 'received' | 'left' | 'closing' | 'onTheWayBack', UnitsValue>;
@@ -640,7 +643,7 @@ describe('GET /api/admin/reports/accounting/products', () => {
         .split('\r\n');
       expect(lines).toHaveLength(3);
       expect(lines[1]).toBe(
-        `${product.id},${name},${category.name},no,3,50.00,9.00,41.00,82.00,0,0.00,0.00,3,50.00,9.00,41.00,82.00,1,5.00,36.00,72.00,11,35.00,0,0.00,11,35.00,4,14.00,7,21.00,0,0.00`,
+        `${product.id},${name},${category.name},no,3,50.00,0.00,9.00,41.00,82.00,0,0.00,0.00,0.00,3,50.00,0.00,9.00,41.00,82.00,1,5.00,36.00,72.00,11,35.00,0,0.00,11,35.00,4,14.00,7,21.00,0,0.00`,
       );
       expect(lines[2]!.startsWith(',Total,,,3,50.00,')).toBe(true);
     });
@@ -849,9 +852,9 @@ describe('GET /api/admin/reports/accounting/categories', () => {
       .split('\r\n');
     expect(lines[0]).toBe(
       'id,name,parent_id,' +
-        'sold_units,sold_revenue,sold_cost,sold_margin,sold_margin_percent,' +
-        'returned_units,returned_revenue,returned_cost,' +
-        'net_units,net_revenue,net_cost,net_margin,net_margin_percent,' +
+        'sold_units,sold_revenue,sold_tax,sold_cost,sold_margin,sold_margin_percent,' +
+        'returned_units,returned_revenue,returned_tax,returned_cost,' +
+        'net_units,net_revenue,net_tax,net_cost,net_margin,net_margin_percent,' +
         'written_off_units,written_off_value,margin_after_write_offs,' +
         'margin_after_write_offs_percent,purchased_units,purchased_value,' +
         'stock_opening_units,stock_opening_value,stock_received_units,stock_received_value,' +
@@ -860,7 +863,7 @@ describe('GET /api/admin/reports/accounting/categories', () => {
     );
     // beta and zeta: 7 came in (28), 2 sold at 20 (cost 10), 5 left (18)
     expect(lines[1]).toBe(
-      `${child.id},${child.name},${top.id},2,40.00,10.00,30.00,75.00,0,0.00,0.00,2,40.00,10.00,30.00,75.00,0,0.00,30.00,75.00,7,28.00,0,0.00,7,28.00,2,10.00,5,18.00,0,0.00`,
+      `${child.id},${child.name},${top.id},2,40.00,0.00,10.00,30.00,75.00,0,0.00,0.00,0.00,2,40.00,0.00,10.00,30.00,75.00,0,0.00,30.00,75.00,7,28.00,0,0.00,7,28.00,2,10.00,5,18.00,0,0.00`,
     );
     expect(lines).toHaveLength(2);
   });
@@ -915,10 +918,17 @@ describe('GET /api/admin/reports/accounting/timeline', () => {
     const some = await get('timeline', { ...query, productIds: String(alpha.id) });
 
     const nothing = {
-      income: { orders: 0, revenue: 0 },
-      refunded: { orders: 0, revenue: 0 },
+      income: { orders: 0, revenue: 0, tax: 0 },
+      refunded: { orders: 0, revenue: 0, tax: 0 },
       shipping: { sends: 0, cost: 0, withoutCost: 0 },
-      returnShipping: { sends: 0, cost: 0, withoutCost: 0, deducted: 0, reimbursed: 0 },
+      returnShipping: {
+        sends: 0,
+        cost: 0,
+        withoutCost: 0,
+        deducted: 0,
+        deductedTax: 0,
+        reimbursed: 0,
+      },
       corrections: 0,
       result: 0,
     };
@@ -941,8 +951,9 @@ describe('GET /api/admin/reports/accounting/timeline', () => {
         result: 0,
       },
       latePayments: { received: 0, refunded: 0, result: 0 },
-      compensations: { given: 0, result: 0 },
-      received: { buyers: 0, carriers: 0, result: 0 },
+      compensations: { given: 0, tax: 0, result: 0 },
+      decidedTax: 0,
+      received: { buyers: 0, carriers: 0, corrections: 0, result: 0 },
     };
     expect(whole.json().items.map((item: { payments: unknown }) => item.payments)).toEqual([
       none,
@@ -1052,9 +1063,9 @@ describe('GET /api/admin/reports/accounting/timeline', () => {
     const ofRefund = await stepAt(refundedAt);
 
     expect(ofPayment).toMatchObject({
-      sales: { units: 2, revenue: 20, cost: 8, margin: 12, marginPercent: 60 },
+      sales: { units: 2, revenue: 20, tax: 0, cost: 8, margin: 12, marginPercent: 60 },
       returns: NO_RETURNS,
-      net: { units: 2, revenue: 20, cost: 8, margin: 12, marginPercent: 60 },
+      net: { units: 2, revenue: 20, tax: 0, cost: 8, margin: 12, marginPercent: 60 },
       summary: {
         income: { items: 20, total: 20 },
         expenses: { costOfGoods: 8, total: 8 },
@@ -1063,8 +1074,8 @@ describe('GET /api/admin/reports/accounting/timeline', () => {
     });
     expect(ofRefund).toMatchObject({
       sales: { ...NO_SALES, marginPercent: null },
-      returns: { units: 2, revenue: 20, cost: 8 },
-      net: { units: -2, revenue: -20, cost: -8, margin: -12 },
+      returns: { units: 2, revenue: 20, tax: 0, cost: 8 },
+      net: { units: -2, revenue: -20, tax: 0, cost: -8, margin: -12 },
       afterWriteOffs: { margin: -12 },
       summary: {
         income: { items: -20, total: -20 },
@@ -1230,19 +1241,22 @@ describe('GET /api/admin/reports/accounting/timeline', () => {
       lines[0]!.endsWith(
         ',purchased_value,delivery_income,delivery_refunded,shipping_sends,shipping_cost,' +
           'shipping_sends_without_cost,return_shipping_sends,return_shipping_cost,' +
-          'return_shipping_sends_without_cost,return_shipping_deducted,return_shipping_reimbursed,' +
+          'return_shipping_sends_without_cost,return_shipping_deducted,return_shipping_deducted_tax,' +
+          'return_shipping_reimbursed,' +
           'delivery_result,dispute_withdrawn,dispute_reinstated,dispute_used,dispute_undecided,' +
           'dispute_result,hand_refunded,hand_compensations,hand_coverage,hand_undecided,hand_used,' +
-          'hand_result,late_received,late_refunded,late_result,compensations_given,received_buyers,' +
-          'received_carriers,income_items,income_delivery,income_total,' +
+          'hand_result,late_received,late_refunded,late_result,compensations_given,compensations_tax,' +
+          'decided_tax,received_buyers,' +
+          'received_carriers,received_corrections,income_items,income_delivery,income_total,' +
+          'income_after_fees,' +
           'expense_cost_of_goods,expense_write_offs,expense_shipping,expense_other_refunds,' +
-          'expense_total,margin_items,margin_delivery,margin_total',
+          'expense_payment_fees,expense_total,margin_items,margin_delivery,margin_total',
       ),
     ).toBe(true);
-    // the eleven of the delivery and the seventeen of the payments empty, the summary without its
-    // delivery, its sends and the other refunds
+    // the eleven of the delivery and the nineteen of the payments empty, the summary without its
+    // delivery, its sends, the other refunds and the fees
     expect(
-      lines[1]!.endsWith(',0.00' + ','.repeat(29) + '0.00,,0.00,0.00,0.00,,,0.00,0.00,,0.00'),
+      lines[1]!.endsWith(',0.00' + ','.repeat(33) + '0.00,,0.00,,0.00,0.00,,,,0.00,0.00,,0.00'),
     ).toBe(true);
   });
 
@@ -1258,10 +1272,13 @@ describe('GET /api/admin/reports/accounting/timeline', () => {
       .replace(/^\uFEFF/, '')
       .trimEnd()
       .split('\r\n');
-    // the delivery, the payments and the summary of a month long before the tests: all zeros
+    // the delivery, the payments and the summary (with the fees) of a month long before the tests: all
+    // zeros
     expect(
       lines[1]!.endsWith(
-        ',0.00,0.00,0,0.00,0,0,0.00,0,0.00,0.00,0.00' + ',0.00'.repeat(17) + ',0.00'.repeat(11),
+        ',0.00,0.00,0,0.00,0,0,0.00,0,0.00,0.00,0.00,0.00' +
+          ',0.00'.repeat(20) +
+          ',0.00'.repeat(13),
       ),
     ).toBe(true);
   });
@@ -1280,11 +1297,19 @@ describe('GET /api/admin/reports/accounting', () => {
     const own = await get('', { ...period(), categoryId: String(top.id), branch: 'false' });
 
     // three orders were paid, the cancelled one among them
-    expect(whole.json().sales).toEqual({ orders: 3, units: 7, revenue: 90, cost: 20, margin: 70 });
+    expect(whole.json().sales).toEqual({
+      orders: 3,
+      units: 7,
+      revenue: 90,
+      tax: 0,
+      cost: 20,
+      margin: 70,
+    });
     expect(whole.json().returns).toEqual({
       orders: 1,
       units: 2,
       revenue: 20,
+      tax: 0,
       cost: 4,
       byKind: {
         withdrawal: NO_RETURNS,
@@ -1293,19 +1318,33 @@ describe('GET /api/admin/reports/accounting', () => {
         wrong_item: NO_RETURNS,
         damaged: NO_RETURNS,
         goodwill: NO_RETURNS,
-        shop_cancel: { units: 2, revenue: 20, cost: 4 },
+        shop_cancel: { units: 2, revenue: 20, tax: 0, cost: 4 },
         not_delivered: NO_RETURNS,
         other: NO_RETURNS,
       },
     });
     expect(whole.json().net).toEqual(TREE.net);
     expect(whole.json().summary).toEqual({
-      income: { items: 70, delivery: null, total: 70 },
-      expenses: { costOfGoods: 16, writeOffs: 2, shipping: null, otherRefunds: null, total: 18 },
+      income: { items: 70, delivery: null, total: 70, afterFees: null },
+      expenses: {
+        costOfGoods: 16,
+        writeOffs: 2,
+        shipping: null,
+        otherRefunds: null,
+        paymentFees: null,
+        total: 18,
+      },
       margin: { items: 54, delivery: null, total: 52 },
     });
     expect(whole.json().stock).toEqual(TREE.stock);
-    expect(own.json().sales).toEqual({ orders: 2, units: 5, revenue: 50, cost: 10, margin: 40 });
+    expect(own.json().sales).toEqual({
+      orders: 2,
+      units: 5,
+      revenue: 50,
+      tax: 0,
+      cost: 10,
+      margin: 40,
+    });
     expect(own.json().net).toEqual(ALPHA.net);
     expect(own.json().stock).toEqual(ALPHA.stock);
   });

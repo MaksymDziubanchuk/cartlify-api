@@ -54,6 +54,40 @@ export async function itemsToSendOf(
     .filter((item) => item.units > 0);
 }
 
+// the units that travel no live parcel to the buyer holds yet (one not waiting for its void nor
+// voided): the parcels still to make for an order of a carrier, the send by hand still to record for a
+// manual one (an order made manual after the carrier took a parcel of it); an item none of whose
+// units are left is left out
+export async function itemsLeftToSendOf(
+  db: Prisma.TransactionClient,
+  orderId: number,
+): Promise<ItemToSend[]> {
+  const live = await db.orderShipment.findMany({
+    where: {
+      orderId,
+      returnId: null,
+      direction: 'to_buyer',
+      state: { notIn: ['void_pending', 'voided'] },
+    },
+    select: { id: true },
+  });
+  const boxes = live.length
+    ? await db.shipmentBox.findMany({
+        where: { shipmentId: { in: live.map((one) => one.id) } },
+        select: { items: true },
+      })
+    : [];
+  const packed = new Map<number, number>();
+  for (const box of boxes) {
+    for (const item of box.items as BoxItem[]) {
+      packed.set(item.orderItemId, (packed.get(item.orderItemId) ?? 0) + item.quantity);
+    }
+  }
+  return (await itemsToSendOf(db, orderId))
+    .map((item) => ({ ...item, units: item.units - (packed.get(item.orderItemId) ?? 0) }))
+    .filter((item) => item.units > 0);
+}
+
 // the most a box weighs and measures, as the database keeps it (db/06, shipment_boxes_size_chk)
 export const BOX_MAX_WEIGHT_GRAMS = 1_000_000;
 export const BOX_MAX_SIZE_MM = 10_000;

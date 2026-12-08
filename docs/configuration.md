@@ -14,13 +14,16 @@ NODE_ENV=development
 PORT=3000
 HOST=0.0.0.0
 # frontend address: mail links, oauth redirects and the only site CORS and the chat websocket let in
-# (for example https://shop.example.com; locally the frontend dev server). Without it there is no
-# frontend, in development as in production; only the tests fall back to http://localhost:3000
+# (for example https://shop.example.com; locally the frontend dev server). Required: the start stops
+# without it in development and production (every link of a mail is built on it); only the tests
+# fall back to http://localhost:3000
 WEB_ORIGIN=https://shop.example.com
 # address the API is reached on from outside (an https address in production, no path): the one-click unsubscribe of a newsletter mail (the header List-Unsubscribe) names it. Required in development and production, the start stops without it (only the tests may go without)
 API_ORIGIN=https://api.shop.example.com
 # domain the site lives on, without https:// (required in development and production, only the tests fall back to example.com): a deleted account gets an address on it
 SITE_DOMAIN=shop.example.com
+# the fewest days a privacy policy keeps the tax documents, the bound of the law (Spain: Código de Comercio, art. 30, 6 years); root publishes no policy below it. Required in development and production
+RETENTION_TAX_DOCUMENTS_MIN_DAYS=2190
 # the pages of the frontend on WEB_ORIGIN the server links to and sends the browser back to, a path from /;
 # the page of an order or of a product names it by {id}
 # the page a login with google, github or linkedin comes back to
@@ -45,6 +48,12 @@ WEB_PAGE_PRODUCT_REVIEWS=/products/{id}#reviews
 WEB_PAGE_PRODUCT=/products/{id}
 # the page of a category the cards of a newsletter mail link to ({id} once)
 WEB_PAGE_CATEGORY=/categories/{id}
+# the page the mails of the alerts of an admin or root open
+WEB_PAGE_ADMIN_ALERTS=/admin/alerts
+# the page the link to a new email of an account opens, with #token= (no # in the value)
+WEB_PAGE_EMAIL_CHANGE=/account/email/confirm
+# the page the link "this is not me" to the address before a change opens, with #token= (no # in the value)
+WEB_PAGE_EMAIL_UNDO=/account/email/undo
 # the page the button "Confirm the subscription" of the newsletter mail opens, with #token= (no # in the value)
 WEB_PAGE_NEWSLETTER_CONFIRM=/newsletter/confirm
 # the page the button "This is not me" of the same mail opens, with #token= (no # in the value)
@@ -95,6 +104,10 @@ LIMIT_CHECKOUT_PER_USER=10
 # the requests of a user in a minute that price the delivery of the cart, the confirmations too:
 # each may ask the delivery provider, whose account takes a few requests a second for the whole shop
 LIMIT_DELIVERY_PRICES_PER_USER=30
+# the orders of a buyer that wait for their payment at once, each holding its units for the
+# reservation: another confirmation is refused until one is paid, its payment cancelled or its
+# reservation over
+LIMIT_WAITING_ORDERS_PER_USER=3
 # the changes of the password of a user in 15 minutes
 LIMIT_PASSWORD_CHANGE_PER_USER=10
 # the exports of the data of a user in an hour
@@ -158,7 +171,7 @@ TAX_PROVIDER=own
 RECEIPT_PROVIDER=none
 
 # fiskaly, the receipts provider (see taxes.md): the key of the managed organization of the shop and
-# the environment of the key, test or live (test unless set)
+# the environment of the key, test or live (test unless set; another word stops the start)
 FISKALY_API_KEY=
 FISKALY_API_SECRET=
 FISKALY_ENVIRONMENT=test
@@ -199,10 +212,18 @@ CLOUDINARY_API_KEY=
 CLOUDINARY_API_SECRET=
 CLOUDINARY_URL=
 
-# SendGrid (the mails of the shop: the start does not stop without them, but no mail goes out, the
-# confirmation of an account, the orders and the returns included; set them on dev and prod)
+# SendGrid (the mails of the shop: the confirmation of an account, the orders, the returns). Both
+# are required: the start stops without one of them in development and production, only the tests
+# go without
 SENDGRID_API_KEY=
 EMAIL_FROM=
+# The Verification Key SendGrid shows for the Event Webhook of that account (the base64 of a DER
+# public key of the curve P-256; any other key stops the start), required in development and
+# production. Its webhook posts to the same address as the one of the newsletters
+# (/api/mail/sendgrid/webhook) the events Dropped, Bounced and Delivered: the mails of the
+# buyers that did not arrive are kept on their order or statement (docs/features.md). One account for
+# both streams (development only) has one webhook and one key: both settings take it
+SENDGRID_WEBHOOK_KEY=
 
 # The newsletters and the captcha: all of these are required, the start stops without them in
 # development and in production (the dev server is a copy of production); only the tests have values
@@ -221,7 +242,10 @@ NEWSLETTER_EMAIL_FROM=
 # The secret of the HMAC of the blocklist of the subscription form: base64 or base64url of 32 bytes
 # or more (for example `openssl rand -base64 48`). It must differ between the environments (dev and
 # prod each have their own) and from NEWSLETTER_LINK_SECRET, and it is never changed after the
-# launch: the blocked addresses would stop being found and the blocklist would stop blocking
+# launch: the blocked addresses would stop being found and the blocklist would stop blocking. The
+# same secret, under a purpose of its own, makes the hash a blocked account keeps of its address
+# (deleted or not), so that the address, written any way, opens no new account: a changed secret
+# silently opens every address closed so far
 NEWSLETTER_BLOCK_SECRET=
 # The secret that signs the tokens of the links of every newsletter: the link "Manage the subscription"
 # and the unsubscribe button (the header List-Unsubscribe), each with a mark of its own: base64 or

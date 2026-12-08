@@ -19,6 +19,7 @@ import { openPaymentPage, payPage } from '../../helpers/payments.js';
 import { deliveryHarness } from '../../helpers/providers.js';
 import { journeyOf, mailTo } from '../../helpers/returnJourney.js';
 import { resetShopSettings, setShopSettings } from '../../helpers/shopSettings.js';
+import { seenItemsTotal } from '../../helpers/orders.js';
 import { closeOpenSessions, deliver } from '../../helpers/stripe.js';
 
 import type { DeliveryEventKind } from '@providers/delivery/index.js';
@@ -112,11 +113,13 @@ async function buy(
 
   const confirmed = await j.post(buyer, '/api/orders/current/confirm', {
     orderId,
+    expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
     expectedDeliveryPrice: line.price,
     delivery: {
       method: line.method,
       ...recipient,
-      address,
+      // a pickup is collected at the shop: it has no address
+      ...(line.method === 'pickup' ? {} : { address }),
       ...(line.carrier ? { carrier: line.carrier } : {}),
     },
   });
@@ -176,11 +179,23 @@ async function inAlert(kind: string, orderId: number): Promise<boolean> {
   const { list } = (
     res.json().alerts as { kind: string; list: { path: string; query: Record<string, string> } }[]
   ).find((alert) => alert.kind === kind)!;
-  const page = await j.get(
-    admin,
-    `${list.path}?${new URLSearchParams({ ...list.query, q: String(orderId) })}`,
-  );
-  return (page.json().items as { id: number }[]).some((row) => row.id === orderId);
+  // a number is looked for in the postal codes and the tracking numbers too: the orders of other
+  // files may fill a page, so every page is read
+  let cursor: string | null = null;
+  do {
+    const query = new URLSearchParams({
+      ...list.query,
+      q: String(orderId),
+      ...(cursor ? { cursor } : {}),
+    });
+    const page = (await j.get(admin, `${list.path}?${query}`)).json() as {
+      items: { id: number }[];
+      nextCursor: string | null;
+    };
+    if (page.items.some((row) => row.id === orderId)) return true;
+    cursor = page.nextCursor;
+  } while (cursor);
+  return false;
 }
 
 const sized = (price: number) => createProduct({ price, stock: 5, ...SIZED });
@@ -234,7 +249,7 @@ describe('an order sent by a carrier', () => {
     ]);
   });
 
-  it('goes in two parcels the admin lays out: shipped once both are taken, the mail names both', async () => {
+  it('goes in two parcels the admin lays out: shipped once the first is taken, the mail names it', async () => {
     setShopSettings(CARRIER_SHOP);
     const mug = await sized(10);
     const lamp = await sized(30);
@@ -267,14 +282,18 @@ describe('an order sent by a carrier', () => {
     const parcels = made.json().order.shipments as Shipment[];
     expect(parcels).toHaveLength(2);
 
+    // the order is shipped with its first parcel taken, the mail names it (decision 6 of the
+    // final check of the logic); the second taken later sends no second mail
     await carrierTells('collected', parcels[0]!.id);
-    expect((await cardOf(orderId)).status).toBe('paid');
+    expect((await cardOf(orderId)).status).toBe('shipped');
+    const shipped = mailTo(mails, buyer.email, 'is shipped');
+    expect(shipped.text).toContain(parcels[0]!.trackingNumber!);
     await carrierTells('collected', parcels[1]!.id);
     expect((await cardOf(orderId)).status).toBe('shipped');
-
-    const shipped = mailTo(mails, buyer.email, 'is shipped');
-    for (const parcel of parcels) expect(shipped.text).toContain(parcel.trackingNumber!);
-    expect(shipped.text).toContain('Parcel 2');
+    expect(mails.filter((mail) => mail.subject.includes('is shipped'))).toHaveLength(1);
+    expect((await j.get(buyer, `/api/orders/${orderId}`)).json().delivery.shipments).toHaveLength(
+      2,
+    );
 
     for (const parcel of parcels) await carrierTells('delivered', parcel.id);
     expect((await cardOf(orderId)).status).toBe('delivered');
@@ -305,11 +324,7 @@ describe('an order of a carrier that does not reach the buyer', () => {
     expect((await cardOf(orderId)).shipments[0]).toMatchObject({ state: 'void_pending' });
     const log = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
     expect(await voidPendingParcels(log, { orderId })).toBe(1);
-    expect((await cardOf(orderId)).shipments[0]).toMatchObject({
-      id: parcel!.id,
-      state: 'voided',
-      expense: true,
-    });
+    expect((await cardOf(orderId)).shipments[0]).toMatchObject({ id: parcel!.id, state: 'voided' });
     expect(await inAlert('parcels_void_pending', orderId)).toBe(false);
   });
 
@@ -339,11 +354,13 @@ describe('an order of a carrier that does not reach the buyer', () => {
       {},
     );
     expect(confirmed.statusCode).toBe(200);
-    expect((await cardOf(orderId)).shipments[0]).toMatchObject({ state: 'voided', expense: true });
+    expect((await cardOf(orderId)).shipments[0]).toMatchObject({ state: 'voided' });
     expect(await inAlert('parcels_void_pending', orderId)).toBe(false);
   });
 
-  it('is refused at the door: the alert, the refusal the admin tells, the goods back, the money back, the order cancelled', async () => {
+  // decision 13 of the check of the logic: a parcel that goes back, for whatever reason, is a
+  // refusal the system registers itself at the moment of the event
+  it('goes back to the shop: the refusal the system registers, the goods back, the money back, the order cancelled', async () => {
     setShopSettings(CARRIER_SHOP);
     const lamp = await sized(30);
     const buyer = await newBuyer();
@@ -358,29 +375,21 @@ describe('an order of a carrier that does not reach the buyer', () => {
     await carrierTells('collected', parcel!.id);
     await carrierTells('returning', parcel!.id);
 
-    // the parcel goes back without a reason: the alert of the admin names the order
-    expect(await inAlert('parcels_coming_back', orderId)).toBe(true);
+    // the buyer is told the shop registered the return; the admin finds the statement of the
+    // order in the list, with nothing left for the alert of the parcels coming back
+    mailTo(mails, buyer.email, 'registered');
     const card = await cardOf(orderId);
     expect(card.shipments[0]).toMatchObject({ state: 'returning' });
-
-    // the admin tells the refusal at the earliest moment the card allows: the payment, or the moment
-    // the carrier took the parcel (it tells whole seconds), whichever is later
-    const item = card.shipments[0]!.boxes[0]!.items[0]!;
-    const refusal = await j.post(admin, '/api/returns', {
-      orderId,
-      items: [item],
-      basis: 'withdrawal',
-      reason: 'refused',
-      statedAt: [card.paidAt!, card.shipments[0]!.shippedAt!].sort().at(-1),
-    });
-    expect(refusal.statusCode).toBe(201);
-    mailTo(mails, buyer.email, 'registered');
-    const returnId = refusal.json().id as number;
+    const [refusal] = (await j.get(admin, `/api/returns?orderId=${orderId}`)).json().items;
+    expect(refusal).toMatchObject({ source: 'system', reason: 'refused' });
+    const returnId = refusal.id as number;
     expect(await inAlert('parcels_coming_back', orderId)).toBe(false);
 
     // the parcel is back: the admin takes the goods in and gives the money back
     await carrierTells('returned', parcel!.id);
-    const row = (refusal.json().items as { id: number }[])[0]!;
+    const row = (
+      (await j.get(admin, `/api/returns/${returnId}`)).json().items as { id: number }[]
+    )[0]!;
     const received = await j.post(admin, `/api/returns/${returnId}/receive`, {
       parcel: { buyerPaid: 0 },
       results: [{ itemId: row.id, quantity: 1, goods: 'to_stock' }],
@@ -455,8 +464,7 @@ describe('a delivery by hand', () => {
     expect((await j.get(polish, `/api/orders/${inPoland.orderId}`)).json().total).toBe(42);
 
     // the admin sends one of them by hand: it is shipped, the buyer sees the parcel
-    const sent = await j.patch(admin, `/api/orders/${inPoland.orderId}/status`, {
-      status: 'shipped',
+    const sent = await j.post(admin, `/api/orders/${inPoland.orderId}/shipments`, {
       shipments: [{ carrier: 'InPost', trackingNumber: 'PL-1' }],
     });
     expect(sent.statusCode).toBe(200);

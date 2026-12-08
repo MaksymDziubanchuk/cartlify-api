@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 
 import { RETURN_LOG_EVENTS } from '@config/journalEvents.js';
 import { returnCodeOf } from '@helpers/returns.js';
-import { HIDDEN_ID, hiddenAccount, hiddenText } from '@helpers/rootHidden.js';
+import { hiddenAccount, hiddenText } from '@helpers/rootHidden.js';
 
 import {
   type ColumnFilter,
@@ -20,7 +20,6 @@ import {
   type JournalDef,
   type JournalQuery,
   listJournal,
-  rootNotPickedSql,
   timeGroupKeys,
 } from './helpers/journal.helper.js';
 
@@ -121,6 +120,8 @@ const RETURN_DEF: JournalDef<ReturnRow, ReturnItem> = {
   events: RETURN_LOG_EVENTS,
   reason: 'ADMIN_RETURN_LOG_UNEXPECTED',
   rootLine: ROOT_ACTOR,
+  // the sum of a row of a statement made lower
+  moneyFields: () => ['amount'],
   itemOf: (row, viewer) => {
     // root, whoever it is now: an admin sees the role of it and nothing else
     const isRoot = row.actorRole === 'ROOT' || row.actorRoleNow === 'ROOT';
@@ -132,12 +133,12 @@ const RETURN_DEF: JournalDef<ReturnRow, ReturnItem> = {
     return {
       id: row.id,
       createdAt: row.createdAt.toISOString(),
-      actorId: row.actorId === null ? null : hideActor ? HIDDEN_ID : (row.actorId as UserId),
+      actorId: row.actorId === null ? null : (row.actorId as UserId),
       actor:
         row.actorId === null || row.actorRoleNow === null
           ? null
           : hideActor
-            ? hiddenAccount(row.actorName, email)
+            ? hiddenAccount(row.actorId!, row.actorName, email)
             : {
                 id: row.actorId as UserId,
                 name: row.actorName,
@@ -200,13 +201,7 @@ export const RETURN_GROUPS: GroupsDef = {
   keys: {
     event: { sql: () => l('event'), kind: 'text' },
     actorRole: { sql: () => Prisma.sql`l."actorRole"::text`, kind: 'text' },
-    actorId: {
-      sql: (viewer) =>
-        viewer === 'ROOT'
-          ? l('actorId')
-          : Prisma.sql`CASE WHEN ${ROOT_ACTOR} THEN ${HIDDEN_ID} ELSE l."actorId" END`,
-      kind: 'number',
-    },
+    actorId: { sql: () => l('actorId'), kind: 'number' },
     returnId: { sql: () => l('returnId'), kind: 'number' },
     orderId: { sql: () => ORDER_ID, kind: 'number' },
     ...timeGroupKeys(l('createdAt')),
@@ -217,11 +212,6 @@ export const RETURN_GROUPS: GroupsDef = {
 // a filter of a person picks none of the lines of root for an admin (journal.helper.ts)
 const filtersOf = (args: ReturnLogArgs): Prisma.Sql[] => [
   ...columnFiltersSql(RETURN_DEF, RETURN_FILTERS, args.filterValues, args.actorRole),
-  ...rootNotPickedSql(
-    args.actorRole,
-    args.filterValues.actorId !== undefined || args.filterValues.actorRole !== undefined,
-    ROOT_ACTOR,
-  ),
 ];
 
 export const listReturnLog = (args: ReturnLogArgs) =>

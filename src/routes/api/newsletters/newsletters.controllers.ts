@@ -38,7 +38,6 @@ import type {
   NewsletterTranslateBodyDto,
   NewsletterTranslateResponseDto,
   NewsletterUnsubscribedResponseDto,
-  MailWebhookResponseDto,
   OneClickParamsDto,
   OneClickQueryDto,
   ProfileLocaleBodyDto,
@@ -103,10 +102,13 @@ const postConfirm: ControllerRouter<
   {},
   ConfirmSubscriptionResponseDto
 > = async (req, reply) => {
-  const result = await newslettersServices.confirmSubscription({
-    token: req.body.token,
-    ...infoOf(req),
-  });
+  const result = await newslettersServices.confirmSubscription(
+    {
+      token: req.body.token,
+      ...infoOf(req),
+    },
+    req.log,
+  );
 
   return reply.code(200).send(result);
 };
@@ -602,23 +604,6 @@ const postTranslate: ControllerRouter<
   return reply.code(200).send(result);
 };
 
-// The webhook of the mail provider. The body of the route is its raw bytes (the parser of the route
-// keeps them, newsletters.webhook.routes.ts): the signature is made over exactly those
-const postMailWebhook: ControllerRouter<{}, {}, {}, MailWebhookResponseDto> = async (
-  req,
-  reply,
-) => {
-  // a request with no body at all has no bytes: the signature then covers the rest alone
-  const rawBody = Buffer.isBuffer(req.rawBody) ? req.rawBody : Buffer.alloc(0);
-
-  const result = await newslettersServices.handleMailWebhook(
-    { headers: req.headers, rawBody },
-    req.log,
-  );
-
-  return reply.code(200).send(result);
-};
-
 export const newslettersController = {
   postSubscription,
   postConfirm,
@@ -630,7 +615,6 @@ export const newslettersController = {
   postManageExport,
   postOneClickUnsubscribe,
   getOneClickPage,
-  postMailWebhook,
   getProfile,
   patchProfile,
   deleteProfile,

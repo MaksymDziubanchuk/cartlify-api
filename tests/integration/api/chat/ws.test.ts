@@ -8,9 +8,9 @@ import { setUserContext } from '@db/dbContext.service.js';
 
 import { accessCookie, sessionCookie, signIn } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
-import { getCsrf } from '../../../helpers/csrf.js';
+import { getCsrf, withCsrf } from '../../../helpers/csrf.js';
 import { closeSessions, createUser } from '../../../helpers/factories.js';
-import { testTx } from '../../../helpers/db.js';
+import { asAdmin, testTx } from '../../../helpers/db.js';
 
 // WEB_ORIGIN from tests/setup/integration.setup.ts
 const WEB_ORIGIN = 'https://shop.example.com';
@@ -190,5 +190,69 @@ describe('the session of a socket', () => {
     send(socket, { type: 'thread:join', payload: { threadId: '1' } });
 
     expect(await closed).toEqual({ code: 4401, reason: 'ROLE_CHANGED' });
+  });
+
+  // the close of a socket, or 'open' when it did not come within the time
+  const closeWithin = (socket: WebSocket, ms: number) =>
+    Promise.race([
+      closeOf(socket),
+      new Promise<'open'>((resolve) => setTimeout(() => resolve('open'), ms).unref()),
+    ]);
+
+  // a socket that says nothing would hear the chats of the customers until its token runs out
+  it('closes the socket of an admin at once when root takes the role away', async () => {
+    const root = await createUser({ role: 'ROOT' });
+    const admin = await createUser({ role: 'ADMIN' });
+    userIds.push(root.id, admin.id);
+    const { socket } = await connect({ cookie: accessCookie(admin) });
+    const closed = closeWithin(socket, 5_000);
+
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/api/root/admins/${admin.id}`,
+      headers: withCsrf(await getCsrf(app), accessCookie(root)),
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(await closed).toEqual({ code: 4401, reason: 'ROLE_CHANGED' });
+  });
+
+  // a logout of every device, or root resetting the second step, closes the session; the access
+  // token of the socket still names it
+  it('closes the socket of an admin whose session was closed, on the next step', async () => {
+    const admin = await createUser({ role: 'ADMIN' });
+    userIds.push(admin.id);
+    const { socket } = await connect({ cookie: accessCookie(admin) });
+    const now = new Date();
+    await asAdmin((tx) =>
+      tx.userToken.updateMany({
+        where: { userId: admin.id, type: 'REFRESH_TOKEN', usedAt: null },
+        data: { usedAt: now, revokedAt: now },
+      }),
+    );
+    const closed = closeWithin(socket, 5_000);
+
+    send(socket, { type: 'thread:join', payload: { threadId: '1' } });
+
+    expect(await closed).toEqual({ code: 4401, reason: 'SESSION_CLOSED' });
+  });
+
+  // the person logs out of every device in another tab: the socket closes at once, not on its next
+  // step (decision 50 of the check of the logic)
+  it('closes the socket of an admin at once when they log out of every device', async () => {
+    const admin = await createUser({ role: 'ADMIN' });
+    userIds.push(admin.id);
+    const { socket } = await connect({ cookie: accessCookie(admin) });
+    const closed = closeWithin(socket, 5_000);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/logout',
+      headers: withCsrf(await getCsrf(app), accessCookie(admin)),
+      payload: { allDevices: true },
+    });
+
+    expect(res.statusCode).toBeLessThan(300);
+    expect(await closed).toEqual({ code: 4401, reason: 'SESSION_CLOSED' });
   });
 });

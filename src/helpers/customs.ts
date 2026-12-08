@@ -43,14 +43,25 @@ export type CustomsProduct = {
   name: string;
   hsCode: string | null;
   originCountry: string | null;
+  // the weight of a unit: asked only where the declaration is made (a parcel, weights: true); the
+  // cart does not ask it, its carrier needs every weight anyway and a manual order has none
+  weightGrams?: number | null;
 };
 
-// the products of a cart customs cannot take: without the code or the country of origin, each once,
-// in the order of the cart
-export function productsWithoutCustomsData(products: readonly CustomsProduct[]) {
+// the products of a cart customs cannot take: without the code or the country of origin (or the
+// weight of a unit, where it is asked), each once, in the order of the cart
+export function productsWithoutCustomsData(
+  products: readonly CustomsProduct[],
+  opts: { weights?: boolean } = {},
+) {
   const seen = new Set<number>();
   return products
-    .filter((product) => !product.hsCode || !product.originCountry)
+    .filter(
+      (product) =>
+        !product.hsCode ||
+        !product.originCountry ||
+        (opts.weights === true && product.weightGrams == null),
+    )
     .filter((product) => !seen.has(product.productId) && seen.add(product.productId))
     .map((product) => ({ productId: product.productId, name: product.name }));
 }

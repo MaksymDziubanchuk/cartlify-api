@@ -110,6 +110,19 @@ async function saleKeyOf(correctsId: number): Promise<string | null> {
   });
 }
 
+// the mail of a receipt: of a sale, of a return (a credit note), or of a correction (an invoice that
+// reverses a credit note: the law of Spain hands a correction to the buyer too, RD 1619/2012), the
+// kinds requestOf tells the provider
+export const receiptMailKindOf = (receipt: {
+  kind: string;
+  document: { correctsId: number | null } | null;
+}): 'sale' | 'return' | 'correction' =>
+  receipt.kind === 'return_receipt'
+    ? 'return'
+    : (receipt.document?.correctsId ?? null) === null
+      ? 'sale'
+      : 'correction';
+
 // the document of a receipt as the provider takes it
 async function requestOf(receipt: WaitingReceipt): Promise<ReceiptRequest> {
   const document = receipt.document!;
@@ -237,7 +250,7 @@ async function sendOne(
     await sendReceiptEmail(
       {
         orderId: receipt.orderId,
-        kind: receipt.kind === 'return_receipt' ? 'return' : 'sale',
+        kind: receiptMailKindOf(receipt),
         number: result.answer?.number ?? null,
         url: result.answer?.url ?? null,
         text: result.answer?.text ?? null,
@@ -300,7 +313,9 @@ export async function issuePendingReceipts(
 
 // POST /api/orders/:orderId/documents/:documentId/receipt-confirmation: an admin registered the
 // receipt by hand at the fiscal service (the provider refused it, or did not answer for long) and
-// gives the number it got there; the receipt is not sent any more
+// gives the number it got there; the receipt is not sent any more, and the buyer gets its mail now
+// with that number and link, as for a receipt the provider registered (the worker mailed none for
+// it: it was refused or never answered)
 export async function confirmReceiptByHand(args: {
   actorId: UserId;
   actorRole: Role;
@@ -308,8 +323,9 @@ export async function confirmReceiptByHand(args: {
   documentId: number;
   number: string;
   url: string | null;
+  log: Log;
 }): Promise<OrderTaxDocumentsResponseDto> {
-  await tx(async (db) => {
+  const confirmed = await tx(async (db) => {
     await setUserContext(db, { userId: args.actorId, role: args.actorRole });
     const receipt = await db.taxDocument.findFirst({
       where: {
@@ -317,7 +333,13 @@ export async function confirmReceiptByHand(args: {
         orderId: args.orderId,
         kind: { in: ['receipt', 'return_receipt'] },
       },
-      select: { receiptState: true },
+      select: {
+        receiptState: true,
+        kind: true,
+        gross: true,
+        currency: true,
+        document: { select: { correctsId: true } },
+      },
     });
     if (!receipt) throw new NotFoundError('TAX_DOCUMENT_NOT_FOUND');
     try {
@@ -344,7 +366,21 @@ export async function confirmReceiptByHand(args: {
         { field: 'receiptNumber', old: null, new: args.number },
       ],
     });
+    return receipt;
   });
+
+  await sendReceiptEmail(
+    {
+      orderId: args.orderId,
+      kind: receiptMailKindOf(confirmed),
+      number: args.number,
+      url: args.url,
+      text: null,
+      gross: Number(confirmed.gross),
+      currency: confirmed.currency,
+    },
+    args.log,
+  );
 
   return getOrderTaxDocuments({
     actorId: args.actorId,

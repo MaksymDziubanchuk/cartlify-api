@@ -163,6 +163,8 @@ const askModelForReply = (
     // the currency checkout charges in, so the bot names the same one
     currency: shopCurrency(),
     paymentProviders: paymentProviders.map((provider) => provider.label),
+    // the ways the pages offer, so the bot denies none the buyer can use
+    paymentMethods: [...new Set(paymentProviders.flatMap((provider) => provider.methods))],
     // how the shop delivers an order, as the settings say it now
     delivery: context.delivery,
   });

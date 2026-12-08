@@ -29,6 +29,14 @@ const registered = (
 
 // the mail that says the shop registered a return for the order: what, why, when, where to write
 describe('buildReturnByShopTemplate', () => {
+  it('says the money follows and asks for no parcel when the goods came back to the shelf at once', () => {
+    const { text, html } = buildReturnByShopTemplate(registered({ beforeShipment: true }));
+
+    expect(text).toContain('goes back the way you paid');
+    expect(text).not.toContain('Please send the goods back to us.');
+    expect(html).not.toContain('Please send the goods back to us.');
+  });
+
   it('names the shop and the order in the subject', () => {
     expect(buildReturnByShopTemplate(registered()).subject).toBe(
       'Cartlify — Return of order #42 registered',
@@ -69,12 +77,12 @@ describe('buildReturnByShopTemplate', () => {
     }
   });
 
-  it('gives the date and time of the statement in the zone of the shop, which it names (utc when none)', () => {
+  it('gives the date and time of the statement in the zone of the shop, which it names (the zone of the shop when none)', () => {
     const { text, html } = buildReturnByShopTemplate(registered());
     const kyiv = buildReturnByShopTemplate(registered({ timeZone: 'Europe/Kyiv' }));
 
-    expect(text).toContain('Registered on 2 November 2026 at 10:05 (UTC).');
-    expect(html).toContain('2 November 2026 at 10:05 (UTC)');
+    expect(text).toContain('Registered on 2 November 2026 at 11:05 (Europe/Madrid).');
+    expect(html).toContain('2 November 2026 at 11:05 (Europe/Madrid)');
     expect(kyiv.text).toContain('Registered on 2 November 2026 at 12:05 (Europe/Kyiv).');
   });
 

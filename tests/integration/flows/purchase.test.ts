@@ -12,9 +12,10 @@ import {
   createVariant,
 } from '../../helpers/factories.js';
 import { watchMail } from '../../helpers/mail.js';
-import { placeOrder, placeOrderOf } from '../../helpers/orders.js';
+import { deliverByHand, placeOrder, placeOrderOf, recordSend } from '../../helpers/orders.js';
 import { openPaymentPage, orderStateOf, payPage } from '../../helpers/payments.js';
 import { closeOpenSessions, deliver } from '../../helpers/stripe.js';
+import { giveMoneyRight } from '../../helpers/moneyManager.js';
 
 // a purchase from the cart to the review, through the routes of orders, payments, products,
 // reviews and admin, with Stripe (its mock, or the test sandbox with service:stripe): the reserve takes the free units of the catalog,
@@ -54,6 +55,8 @@ describe('a purchase from the cart to the review', () => {
     const product = await createProduct({ price: 12.5, stock: 3 });
     const buyer = await createUser();
     const admin = await createUser({ role: 'ADMIN' });
+    // the money of the shop is for an admin root allowed to handle the money (decision 21)
+    await giveMoneyRight((await createUser({ role: 'ROOT' })).id, admin.id);
     userIds.push(buyer.id, admin.id);
     const mails = watchMail();
     // the database dates the payment by its own clock, so the period starts by that clock too:
@@ -82,15 +85,9 @@ describe('a purchase from the cart to the review', () => {
     expect(order.json()).toMatchObject({ id: orderId, status: 'paid', total: 25 });
 
     // the admin ships and delivers it, the buyer gets a mail of each step
-    for (const status of ['shipped', 'delivered'] as const) {
-      const res = await app.inject({
-        method: 'PATCH',
-        url: `/api/orders/${orderId}/status`,
-        headers: withCsrf(csrf, accessCookie(admin)),
-        payload: { status },
-      });
-      expect(res.statusCode).toBe(200);
-    }
+    // the send recorded, then its parcel marked delivered from the card: the order follows it
+    expect((await recordSend(app, csrf, admin, orderId)).statusCode).toBe(200);
+    expect((await deliverByHand(app, csrf, admin, orderId)).statusCode).toBe(200);
     expect(
       mails.filter((mail) => mail.to.includes(buyer.email)).map((mail) => mail.subject),
     ).toEqual([
@@ -118,7 +115,14 @@ describe('a purchase from the cart to the review', () => {
       headers: { cookie: accessCookie(admin) },
     });
     expect(report.statusCode).toBe(200);
-    expect(report.json().sales).toEqual({ orders: 1, units: 2, revenue: 25, cost: 2, margin: 23 });
+    expect(report.json().sales).toEqual({
+      orders: 1,
+      units: 2,
+      revenue: 25,
+      tax: 0,
+      cost: 2,
+      margin: 23,
+    });
 
     const movements = await app.inject({
       method: 'GET',
@@ -159,15 +163,9 @@ describe('a purchase from the cart to the review', () => {
     expect(await freeUnitsOf(black.id, black.variantId)).toBe(2);
     expect(await freeUnitsOf(black.id, white.id)).toBe(2);
 
-    for (const status of ['shipped', 'delivered'] as const) {
-      const res = await app.inject({
-        method: 'PATCH',
-        url: `/api/orders/${orderId}/status`,
-        headers: withCsrf(csrf, accessCookie(admin)),
-        payload: { status },
-      });
-      expect(res.statusCode).toBe(200);
-    }
+    // the send recorded, then its parcel marked delivered from the card: the order follows it
+    expect((await recordSend(app, csrf, admin, orderId)).statusCode).toBe(200);
+    expect((await deliverByHand(app, csrf, admin, orderId)).statusCode).toBe(200);
 
     const delivered = mails.find((mail) => mail.subject.includes('is delivered'))!;
     expect(delivered.text).toContain('Desk lamp x 2 = ');

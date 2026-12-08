@@ -4,9 +4,10 @@ import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { mailProvider } from '@providers/mail/index.js';
 import { BadRequestError, ServiceUnavailableError, UnauthorizedError } from '@utils/errors.js';
-import type { HandleMailWebhookDto, MailWebhookResponseDto } from 'types/dto/newsletters.dto.js';
+import type { HandleMailWebhookDto, MailWebhookResponseDto } from 'types/dto/mail.dto.js';
 
 import { readMailEvents, type MailEventToApply } from './helpers/mailEvents.helper.js';
+import { applyBuyerMailEvent, readBuyerMailEvents } from '@services/email/buyerMails.js';
 import {
   asAutomation,
   writeSystemFailure,
@@ -27,6 +28,7 @@ type Applied = 'applied' | 'unknown';
 // failure of one event rolls back only that event. The reason of a drop is the one the provider
 // gave, when it is one the database knows
 async function applyMailEvent({
+  campaignId,
   recipientId,
   event,
   dropReason,
@@ -35,13 +37,17 @@ async function applyMailEvent({
     await setAdminContext(db);
 
     return db.$queryRaw<Array<{ result: Applied }>>`
-      select cartlify.newsletter_apply_event(${recipientId}::int, ${event}, ${dropReason}::text) as result`;
+      select cartlify.newsletter_apply_event(
+        ${recipientId}::int, ${campaignId}::int, ${event}, ${dropReason}::text
+      ) as result`;
   });
 
   return rows[0]!.result;
 }
 
-// The webhook the mail provider reports the events of the mails of the newsletters to. The request
+// The webhook the mail provider reports the events of its two accounts to: the mails of the
+// newsletters, and the mails of the buyers whose bounce is watched (services/email/buyerMails.ts:
+// their order or statement keeps a bounce, a later delivery of the kind forgets it). The request
 // is checked first, before the body is read, the way the provider signs it: the server must have a
 // usable key (a server without it takes nothing as signed: 503, and the provider delivers again), the
 // signature must hold and the request must be fresh. Then the events: of the three kinds the app
@@ -100,6 +106,7 @@ async function handleMailRequest(
 
   const received = reading.events.length + reading.ignored + reading.invalid;
   const { toApply, ignored, skipped } = readMailEvents(reading);
+  const buyerMails = readBuyerMailEvents(reading);
 
   let applied = 0;
   let unknown = 0;
@@ -116,8 +123,21 @@ async function handleMailRequest(
     }
   }
 
+  // the mails of the buyers: each change of an order or a statement is a line of the system log of
+  // its own (applyBuyerMailEvent), the batch writes none for them
+  let buyerApplied = 0;
+  for (const event of buyerMails.toApply) {
+    try {
+      if ((await applyBuyerMailEvent(event)) === 'applied') buyerApplied += 1;
+      else unknown += 1;
+    } catch (err) {
+      failed += 1;
+      firstFailure ??= err;
+    }
+  }
+
   // counters only: an event holds the address of the reader, which no log may keep
-  const counts = { received, applied, ignored, skipped, unknown };
+  const counts = { received, applied, buyerApplied, ignored, skipped, unknown };
 
   if (failed > 0) {
     log.warn(
@@ -139,7 +159,7 @@ async function handleMailRequest(
     throw firstFailure;
   }
 
-  // an event stored is worth a line in the log; a batch of mails of the orders and of the other
+  // an event of the newsletters stored is worth a line in the log; a batch of mails of the other
   // environment, which the account hears all day, is not
   if (applied > 0) {
     await writeSystemRun('mail.webhook', 'newsletter.mail_events', [
@@ -147,7 +167,9 @@ async function handleMailRequest(
       { field: 'received', old: null, new: received },
     ]);
     log.info(counts, 'newsletter events were handled');
-  } else log.debug(counts, 'newsletter events were handled');
+  } else if (buyerApplied > 0) log.info(counts, 'buyer mail events were handled');
+  else log.debug(counts, 'newsletter events were handled');
 
-  return { received: true, applied, skipped: received - applied };
+  const all = applied + buyerApplied;
+  return { received: true, applied: all, skipped: received - all };
 }

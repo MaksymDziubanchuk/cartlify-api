@@ -35,6 +35,8 @@ import {
 } from '../../../helpers/factories.js';
 import { takeLogs } from '../../../helpers/logs.js';
 import { refuseMail, watchMail } from '../../../helpers/mail.js';
+import { withCaptcha } from '../../../helpers/turnstile.js';
+import { closeChatSockets, openChatSocket } from '../../../helpers/chatSocket.js';
 import { deliveryBody, placeOrder } from '../../../helpers/orders.js';
 
 // DELETE /api/users/:userId: only root, and it does not drop the row, it empties it: orders,
@@ -56,11 +58,12 @@ const newUser = async (opts: Parameters<typeof createUser>[0] = {}) => {
   return user;
 };
 
-const deleteUser = (id: number | string, cookie: string) =>
+const deleteUser = (id: number | string, cookie: string, payload?: Record<string, unknown>) =>
   app.inject({
     method: 'DELETE',
     url: `/api/users/${id}`,
     headers: withCsrf(csrf, cookie),
+    ...(payload ? { payload } : {}),
   });
 
 const newProduct = async () => {
@@ -89,6 +92,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   jest.restoreAllMocks();
+  closeChatSockets();
   try {
     await closeSessions(userIds);
   } finally {
@@ -127,6 +131,16 @@ describe('what is refused', () => {
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({ errorCode: 'ROOT_CANNOT_DELETE_SELF' });
     expect((await rowOf(root.id)).email).toBe(root.email);
+  });
+
+  it('does not let a root delete another root and changes nothing', async () => {
+    const other = await newUser({ role: 'ROOT' });
+
+    const res = await deleteUser(other.id, rootCookie);
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ errorCode: 'USER_IS_ROOT' });
+    expect(await rowOf(other.id)).toMatchObject({ email: other.email, deletedAt: null });
   });
 
   it('answers 404 for a user that does not exist', async () => {
@@ -190,12 +204,9 @@ describe('what the deletion does', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ message: 'user deleted' });
     const row = await rowOf(target.id);
-    // the new address is on the domain of the site (SITE_DOMAIN): a mail that still goes to it
-    // never leaves for a domain of someone else
-    expect(row.email).toMatch(
-      new RegExp(`^deleted\\+${target.id}\\+[a-z0-9_]+@shop\\.example\\.com$`),
-    );
-    expect(row.email).not.toBe(target.email);
+    // the new address is on the domain of the site (SITE_DOMAIN), so a mail that still goes to it
+    // never leaves for a domain of someone else, and it keeps nothing of the old address
+    expect(row.email).toBe(`deleted+${target.id}@shop.example.com`);
     // the name Guest is what reviews and chats show for the account, deletedAt marks it deleted
     expect(row).toMatchObject({
       passwordHash: null,
@@ -272,6 +283,60 @@ describe('what the deletion does', () => {
     expect(res.statusCode).toBe(401);
   });
 
+  // the address a deleted account gets is easy to guess (deleted+<id>@<domain>, the id is seen in
+  // the reviews): it is no account to log in to, reset or verify
+  describe('the address a deleted account gets', () => {
+    const deletedAddressOf = async () => {
+      const user = await newUser();
+      expect((await deleteUser(user.id, rootCookie)).statusCode).toBe(200);
+      return { user, address: (await rowOf(user.id)).email };
+    };
+
+    const tokensOf = (userId: number, type: 'RESET_PASSWORD' | 'VERIFY_EMAIL') =>
+      asAdmin((tx) => tx.userToken.count({ where: { userId, type } }));
+
+    it('answers a login with it as a login with a wrong password', async () => {
+      const { address } = await deletedAddressOf();
+
+      const res = await logIn(app, csrf, { email: address, password: 'anything-1' });
+
+      expect(res.statusCode).toBe(401);
+      expect(res.json()).toMatchObject({ errorCode: 'INVALID_CREDENTIALS' });
+    });
+
+    it('mails no link of a password reset to it and makes none', async () => {
+      const { user, address } = await deletedAddressOf();
+      const mails = watchMail();
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/auth/password/forgot',
+        headers: withCsrf(csrf),
+        payload: withCaptcha({ email: address }),
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mails.filter((m) => m.to.includes(address))).toHaveLength(0);
+      expect(await tokensOf(user.id, 'RESET_PASSWORD')).toBe(0);
+    });
+
+    it('mails no new link of the verification to it and makes none', async () => {
+      const { user, address } = await deletedAddressOf();
+      const mails = watchMail();
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/auth/verify/resend',
+        headers: withCsrf(csrf),
+        payload: withCaptcha({ email: address }),
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mails.filter((m) => m.to.includes(address))).toHaveLength(0);
+      expect(await tokensOf(user.id, 'VERIFY_EMAIL')).toBe(0);
+    });
+  });
+
   it('closes every session of the user', async () => {
     const target = await newUser();
     const sessions: Session[] = [await sessionOf(target), await sessionOf(target)];
@@ -284,10 +349,11 @@ describe('what the deletion does', () => {
     expect(await asAdmin((tx) => tx.userToken.count({ where: { userId: target.id } }))).toBe(0);
   });
 
-  // the access token is not stored on the server, so it cannot be taken back: a deleted user
-  // keeps working until it runs out (its lifetime is the access ttl of the env) and the session
-  // is not renewed after that. Accepted: the admin tells the person the account goes within that time
-  describe.each(['USER', 'ADMIN'] as const)('a deleted %s', (role) => {
+  // the access token is not stored on the server: a deleted customer keeps working until it runs
+  // out (its lifetime is the access ttl of the env) and the session is not renewed after that.
+  // Accepted: the admin tells the person the account goes within that time. The token of an admin or
+  // root is asked of the database on every request and stops at once (api/auth/staffSession.test.ts)
+  describe.each(['USER'] as const)('a deleted %s', (role) => {
     it('keeps the access cookie only for the lifetime of the access token', async () => {
       const target = await newUser({ role });
       const session = await sessionOf(target);
@@ -381,6 +447,38 @@ describe('what happens around the account', () => {
     expect(await stockOf(product)).toEqual({ stock: 5, reservedStock: 0 });
   });
 
+  it('tells the sockets of an open chat of the support that it closed', async () => {
+    const user = await newUser();
+    const admin = await newUser({ role: 'ADMIN' });
+    const chat = await createChatThread(user.id);
+    const socket = await openChatSocket(app, { cookie: accessCookie(admin) });
+    await socket.join(chat.id);
+
+    expect((await deleteUser(user.id, rootCookie)).statusCode).toBe(200);
+
+    const closed = await socket.take(
+      'thread:closed',
+      (e) => e.payload?.threadId === chat.id,
+      5_000,
+    );
+    const row = await asAdmin((tx) => tx.chatThread.findUniqueOrThrow({ where: { id: chat.id } }));
+    expect(closed.payload).toEqual({ threadId: chat.id, closedAt: row.closedAt!.toISOString() });
+  });
+
+  // a deleted admin keeps the access token until it runs out: the socket would hear every chat
+  it('closes the chat sockets of the account at once', async () => {
+    const target = await newUser({ role: 'ADMIN' });
+    const own = await openChatSocket(app, { cookie: accessCookie(target) });
+    const closed = new Promise<{ code: number; reason: string } | 'open'>((resolve) => {
+      own.socket.once('close', (code, reason) => resolve({ code, reason: String(reason) }));
+      setTimeout(() => resolve('open'), 5_000).unref();
+    });
+
+    expect((await deleteUser(target.id, rootCookie)).statusCode).toBe(200);
+
+    expect(await closed).toEqual({ code: 4401, reason: 'SESSION_CLOSED' });
+  });
+
   it('removes the cart', async () => {
     const target = await newUser();
     const orderId = await placeOrder(app, csrf, target, await newProduct(), 'cart');
@@ -424,6 +522,26 @@ describe('what happens around the account', () => {
     expect(await asAdmin((tx) => tx.review.findUnique({ where: { id: review.id } }))).toMatchObject(
       { userId: target.id, comment: 'Fine' },
     );
+  });
+
+  // the person asked root to take their reviews with the account: the rating of the product follows
+  it('deletes the reviews of the account with it when root is asked to, and counts the product again', async () => {
+    const target = await newUser();
+    const product = await newProduct();
+    const review = await createReview(target.id, product.id, { rating: 2, comment: 'Bad' });
+
+    const res = await deleteUser(target.id, rootCookie, { deleteReviews: true });
+
+    expect(res.statusCode).toBe(200);
+    expect(await asAdmin((tx) => tx.review.findUnique({ where: { id: review.id } }))).toBeNull();
+    expect(
+      await asAdmin((tx) =>
+        tx.product.findUniqueOrThrow({
+          where: { id: product.id },
+          select: { reviewsCount: true },
+        }),
+      ),
+    ).toEqual({ reviewsCount: 0 });
   });
 
   // an open admin chat waits in the admin queue; nobody would answer it any more

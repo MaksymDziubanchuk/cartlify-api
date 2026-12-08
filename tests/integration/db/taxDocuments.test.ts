@@ -139,6 +139,23 @@ describe('the invoice of a paid order', () => {
     expect(result.without).toEqual([]);
     expect(result.asked.map((d) => [d.kind, d.number])).toEqual([['invoice', 1]]);
   });
+
+  // the payment came after the reservation ended: it confirms the order the page was opened for
+  it('makes the invoice the buyer asked for of an order its payment confirms after the reservation ended', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      await shopOf(db, 'on_request');
+      const orderId = await invoicedOrderOf(
+        db,
+        { buyerId: buyer.id, adminId: admin.id, variantId: product.variantId },
+        true,
+        undefined,
+        { reservationLost: true },
+      );
+      return docsOf(db, orderId);
+    });
+
+    expect(result.map((d) => [d.kind, d.number])).toEqual([['invoice', 1]]);
+  });
 });
 
 describe('the credit notes', () => {
@@ -169,6 +186,12 @@ describe('the credit notes', () => {
       details: { invoice: `${result.series.invoice}-1` },
     });
     expect((credit!.details.moneyLogIds as number[]).length).toBe(2);
+    // the items of the credit note are named the way the invoice names them: the texts of their
+    // languages, which the document writes in its language, never a text of json
+    const names = (doc: typeof invoice) =>
+      doc!.lines.filter((line) => line.kind === 'item').map((line) => line.name);
+    expect(names(credit)).toEqual(names(invoice));
+    for (const name of names(credit)) expect(typeof name).toBe('object');
   });
 
   // the goods and the delivery of a statement sent outside the app: one movement, one credit note
@@ -453,8 +476,10 @@ describe('the numbers of a series under payments at once', () => {
       const [row] = await db.rows<{ pid: number }>('select pg_backend_pid() as pid');
       pid.resolve(row!.pid);
       await invoiceShopOf(db, admin.id, 'every_order', series);
+      // another buyer: the cart of the same one would wait for the cart of the first in the index
+      // of one cart a user, not for the number of the series
       const orderId = await invoicedOrderOf(db, {
-        buyerId: buyer.id,
+        buyerId: stranger.id,
         adminId: admin.id,
         variantId: other.variantId,
       });

@@ -35,7 +35,7 @@ The order is `paid` (or a pickup is ready and not collected): the goods are stil
 1. The order page shows the button while `withdrawalOpen` is true. The buyer picks the items and units (or none: the whole of what is left with the right of withdrawal) and may write why.
 2. The page asks for a confirmation with the items and units named: the next step is final.
 3. `POST /api/orders/:orderId/withdrawal` (the buyer). The database makes the statement, puts the units back in the stock at once (in the batches they were sold from), and cancels the order when all of it was named. The answer is the order.
-4. Right after, the money goes back through the provider in the three steps of a refund. A provider that does not answer leaves it `pending`: the worker and the webhook finish it (see [13](#13-a-transfer-that-fails) for a failure).
+4. Right after, the money goes back through the provider in the three steps of a refund. A provider that does not answer leaves it `pending`: the worker and the webhook finish it (see [13](#13-a-transfer-that-fails) for a failure); a transfer that never started (the server stopped right after the statement) is started by the worker.
 
 The buyer is mailed the notice of the statement (the goods stay with the shop, the money follows), then the end of the statement with the money that went back. The free delivery of the whole order is kept when only part of it was withdrawn: the shop pays it.
 
@@ -53,7 +53,7 @@ The order is `shipped` (the period has not started) or `delivered` (within the p
 5. The money: `POST /api/returns/:returnId/refund` (an admin) for the rows whose goods came back (or whose proof is confirmed). Root may lower a sum with a note (`reductions`); the way back may be taken off (see [12](#12-the-cost-of-the-way-back)). The law gives 14 days from the statement; the shop may hold the money until the goods are in or the proof is confirmed.
 6. The statement closes by itself when every row has its result; the buyer is mailed the money and the end.
 
-The order stays `delivered` when all of it came back; `returnStatus` says `full`. A shipped order whose statements are all closed with all the money back becomes `cancelled`.
+The order stays `delivered` when all of it came back; `returnStatus` says `full`. A shipped order whose statements are all closed with all the money back (the delivery too, sent or paid by money already with the buyer) becomes `cancelled`.
 
 ## 3. The buyer withdraws by the link of a mail
 
@@ -68,14 +68,14 @@ Every refusal is the same answer (`WITHDRAWAL_REJECTED`), so the form tells noth
 
 ## 4. A statement of the form without the code
 
-Anybody who knows the number of an order and the facts of its recipient can send the form without the code (`form_manual`). Nothing is automatic: no stock and no money move, a paid order is not cancelled.
+Anybody who knows the number of an order and the facts of its recipient can send the form without the code (`form_manual`). Nothing is automatic until an admin accepts it: no stock and no money move, a paid order is not cancelled.
 
 1. The page shows the units: `POST /api/withdrawals/items` with the number of the order and the facts of the recipient: the name, the phone and, for a delivery to an address, its country and its postal code when the order has one (a pickup: the name and the phone). The spaces and the case do not count, the phone by its digits. The answer is as in [3](#3-the-buyer-withdraws-by-the-link-of-a-mail), and `underReview` says one statement without the code already waits for the check.
 2. `POST /api/withdrawals` with the same facts and the units. One statement without the code waits for the check of an admin per order: while it does, another gets `409 WITHDRAWAL_UNDER_REVIEW` (told only once the facts matched; the page explains the answer comes by email and that the link of a mail or the account withdraw at once).
 3. The person of the form is mailed that the team checks the statement (no goods named); the account of the order, while it lives, is mailed too, so the buyer learns of a statement they did not make.
 4. The alert `returns_manual_check` keeps it in front of the admins. An admin checks it outside the app (writes to the email of the statement, compares with the order). Nothing of it is handled before the check: the goods, the proof, the money, a parcel and the way back are refused with `409 RETURN_NOT_ACCEPTED`.
 5. Then either:
-   - it is the buyer's: the admin accepts it, `POST /api/returns/:returnId/accept` (the card shows who and when). It leaves the alert, it is handled as in [2](#2-the-buyer-withdraws-after-the-order-was-sent), and the form takes another statement without the code for the units left;
+   - it is the buyer's: the admin accepts it, `POST /api/returns/:returnId/accept` (the card shows who and when). It leaves the alert and the form takes another statement without the code for the units left. The person of the form is mailed that it is accepted. Goods of an order not sent come back to the stock at once and the money goes back at once, as in [1](#1-the-buyer-withdraws-before-the-order-is-sent); sent goods are handled as in [2](#2-the-buyer-withdraws-after-the-order-was-sent), with 14 days to send them from the acceptance, and the person writes the carrier and the number to the shop, which an admin records (`POST /api/returns/:returnId/shipments`);
    - it is not: root closes its rows without accepting it, `POST /api/returns/:returnId/close` with `not_buyer` and a note. The form is mailed that the statement could not be matched to a purchase, naming no goods and no account;
    - the buyer states the units themselves: [5](#5-the-buyer-states-units-a-form-without-the-code-holds).
 
@@ -102,6 +102,8 @@ The shop cannot send a paid order (no stock, an error of the price, the buyer as
 2. The goods go back to the stock at once, the order is `cancelled` when all of it is back, and the money goes back at once through the provider: the money journal gets the transfer in its parts (the goods, and the delivery when the order is whole), in transit, then sent when Stripe tells it (`GET /api/admin/money-log?orderId=`).
 3. The buyer is mailed that the shop registered the return, then the money.
 
+On a paid order the carrier took a parcel of, the shop cancels only the units still on the shelf (in no parcel, or in a parcel the carrier has not taken, which then waits for its void); a unit on its way is refused (`409 RETURN_ORDER_NOT_RETURNABLE`): the buyer refuses it ([7](#7-the-buyer-refused-the-parcel)) or the parcel is lost.
+
 A transfer that cannot start now (a dispute of the payment is open, a refund made by hand waits for root) leaves the order cancelled and the goods back: the rows wait with their money not refunded, and the card of the statement says why (`disputeOpen`, `handRefundPending`).
 
 The same cancel comes from a decision of root on an order something holds (`POST /api/orders/:orderId/holds/hand_refund/decision` or `/fraud_warning/decision` with `cancel`): the statement is root's `shop_cancel` on all that is left, money already given back by hand counts for it, the rest goes through Stripe. Without anybody, the app cancels a paid order not sent by a statement of its own when the bank decided a dispute for the buyer ([14](#14-a-dispute-at-the-bank)) or the whole payment went back by hand in the dashboard of Stripe ([Payments](payments.md#a-refund-made-by-hand-in-the-dashboard-of-stripe)).
@@ -119,7 +121,7 @@ The order was sent and the parcel comes back to the shop unopened.
 A defect, a wrong item, damage on the way, or goodwill, also after the period.
 
 1. `POST /api/returns` (an admin) with the order, the units, `basis: other` and a reason (`defect`, `wrong_item`, `damaged`, `goodwill`, `other`), the words of the buyer, and the moment the buyer asked (`statedAt`, when it was earlier than now).
-2. The buyer is mailed that the shop registered the return, with the code `R42-1`.
+2. The buyer is mailed that the shop registered the return, with the code `R42-1`. On a paid order not sent (or a pickup not collected) the goods are on the shelf: they come back to the stock at once and the money goes back at once, as in [6](#6-the-shop-cancels-a-paid-order); steps 3 and on are for a sent order.
 3. The rest is [2](#2-the-buyer-withdraws-after-the-order-was-sent) from step 3: the parcel, the goods, the money. The parcel the shop pays for (a label of the shop) is recorded on the statement: `POST /api/returns/:returnId/shipments`, its cost later with `PATCH /api/returns/:returnId/shipments/:shipmentId`.
 
 ## 9. The money before the goods
@@ -133,7 +135,7 @@ The buyer sent the parcel and the shop does not want to make them wait.
 
 ## 10. Goods that come back damaged or used
 
-1. `POST /api/returns/:returnId/receive` with `not_accepted` and the reason (`unsealed`, `mixed`, `used`, `damaged`, `other`) for the units concerned. Their money is refused and the stock does not move. Money already on its way or back cannot be refused (`RETURN_ITEM_MONEY_SETTLED`), nor the units the admin marks as the ones money already with the buyer paid (`paidUnits`: a refund made by hand or what a bank took, given to them): the shop bought them already, they are taken in or written off.
+1. `POST /api/returns/:returnId/receive` with `not_accepted` and the reason (`unsealed`, `mixed`, `used`, `damaged`, `other`) for the units concerned. Their money is refused and the stock does not move. For a withdrawal, `used` and `damaged` refuse all of the money only when the goods lost all their value: the buyer answers for the value lost and no more (Directive 2011/83/EU, art. 14(2)), so goods that kept part of it take a reduced sum (the reduction of the refund) instead. Money already on its way or back cannot be refused (`RETURN_ITEM_MONEY_SETTLED`), nor the units the admin marks as the ones money already with the buyer paid (`paidUnits`: a refund made by hand or what a bank took, given to them): the shop bought them already, they are taken in or written off.
 2. The shop sends them back to the buyer: `POST /api/returns/:returnId/shipments` with `direction: to_buyer`, the rows and their units (`items`), the carrier, the number and the cost. The buyer is mailed the units and the parcel. Goods the shop keeps, as the buyer agreed, need no step.
 3. The buyer is mailed the end with the reason of each refusal.
 
@@ -192,8 +194,8 @@ A dispute of a paid order not sent and without a statement holds the order inste
 
 The period of withdrawal counts from the delivery. When the carrier delivered before the admin marked it:
 
-1. `PATCH /api/orders/:orderId/status` with `status: delivered` and `deliveredAt`, the moment of the delivery (or for each order of `POST /api/orders/status`).
-2. It is refused in the future and before the order was sent (`ORDER_DELIVERED_AT_INVALID`), and with any other step (`DELIVERED_AT_NOT_ALLOWED`). Without it the moment is now.
+1. `POST /api/orders/:orderId/shipments/:shipmentId/state` with `from: sent`, `state: delivered` and `deliveredAt`, the moment the parcel was delivered, for each parcel; the order is delivered at the latest of them (a pickup: `PATCH /api/orders/:orderId/status` with `status: delivered` and `deliveredAt`).
+2. It is refused in the future and before the parcel was sent (`PARCEL_DELIVERED_AT_INVALID`; a pickup: before the payment, `ORDER_DELIVERED_AT_INVALID`), and with any other step (`DELIVERED_AT_NOT_ALLOWED`). Without it the moment is now.
 
 This is for the delivery by hand, until the services of the carriers give the moment themselves. The admin takes the date from the tracking of the carrier: an earlier date shortens the period of the buyer, and the step goes to the admin log with it.
 
@@ -216,17 +218,18 @@ The account can be deleted at any time, also with an open statement (`DELETE /ap
 
 ## 19. What the admins watch
 
-| Alert                       | A statement is listed when                                                                                                                   | What to do                                                                                      |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `returns_manual_check`      | a statement of the form without the code is open and no admin accepted it                                                                    | [4](#4-a-statement-of-the-form-without-the-code)                                                |
-| `returns_proof_waiting`     | the buyer wrote the parcel and the shop has not confirmed it (2 days unless set)                                                             | confirm it ([9](#9-the-money-before-the-goods)) or wait for it                                  |
-| `returns_goods_not_sent`    | nothing was told of the parcel and the goods are not in (21 days unless set)                                                                 | write to the buyer, or close the rows ([11](#11-goods-that-never-come))                         |
-| `returns_money_late`        | the money is due (goods in, or the proof confirmed) and not back (10 days unless set); not while a dispute or a refund made by hand holds it | `POST /api/returns/:returnId/refund`                                                            |
-| `returns_goods_late`        | the money went ahead and the goods are not in (14 days unless set)                                                                           | follow the parcel ([11](#11-goods-that-never-come))                                             |
-| `return_refunds_in_transit` | a transfer is in transit and Stripe has told neither sent nor failed (3 days unless set)                                                     | look at it in the dashboard of Stripe                                                           |
-| `return_refunds_failed`     | a transfer failed and its rows still owe the money (not while a dispute of the payment is open or a refund made by hand waits for root)      | [13](#13-a-transfer-that-fails)                                                                 |
-| `dispute_refunds_*`         | the same for the rest a statement of the system sends after a dispute lost                                                                   | [13](#13-a-transfer-that-fails)                                                                 |
-| `disputes_to_answer`        | a dispute of the payment of the order is open and no evidence was submitted, marked when the order has a statement                           | [14](#14-a-dispute-at-the-bank)                                                                 |
-| `hand_refunds_to_explain`   | (root) a refund made by hand in the dashboard of Stripe waits for root to say what it was for, a statement of the order open or not          | the decision ([Payments](payments.md#what-money-given-back-by-hand-or-taken-by-a-bank-was-for)) |
+| Alert                       | A statement is listed when                                                                                                                                 | What to do                                                                                      |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `returns_manual_check`      | a statement of the form without the code is open and no admin accepted it                                                                                  | [4](#4-a-statement-of-the-form-without-the-code)                                                |
+| `returns_proof_waiting`     | the buyer wrote the parcel and the shop has not confirmed it (the days written)                                                                            | confirm it ([9](#9-the-money-before-the-goods)) or wait for it                                  |
+| `returns_goods_not_sent`    | nothing was told of the parcel and the goods are not in (the days written; for the form without the code, from the acceptance)                             | write to the buyer, or close the rows ([11](#11-goods-that-never-come))                         |
+| `returns_money_late`        | the money is due (goods in, or the proof confirmed) and not back (the days written); not while a dispute or a refund made by hand holds it                 | `POST /api/returns/:returnId/refund`                                                            |
+| `returns_money_to_send`     | (root, money admin) an admin without the right of the money put the goods of a row on the shelf (a cancel, a step back, an acceptance) and its money waits | `POST /api/returns/:returnId/refund`                                                            |
+| `returns_goods_late`        | the money went ahead and the goods are not in (the days written)                                                                                           | follow the parcel ([11](#11-goods-that-never-come))                                             |
+| `return_refunds_in_transit` | a transfer is in transit and Stripe has told neither sent nor failed (the days written)                                                                    | look at it in the dashboard of Stripe                                                           |
+| `return_refunds_failed`     | a transfer failed and its rows still owe the money (not while a dispute of the payment is open or a refund made by hand waits for root)                    | [13](#13-a-transfer-that-fails)                                                                 |
+| `dispute_refunds_*`         | the same for the rest a statement of the system sends after a dispute lost                                                                                 | [13](#13-a-transfer-that-fails)                                                                 |
+| `disputes_to_answer`        | a dispute of the payment of the order is open and no evidence was submitted, marked when the order has a statement                                         | [14](#14-a-dispute-at-the-bank)                                                                 |
+| `hand_refunds_to_explain`   | (root) a refund made by hand in the dashboard of Stripe waits for root to say what it was for, a statement of the order open or not                        | the decision ([Payments](payments.md#what-money-given-back-by-hand-or-taken-by-a-bank-was-for)) |
 
 The alerts of the statements name the list of the statements with the filters of their cases (`GET /api/returns`), the alerts of the refunds name `GET /api/payments/refunds` with the purpose and the state of their cases, the alert of the disputes `GET /api/payments/disputes?toAnswer=true`; the count of an alert is the total of its list. The list of the refunds names the statement of each transfer (`returnId`); the list of the statements also finds a statement by its code (`q=W42-2`), and the card of an order gives for each item the units left to send (`toShip`). Every alert of the money is in [Payments](payments.md#the-alerts).

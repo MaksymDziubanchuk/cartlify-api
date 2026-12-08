@@ -7,10 +7,11 @@ describe('maskUrlSecrets', () => {
     expect(maskUrlSecrets('/api/products/7')).toBe('/api/products/7');
   });
 
-  it('leaves the search and filter parameters as they were sent', () => {
-    const url = '/api/products?search=red%20phone&categoryIds=1,2&minPrice=10&sort=price';
-
-    expect(maskUrlSecrets(url)).toBe(url);
+  // the same key finds a person in the lists of an admin, so the text searched is hidden everywhere
+  it('leaves the filter parameters as they were sent and hides the text searched', () => {
+    expect(
+      maskUrlSecrets('/api/products?search=red%20phone&categoryIds=1,2&minPrice=10&sort=price'),
+    ).toBe('/api/products?search=[hidden]&categoryIds=1,2&minPrice=10&sort=price');
   });
 
   it.each([
@@ -130,5 +131,30 @@ describe('maskUrlSecrets', () => {
     it('keeps a path that does not decode as it is when it is not a secret one', () => {
       expect(maskUrlSecrets('/api/products/%E0%A4%A')).toBe('/api/products/%E0%A4%A');
     });
+  });
+});
+
+// the text typed to find a person (an email, a phone, a name) is data of that person: the log of
+// the server keeps it past the deletion of the account and the terms of the policy, so it is hidden
+// as the journal of the views keeps it apart (src/plugins/personAccess.plugin.ts)
+describe('maskUrlSecrets: the text searched', () => {
+  it.each([
+    ['/api/users?email=anna%40example.com&limit=20', '/api/users?email=[hidden]&limit=20'],
+    ['/api/orders?phone=%2B380501234567', '/api/orders?phone=[hidden]'],
+    ['/api/returns?q=Koval&accepted=false', '/api/returns?q=[hidden]&accepted=false'],
+    ['/api/users?search=anna&name=Anna', '/api/users?search=[hidden]&name=[hidden]'],
+    [
+      '/api/orders?customer=Anna&recipient=Ivan',
+      '/api/orders?customer=[hidden]&recipient=[hidden]',
+    ],
+    ['/api/admin/audit-log?text=refund', '/api/admin/audit-log?text=[hidden]'],
+    ['/api/orders?userId=anna@example.com', '/api/orders?userId=[hidden]'],
+  ])('hides %s', (url, masked) => {
+    expect(maskUrlSecrets(url)).toBe(masked);
+  });
+
+  it('leaves the filters that are no text of a person', () => {
+    const url = '/api/orders?statuses=paid&from=2026-01-01&limit=20&sortOrder=desc';
+    expect(maskUrlSecrets(url)).toBe(url);
   });
 });

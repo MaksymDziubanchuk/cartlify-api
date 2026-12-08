@@ -15,6 +15,7 @@ export function moneyCsvColumns<T>(
   const columns: CsvColumn<T>[] = [
     { header: 'sold_units', kind: 'number', value: (row) => moneyOf(row).sales.units },
     { header: 'sold_revenue', kind: 'money', value: (row) => moneyOf(row).sales.revenue },
+    { header: 'sold_tax', kind: 'money', value: (row) => moneyOf(row).sales.tax },
     { header: 'sold_cost', kind: 'money', value: (row) => moneyOf(row).sales.cost },
     { header: 'sold_margin', kind: 'money', value: (row) => moneyOf(row).sales.margin },
     {
@@ -24,9 +25,11 @@ export function moneyCsvColumns<T>(
     },
     { header: 'returned_units', kind: 'number', value: (row) => moneyOf(row).returns.units },
     { header: 'returned_revenue', kind: 'money', value: (row) => moneyOf(row).returns.revenue },
+    { header: 'returned_tax', kind: 'money', value: (row) => moneyOf(row).returns.tax },
     { header: 'returned_cost', kind: 'money', value: (row) => moneyOf(row).returns.cost },
     { header: 'net_units', kind: 'number', value: (row) => moneyOf(row).net.units },
     { header: 'net_revenue', kind: 'money', value: (row) => moneyOf(row).net.revenue },
+    { header: 'net_tax', kind: 'money', value: (row) => moneyOf(row).net.tax },
     { header: 'net_cost', kind: 'money', value: (row) => moneyOf(row).net.cost },
     { header: 'net_margin', kind: 'money', value: (row) => moneyOf(row).net.margin },
     { header: 'net_margin_percent', kind: 'money', value: (row) => moneyOf(row).net.marginPercent },
@@ -116,6 +119,11 @@ export function deliveryCsvColumns<T>(
       value: (row) => deliveryOf(row)?.returnShipping.deducted,
     },
     {
+      header: 'return_shipping_deducted_tax',
+      kind: 'money',
+      value: (row) => deliveryOf(row)?.returnShipping.deductedTax,
+    },
+    {
       header: 'return_shipping_reimbursed',
       kind: 'money',
       value: (row) => deliveryOf(row)?.returnShipping.reimbursed,
@@ -151,8 +159,15 @@ export function paymentsCsvColumns<T>(
     { header: 'late_refunded', kind: 'money', value: (row) => late(row)?.refunded },
     { header: 'late_result', kind: 'money', value: (row) => late(row)?.result },
     { header: 'compensations_given', kind: 'money', value: (row) => given(row)?.given },
+    { header: 'compensations_tax', kind: 'money', value: (row) => given(row)?.tax },
+    {
+      header: 'decided_tax',
+      kind: 'money',
+      value: (row) => paymentsOf(row)?.decidedTax,
+    },
     { header: 'received_buyers', kind: 'money', value: (row) => back(row)?.buyers },
     { header: 'received_carriers', kind: 'money', value: (row) => back(row)?.carriers },
+    { header: 'received_corrections', kind: 'money', value: (row) => back(row)?.corrections },
   ];
 }
 
@@ -163,6 +178,11 @@ export function summaryCsvColumns<T>(summaryOf: (row: T) => AdminMoneySummaryDto
     { header: 'income_items', kind: 'money', value: (row) => summaryOf(row).income.items },
     { header: 'income_delivery', kind: 'money', value: (row) => summaryOf(row).income.delivery },
     { header: 'income_total', kind: 'money', value: (row) => summaryOf(row).income.total },
+    {
+      header: 'income_after_fees',
+      kind: 'money',
+      value: (row) => summaryOf(row).income.afterFees,
+    },
     {
       header: 'expense_cost_of_goods',
       kind: 'money',
@@ -178,6 +198,11 @@ export function summaryCsvColumns<T>(summaryOf: (row: T) => AdminMoneySummaryDto
       header: 'expense_other_refunds',
       kind: 'money',
       value: (row) => summaryOf(row).expenses.otherRefunds,
+    },
+    {
+      header: 'expense_payment_fees',
+      kind: 'money',
+      value: (row) => summaryOf(row).expenses.paymentFees,
     },
     { header: 'expense_total', kind: 'money', value: (row) => summaryOf(row).expenses.total },
     { header: 'margin_items', kind: 'money', value: (row) => summaryOf(row).margin.items },

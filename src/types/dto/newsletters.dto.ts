@@ -181,7 +181,13 @@ export type NewsletterSubscriberStatus =
   'pending' | 'active' | 'paused_complaint' | 'stopped_bounce' | 'ended';
 
 export type NewsletterEndReason =
-  'unsubscribed' | 'account_deleted' | 'removed_by_admin' | 'expired' | 'not_me' | 'bounced';
+  | 'unsubscribed'
+  | 'email_changed'
+  | 'account_deleted'
+  | 'removed_by_admin'
+  | 'expired'
+  | 'not_me'
+  | 'bounced';
 
 // a bucket of the subscriptions in force by language; null is the subscriptions without one
 export interface NewsletterLocaleBucketDto {
@@ -613,21 +619,4 @@ export interface NewsletterTranslateResponseDto {
   // for each language asked, the drafts by the key of the text
   translations: Record<string, Record<string, string>>;
   warnings: NewsletterTranslateWarningDto[];
-}
-
-// POST /<mail provider>/webhook: the events of the mails of the newsletters
-export interface HandleMailWebhookDto {
-  // the headers of the request, the signature of the provider among them
-  headers: Readonly<Record<string, string | string[] | undefined>>;
-  // the exact bytes of the body, which the signature is made over
-  rawBody: Buffer;
-}
-
-export interface MailWebhookResponseDto {
-  received: true;
-  // events the database applied to a mail of this environment
-  applied: number;
-  // events left alone: a kind the app does not keep, a mail of another environment or of no
-  // campaign, a recipient this database does not have
-  skipped: number;
 }

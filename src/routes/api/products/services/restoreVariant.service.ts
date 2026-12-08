@@ -1,6 +1,7 @@
 import { getPgMessage } from '@db/client.js';
 import { inAdminTx } from '@routes/api/attributes/services/helpers/directory.helper.js';
-import { ConflictError, NotFoundError } from '@utils/errors.js';
+import { MAX_PRODUCT_VARIANTS } from '@config/limits.js';
+import { BadRequestError, ConflictError, NotFoundError } from '@utils/errors.js';
 
 import {
   assertCodesFree,
@@ -53,6 +54,12 @@ export async function restoreVariant(dto: RestoreVariantDto): Promise<RestoreVar
       });
       if (!before.deletedAt) throw new ConflictError('VARIANT_NOT_DELETED');
       if (product.deletedAt) throw new ConflictError('PRODUCT_DELETED');
+
+      // the limit counts the variants for sale: this one comes back among them
+      const have = await tx.productVariant.count({ where: { productId, deletedAt: null } });
+      if (have + 1 > MAX_PRODUCT_VARIANTS) {
+        throw new BadRequestError('PRODUCT_VARIANTS_TOO_MANY', { max: MAX_PRODUCT_VARIANTS, have });
+      }
 
       await assertCodesFree(tx, [{ sku: before.sku, barcode: before.barcode }], {
         ignoreVariantId: variantId,

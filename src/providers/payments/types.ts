@@ -29,6 +29,9 @@ export type RefundAnswer = {
   // number), for the buyer to follow the money at the bank: null until the provider has it, and
   // for a way of paying without one
   bankReference: string | null;
+  // pending because the provider refused the key of the shop (revoked, without the right): no
+  // failure of the refund, the money goes once the key is fixed, but a person has to fix it
+  keyRefused?: true;
 };
 
 // a refund of a payment the way the provider keeps it: ours carry the key of their transfer, one
@@ -84,6 +87,15 @@ export type PaymentDisputeTransaction = {
   createdAt: Date;
 };
 
+// a review of a payment by the provider (its checks of fraud) as it stands now: the state comes
+// from the provider each time, never from the order of events
+export type PaymentReview = {
+  id: string;
+  // the payment it reviews; null for a charge without one (not a payment of the app)
+  paymentId: string | null;
+  open: boolean;
+};
+
 // what the app puts on a dispute as a draft of the evidence, each a text the bank reads (each
 // within the length a provider takes in one field); a field not given is left as it is
 export type DisputeEvidence = {
@@ -119,6 +131,8 @@ export type PaidPage = {
   // the sum taken, digits with two decimals, and its currency lower case
   amount: string;
   currency: string;
+  // the mark of the items the page was opened for; null for a page opened before it carried one
+  itemsMark: string | null;
 };
 
 // what a payment page is, read at the provider the way its payment event is read:
@@ -144,6 +158,9 @@ export type PaymentPageOrder = {
   // what is bought, the way the page shows it: the name each item was confirmed with, its price
   // and units; together they are the total
   items: { name: string; unitPrice: number; quantity: number }[];
+  // the mark of the items the page is opened for (order_items_mark, db/05): the page carries it and
+  // its payment brings it back; an order whose items changed since does not take that money
+  itemsMark: string;
   // what the buyer pays for the delivery, part of the total, 0 when it is free or a pickup: a line
   // of its own on the page
   deliveryPrice: number;
@@ -185,6 +202,18 @@ export type PaymentPageCloseResult =
 // a page of the same order and reservation was opened before with other values (the buyer's
 // language, a setting root changed since): the provider will not give that page again for them,
 // the caller closes it and opens a new one (createCheckout.service.ts)
+// a dispute in a state the app does not know (an appeal the shop turned on at the provider): it
+// can never be followed, the caller skips it and logs it (followDisputes.service.ts)
+export class DisputeStateUnknownError extends Error {
+  constructor(
+    readonly disputeId: string,
+    readonly status: string,
+  ) {
+    super('DISPUTE_STATE_UNKNOWN');
+    this.name = 'DisputeStateUnknownError';
+  }
+}
+
 export class PaymentPageChangedError extends Error {
   constructor(cause: unknown) {
     super('PAYMENT_PAGE_CHANGED', { cause });
@@ -198,6 +227,8 @@ export class PaymentPageChangedError extends Error {
 export interface PaymentProvider extends Provider<PaymentProviderName> {
   // the smallest total it takes in the currency of the shop
   minimumTotal: number;
+  // the ways to pay its page offers, as a buyer reads them (the assistant of the chat names them)
+  methods: readonly string[];
   // how long its payment page may stay open after the reservation of the order ends: at least
   // `least` minutes, and the reservation and the page together at most `mostWithReservation`
   pageMinutes: { least: number; mostWithReservation: number };
@@ -259,6 +290,15 @@ export interface PaymentProvider extends Provider<PaymentProviderName> {
   // the provider cannot be asked
   getDispute(disputeId: string): Promise<PaymentDispute>;
 
+  // a review of a payment as it stands now. Throws PAYMENT_PROVIDER_UNAVAILABLE when the provider
+  // cannot be asked
+  getPaymentReview(reviewId: string): Promise<PaymentReview>;
+
+  // the open review of a payment, none when nothing reviews it now: for a review that opened
+  // before the payment was recorded. Throws PAYMENT_PROVIDER_UNAVAILABLE when the provider cannot
+  // be asked
+  openReviewOf(paymentId: string): Promise<PaymentReview | null>;
+
   // puts a draft of the evidence on a dispute and never submits it: a person reads it at the
   // provider, adds to it and submits it. A refusal of the provider is an answer, the call does not
   // throw for it; throws PAYMENT_PROVIDER_UNAVAILABLE when the provider cannot be asked
@@ -268,4 +308,21 @@ export interface PaymentProvider extends Provider<PaymentProviderName> {
   // was taken while its event did not come. Throws PAYMENT_PROVIDER_UNAVAILABLE when the provider
   // cannot be asked
   readPaidPage(pageId: string): Promise<PaymentPageReading>;
+
+  // the fee the provider took on a line of the money journal once it settled it: of a payment (its
+  // charge), of a refund, of a move of a dispute on the balance (balanceTxId); above 0 taken, below 0
+  // given back, in the currency of its balance, digits of the money. null while it has not settled
+  // it, or for a line of another event. Throws PAYMENT_PROVIDER_UNAVAILABLE when it cannot be asked
+  feeOf(line: PaymentFeeLine): Promise<PaymentFee | null>;
 }
+
+// a line of the money journal whose fee the provider is asked for
+export type PaymentFeeLine = {
+  event: string;
+  paymentId: string | null;
+  refundId: string | null;
+  balanceTxId: string | null;
+};
+
+// what the provider took on it
+export type PaymentFee = { fee: string; currency: string };

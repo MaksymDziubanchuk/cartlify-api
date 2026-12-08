@@ -5,6 +5,8 @@ import {
   parsePaymentPageLink,
   type OrderPaymentPage,
 } from '@providers/payments/pageLink.js';
+import { tx } from '@db/client.js';
+import { setAdminContext } from '@db/dbContext.service.js';
 import { ServiceUnavailableError, isAppError } from '@utils/errors.js';
 
 import type { OrderId } from 'types/ids.js';
@@ -67,10 +69,32 @@ export async function scheduleOrderReservationExpiry(
   }
 }
 
+// the link the order keeps in the database too: Redis may lose its data, and the sweep of the
+// database then closes the page from it (orderTimeoutJobs.helper.ts). The system writes it
+async function writePageOfOrder(orderId: OrderId, link: string | null): Promise<void> {
+  await tx(async (db) => {
+    await setAdminContext(db);
+    await db.$queryRaw`
+      select cartlify.set_order_payment_page(${orderId}::int, ${link}::text) as found
+    `;
+  });
+}
+
+async function pageOfOrder(orderId: OrderId): Promise<OrderPaymentPage | null> {
+  const [row] = await tx(async (db) => {
+    await setAdminContext(db);
+    return db.$queryRaw<{ link: string | null }[]>`
+      select "paymentPage" as link from cartlify.orders where id = ${orderId}::int
+    `;
+  });
+  return parsePaymentPageLink(row?.link ?? null);
+}
+
 export async function setOrderPaymentPageLink(
   orderId: OrderId,
   page: OrderPaymentPage,
 ): Promise<void> {
+  await writePageOfOrder(orderId, formatPaymentPageLink(page));
   try {
     const redis = await getRedis();
 
@@ -84,21 +108,24 @@ export async function setOrderPaymentPageLink(
   }
 }
 
-// the payment page of the order, null when none was linked
+// the payment page of the order, null when none was linked: the link of Redis, else the one the
+// order keeps (Redis lost its data, or cannot be asked)
 export async function getOrderPaymentPageLink(orderId: OrderId): Promise<OrderPaymentPage | null> {
   try {
     const redis = await getRedis();
-
-    return parsePaymentPageLink(
+    const link = parsePaymentPageLink(
       await redis.hGet(redisKeys.orderPaymentSessionMap, String(orderId)),
     );
-  } catch (err: unknown) {
-    throw toRedisUnavailableError(err);
+    if (link) return link;
+  } catch {
+    // the order keeps the link
   }
+  return pageOfOrder(orderId);
 }
 
 // the order needs no page any more (paid, released): its link and the time of a closed page go
 export async function deleteOrderPaymentPageLink(orderId: OrderId): Promise<void> {
+  await writePageOfOrder(orderId, null);
   try {
     const redis = await getRedis();
     await redis.hDel(redisKeys.orderPaymentSessionMap, String(orderId));

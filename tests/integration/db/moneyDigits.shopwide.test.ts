@@ -32,6 +32,27 @@ describe('cartlify.money_digits', () => {
     expect(await asGuestWith<number>('isk', digits)).toBe(0);
   });
 
+  // the units money given back pays by the shares of the units (return_row_units_covered): each
+  // unit but the last its part rounded to the money of the shop, the last the rest (item 1 after the
+  // last round of the logic)
+  it('counts the units money pays by the shares of the units, in cents and in whole yen', async () => {
+    const covered = (currency: string, amount: number, received: number) =>
+      asGuestWith<number>(
+        currency,
+        `select cartlify.return_row_units_covered(3, ${amount}::numeric, ${received}::numeric) as value`,
+      );
+
+    const euro = [];
+    for (const received of [3.32, 3.33, 6.66, 9.99, 10])
+      euro.push(await covered('eur', 10, received));
+    const yen = [];
+    for (const received of [332, 333, 666, 999, 1000])
+      yen.push(await covered('jpy', 1000, received));
+
+    expect(euro).toEqual([0, 1, 2, 2, 3]);
+    expect(yen).toEqual([0, 1, 2, 2, 3]);
+  });
+
   it('rounds the tax of a part of the delivery to a whole yen in a shop of yen', async () => {
     expect(
       await asGuestWith<string>(

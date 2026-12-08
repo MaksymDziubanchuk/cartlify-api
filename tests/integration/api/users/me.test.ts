@@ -245,12 +245,12 @@ describe('the right to run the newsletters in GET /api/users/me', () => {
   });
 
   it('is false for an admin root did not allow', async () => {
-    expect(await rightOf(accessCookie(await newUser({ role: 'ADMIN' })))).toBe(false);
+    expect(await rightOf(accessCookie(await newUser({ role: 'ADMIN', money: false })))).toBe(false);
   });
 
   it('is true for an admin root allowed', async () => {
     const root = await newUser({ role: 'ROOT' });
-    const admin = await newUser({ role: 'ADMIN' });
+    const admin = await newUser({ role: 'ADMIN', money: false });
     await giveNewsletterRight(root.id, admin.id);
 
     expect(await rightOf(accessCookie(admin))).toBe(true);
@@ -264,8 +264,8 @@ describe('the right to run the newsletters in GET /api/users/me', () => {
 
   it('is in the answer of the change of the profile too, with the same value', async () => {
     const root = await newUser({ role: 'ROOT' });
-    const admin = await newUser({ role: 'ADMIN' });
-    const plain = await newUser({ role: 'ADMIN' });
+    const admin = await newUser({ role: 'ADMIN', money: false });
+    const plain = await newUser({ role: 'ADMIN', money: false });
     await giveNewsletterRight(root.id, admin.id);
 
     const answers = [];
@@ -289,12 +289,12 @@ describe('the right to handle the money in GET /api/users/me', () => {
 
   it('is false for a user and for an admin root did not allow', async () => {
     expect(await rightOf(accessCookie(await newUser()))).toBe(false);
-    expect(await rightOf(accessCookie(await newUser({ role: 'ADMIN' })))).toBe(false);
+    expect(await rightOf(accessCookie(await newUser({ role: 'ADMIN', money: false })))).toBe(false);
   });
 
   it('is true for an admin root allowed and for root, and follows root at once', async () => {
     const root = await newUser({ role: 'ROOT' });
-    const admin = await newUser({ role: 'ADMIN' });
+    const admin = await newUser({ role: 'ADMIN', money: false });
 
     expect(await rightOf(accessCookie(root))).toBe(true);
     await giveMoneyRight(root.id, admin.id);
@@ -305,7 +305,7 @@ describe('the right to handle the money in GET /api/users/me', () => {
 
   it('is in the answer of the change of the profile too, with the same value', async () => {
     const root = await newUser({ role: 'ROOT' });
-    const admin = await newUser({ role: 'ADMIN' });
+    const admin = await newUser({ role: 'ADMIN', money: false });
     await giveMoneyRight(root.id, admin.id);
 
     const res = await patch(accessCookie(admin), { name: 'Same name' });

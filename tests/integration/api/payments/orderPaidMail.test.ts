@@ -1,3 +1,4 @@
+import env from '@config/env.js';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
 
@@ -16,6 +17,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { watchMail } from '../../../helpers/mail.js';
+import { inRoleTx } from '../../../helpers/ownerDb.js';
 import { placeOrder, placeOrderOf } from '../../../helpers/orders.js';
 
 // the mail the stripe webhook sends once an order is paid; the order is a real order of a user
@@ -30,6 +32,22 @@ let orderId: number;
 const userIds: number[] = [];
 
 const log = () => ({ warn: jest.fn(), error: jest.fn() });
+
+// when the mail of the payment of an order went, as the order keeps it
+const paidMailAtOf = async (orderId: number) =>
+  (
+    await asAdmin((tx) =>
+      tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { paidMailAt: true } }),
+    )
+  ).paidMailAt;
+
+// an order whose mail never went: the mark taken away (the helper may have paid it without a mail)
+const clearPaidMail = (orderId: number) =>
+  inRoleTx(
+    'postgres',
+    (db) => db.rows('update cartlify.orders set "paidMailAt" = null where id = $1', orderId),
+    { commit: true },
+  );
 
 beforeAll(async () => {
   app = await startApp();
@@ -111,9 +129,9 @@ describe('sendOrderPaidEmail', () => {
     const shown = new Intl.DateTimeFormat('en-GB', {
       dateStyle: 'long',
       timeStyle: 'short',
-      timeZone: 'UTC',
+      timeZone: env.SHOP_TIME_ZONE,
     }).format(paidAt!);
-    expect(mails[0]!.text).toContain(`${shown} UTC`);
+    expect(mails[0]!.text).toContain(`${shown} (${env.SHOP_TIME_ZONE})`);
   });
 
   // the mail names the variants of the order as the confirmation named them (the copies), a line
@@ -162,15 +180,27 @@ describe('sendOrderPaidEmail', () => {
     );
   });
 
+  it('marks the mail of a payment sent when it went', async () => {
+    const product = await createProduct({ price: 10, stock: 5 });
+    const buyer = await createUser();
+    userIds.push(buyer.id);
+    const paidId = await placeOrder(app, csrf, buyer, product, 'paid');
+    await clearPaidMail(paidId);
+
+    await sendOrderPaidEmail(paidId, log());
+
+    expect(await paidMailAtOf(paidId)).toEqual(expect.any(Date));
+  });
+
   // the payment is recorded before the mail: a failure must not reach the webhook,
-  // or stripe would deliver the event again
+  // or stripe would deliver the event again; the order keeps no mark, the worker sends it again
   it('only logs a mail that could not be sent', async () => {
     jest
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(new Response('{"errors":[{"message":"down"}]}', { status: 503 }));
     const logger = log();
 
-    await expect(sendOrderPaidEmail(orderId, logger)).resolves.toBeUndefined();
+    await expect(sendOrderPaidEmail(orderId, logger)).resolves.toBe(false);
 
     expect(logger.error).toHaveBeenCalledWith(
       expect.objectContaining({ orderId }),
@@ -191,7 +221,7 @@ describe('sendOrderPaidEmail', () => {
   it('skips an order that is gone with a warning', async () => {
     const logger = log();
 
-    await expect(sendOrderPaidEmail(2_000_000_000, logger)).resolves.toBeUndefined();
+    await expect(sendOrderPaidEmail(2_000_000_000, logger)).resolves.toBe(false);
 
     expect(logger.warn).toHaveBeenCalledWith(
       { orderId: 2_000_000_000 },

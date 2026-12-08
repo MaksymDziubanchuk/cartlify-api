@@ -22,7 +22,7 @@ import { refundsOf } from '../../helpers/stripe.js';
 // delivered before the admin marked it, a statement that extends another, the account deleted while
 // a statement is open. The days of grace after the end of the contract (16) are not walked here:
 // the database checks the period by its own clock, which a test cannot move; api/orders/withdrawal
-// and db/withdrawal hold them
+// and db/withdrawal.shopwide hold them
 
 let app: FastifyInstance;
 let csrf: Csrf;
@@ -58,9 +58,7 @@ async function sentOrder(units: number) {
   const { orderId, paymentId } = await placePaidOrderOf(app, csrf, buyer, [
     { item: product, quantity: units },
   ]);
-  expect(
-    (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' })).statusCode,
-  ).toBe(200);
+  expect((await j.post(admin, `/api/orders/${orderId}/shipments`)).statusCode).toBe(200);
   return { buyer, orderId, paymentId };
 }
 
@@ -78,11 +76,18 @@ const plusDays = (day: string, days: number) => {
 describe('the period and the life of a statement', () => {
   it('counts the period from the moment of the delivery the admin gives, not from the step', async () => {
     const { buyer, orderId } = await sentOrder(1);
-    const sent = (await orderCardOf(orderId)).shipments[0].shippedAt as string;
+    const [parcel] = (await orderCardOf(orderId)).shipments as {
+      id: number;
+      state: string;
+      shippedAt: string;
+    }[];
+    const sent = parcel!.shippedAt;
 
-    // the tracking of the carrier says it was delivered right when it was sent off: the earliest
-    const delivered = await j.patch(admin, `/api/orders/${orderId}/status`, {
-      status: 'delivered',
+    // the tracking of the carrier says it was delivered right when it was sent off: the earliest;
+    // the admin marks the parcel delivered, the order follows it
+    const delivered = await j.post(admin, `/api/orders/${orderId}/shipments/${parcel!.id}/state`, {
+      from: parcel!.state,
+      state: 'delivered',
       deliveredAt: sent,
     });
 

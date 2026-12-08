@@ -174,6 +174,31 @@ describe('an early warning of fraud of an order not sent', () => {
     expect(decided.statusCode).toBe(200);
     expect((await buyerCardOf(order.buyer, order.orderId)).paymentCheck).toBe(false);
   });
+
+  // Stripe tells a warning again and updates it: the decision of root stands
+  it('holds and mails no more for the warning told again or updated once root let the order go', async () => {
+    const order = await paidOrder();
+    const { warning } = await warn(order.paymentId);
+    const decided = await app.inject({
+      method: 'POST',
+      url: `/api/orders/${order.orderId}/holds/fraud_warning/decision`,
+      headers: withCsrf(csrf, accessCookie(root)),
+      payload: { decision: 'ship', note: 'The buyer confirmed the order by phone.' },
+    });
+    expect(decided.statusCode).toBe(200);
+    const mails = watchMail();
+
+    await warn(order.paymentId, { id: warning.id }, 'radar.early_fraud_warning.updated');
+    await warn(order.paymentId, { id: warning.id });
+
+    expect(await orderOf(order.orderId)).toEqual({
+      status: 'paid',
+      holds: [],
+      fraudWarnedAt: null,
+    });
+    expect(checkMailsTo(mails, order.buyer.email)).toEqual([]);
+    expect((await buyerCardOf(order.buyer, order.orderId)).paymentCheck).toBe(false);
+  });
 });
 
 describe('an early warning of fraud of an order sent', () => {

@@ -1,5 +1,6 @@
 import { t } from '@config/i18n.js';
 import { withdrawalRightOf, type WithdrawalRuleName } from '@helpers/withdrawal.js';
+import { mailZoneOf } from '../mailTime.js';
 
 type RuledItem = { name: string; withdrawal?: WithdrawalRuleName };
 
@@ -53,7 +54,7 @@ export function withdrawalOfferOf(
       ? t('withdrawal.untilDate', locale, {
           date: new Intl.DateTimeFormat(dateFormatLocale(locale), {
             dateStyle: 'long',
-            timeZone: args.timeZone ?? 'UTC',
+            timeZone: mailZoneOf(args.timeZone),
           }).format(args.withdrawalEndsAt),
         })
       : stage === 'paid'

@@ -93,4 +93,17 @@ describe('productsWithoutCustomsData', () => {
       { productId: 3, name: 'Lamp' },
     ]);
   });
+
+  // the declaration of a parcel names the weight of a unit; the cart does not ask it
+  it('names a product without the weight of a unit only where the weights are asked', () => {
+    const products = [
+      { productId: 1, name: 'Shirt', hsCode: '610510', originCountry: 'PT', weightGrams: null },
+      { productId: 2, name: 'Mug', hsCode: '691200', originCountry: 'PT', weightGrams: 350 },
+    ];
+
+    expect(productsWithoutCustomsData(products)).toEqual([]);
+    expect(productsWithoutCustomsData(products, { weights: true })).toEqual([
+      { productId: 1, name: 'Shirt' },
+    ]);
+  });
 });

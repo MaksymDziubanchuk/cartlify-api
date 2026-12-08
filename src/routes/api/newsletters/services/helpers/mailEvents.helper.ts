@@ -28,15 +28,18 @@ export const mailTagsOf = (campaignId: number, recipientId: number): Record<stri
 // what the database applies (newsletter_apply_event): the kind of the event, and for a drop the
 // reason the provider gave, when it is one the database knows
 export type MailEventToApply = {
+  // the campaign the mail was made for: the database checks the mail is of it
+  campaignId: number;
   recipientId: number;
-  event: MailEventKind;
+  // a delivery tells the newsletters nothing (the mails of the buyers keep it, buyerMails.ts)
+  event: Exclude<MailEventKind, 'delivered'>;
   dropReason: MailDropReason | null;
 };
 
 export type ReadMailEvents = {
   // the events to apply, in the order the provider sent them
   toApply: MailEventToApply[];
-  // events of a kind the app does not keep (delivered, opened, ...)
+  // events of a kind the newsletters do not keep (delivered, opened, ...)
   ignored: number;
   // events of a kind it keeps that are not of a mail of this environment, and items that are no
   // events at all
@@ -59,6 +62,10 @@ export function readMailEvents(
   const read: ReadMailEvents = { toApply: [], ignored: reading.ignored, skipped: reading.invalid };
 
   for (const { kind, dropReason, tags } of reading.events) {
+    if (kind === 'delivered') {
+      read.ignored += 1;
+      continue;
+    }
     const campaignId = idOf(tags[CAMPAIGN]);
     const recipientId = idOf(tags[RECIPIENT]);
 
@@ -67,7 +74,7 @@ export function readMailEvents(
       continue;
     }
 
-    read.toApply.push({ recipientId, event: kind, dropReason });
+    read.toApply.push({ campaignId, recipientId, event: kind, dropReason });
   }
 
   return read;

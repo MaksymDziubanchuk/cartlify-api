@@ -5,19 +5,12 @@ import { shopSettings } from '@config/shopSettings.js';
 import { getPgMessage, tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { failureCodeOf, failureOf } from '@helpers/failureOf.js';
-import { holdReasonsOf } from '@helpers/orderHolds.js';
 import { deliveryProvider, type DeliveryEvent } from '@providers/delivery/index.js';
 import { ForbiddenError, ServiceUnavailableError, UnauthorizedError } from '@utils/errors.js';
 
 import type { FastifyBaseLogger } from 'fastify';
 
-import {
-  assertLaidOut,
-  itemsToSendOf,
-  type BoxItem,
-} from '../../orders/services/helpers/parcelItems.helper.js';
-import { parcelCaseSql } from '../../orders/services/helpers/parcelCases.helper.js';
-import { sendOrderStatusEmail } from '../../orders/services/helpers/sendOrderStatusEmail.helper.js';
+import { sendOrderMoveMails } from '../../orders/services/helpers/orderMoveMails.helper.js';
 import { writeSystemStatementLog } from '@routes/api/returns/services/helpers/systemStatementLog.helper.js';
 import { sendReturnByShopEmail } from '../../returns/services/helpers/sendReturnByShopEmail.helper.js';
 import {
@@ -27,30 +20,35 @@ import {
   writeSystemRejection,
 } from '@db/systemLog.helper.js';
 
-// What the events of the delivery provider do (decisions 9, 19, 22, 36 of the delivery): a parcel
-// moves forward only (made, sent, delivered; back to the shop, back, lost), never back and never
-// after its void; the order follows its live parcels: shipped when the carrier has taken every one
-// and they hold every unit, delivered when every one is delivered. A parcel the database does not
+// What the events of the delivery provider do (decisions 9, 19, 22, 36 of the delivery, 12 and 16
+// of the check of the logic, 6 of the final check): a parcel moves forward only (made, sent,
+// delivered; back to the shop, back, lost), never back and never after its void, but a parcel an
+// admin ended by hand (stateByHand: delivered, back, lost), which the same end of the carrier takes
+// over and an event of the carrier later than the step of the admin (stateByHandAt) moves on: a
+// delivery to anything further, an end back or lost to another end; a parcel an admin marked sent (the carrier took it and said
+// nothing) moves on by the events further on, the moment of its send the admin's; the order follows its live parcels in the database
+// (follow_order_parcels, the trigger of the parcels): shipped once the first is gone, delivered when
+// every one is over, at the latest delivery of those delivered. A parcel the database does not
 // know, a repeat, an event of a voided parcel, change nothing. The creation of a parcel is
 // synchronous: its own events (created, failed) repeat what the app knows. Everything runs as the
 // system; the mails go after the commit. An order something holds is not moved (the parcel is, it
-// is a fact): the admin is told by the alert parcels_ahead_of_order. A parcel the carrier says the
-// buyer refused opens the statement of the refusal itself, with the moment of the event
-// (decision 16); one that goes back without a reason, is back or is lost waits for the admin (the
-// alerts parcels_coming_back and parcels_lost)
+// is a fact): the admin is told by the alert parcels_ahead_of_order, and the order follows once
+// nothing holds it. A parcel that goes back, for whatever reason, opens the statement of the refusal
+// itself, with the moment of the event (decision 16 of the delivery, 13 of the check of the logic);
+// one back with no event of its way back, or lost, waits for the admin (the alerts
+// parcels_coming_back and parcels_lost)
 
 type EventLog = Pick<FastifyBaseLogger, 'info' | 'warn' | 'error'>;
 
-const NO_SIZES = { weightGrams: null, lengthMm: null, widthMm: null, heightMm: null };
-
-// how far a state is: an event moves a parcel only to a state further on
-// (a parcel going back that the carrier delivers after all is delivered)
+// how far a state is: an event moves a parcel only to a state further on (a parcel going back
+// that the carrier delivers after all is delivered); a parcel that ended (delivered, back, lost)
+// stays as it ended
 const RANK: Record<ParcelState, number> = {
   created: 0,
   void_pending: 0,
   sent: 1,
   returning: 2,
-  delivered: 3,
+  delivered: 4,
   returned: 4,
   lost: 4,
   voided: 9,
@@ -59,16 +57,16 @@ const RANK: Record<ParcelState, number> = {
 // the states a parcel ends in
 const OVER: ParcelState[] = ['delivered', 'returned', 'lost'];
 
-const STATE_OF: Record<Exclude<DeliveryEvent['kind'], 'created' | 'failed'>, ParcelState> = {
+const STATE_OF: Record<
+  Exclude<DeliveryEvent['kind'], 'created' | 'failed' | 'problem'>,
+  ParcelState
+> = {
   collected: 'sent',
   delivered: 'delivered',
   returning: 'returning',
   returned: 'returned',
   lost: 'lost',
 };
-
-const LIVE = (one: { rolledBackAt: Date | null; state: ParcelState }) =>
-  one.rolledBackAt === null && one.state !== 'void_pending' && one.state !== 'voided';
 
 // the moment of an event as the columns keep it: utc without a zone
 // now, in milliseconds as the columns keep the times: a moment of the provider ahead of the clock
@@ -83,35 +81,133 @@ type Outcome = {
   orderId: number;
   shipped: boolean;
   delivered: boolean;
+  // a delivered order a parcel of which the carrier moved on: shipped again
+  undelivered: boolean;
   // the moment the buyer refused the parcel, as the provider tells it
   refusedAt: Date | null;
 } | null;
+
+// a problem of a live parcel that has not ended: it keeps its state, the mark (the latest code, the
+// moment it was written and the time the carrier gave it) holds it before the admin in the alert
+// parcels_problem until the carrier tells that it moves on. The same problem told again (the
+// webhook repeats its events) changes nothing
+async function markProblem(
+  db: Prisma.TransactionClient,
+  event: DeliveryEvent,
+  parcel: { id: number; orderId: number },
+  now: {
+    state: ParcelState;
+    problemCode: string | null;
+    problemEventAt: Date | null;
+    problemClearedAt: Date | null;
+  },
+): Promise<void> {
+  if (OVER.includes(now.state)) return;
+  const code = (event.code ?? 'unknown').slice(0, 40);
+  if (now.problemCode === code) return;
+  // a problem the carrier saw before the one marked, told later, is no news (the fourth check);
+  // nor one older than the event that ended the last mark (the parcel moved on since)
+  if (now.problemEventAt !== null && event.at < now.problemEventAt) return;
+  if (now.problemClearedAt !== null && event.at < now.problemClearedAt) return;
+  await db.$executeRaw`
+    update cartlify.order_shipments
+    set "problemAt" = ${NOW_MS}, "problemEventAt" = ${atOf(event)}, "problemCode" = ${code},
+      "updatedAt" = (now() at time zone 'UTC')
+    where id = ${parcel.id}::int
+  `;
+  await writeSystemLog(db, {
+    entityType: 'order',
+    entityId: parcel.orderId,
+    action: 'ORDER_SHIPMENT_CHANGE',
+    event: 'delivery.parcel_problem',
+    changes: [
+      { field: 'parcelId', old: null, new: parcel.id },
+      { field: 'problemCode', old: null, new: code },
+    ],
+  });
+}
 
 async function applyOne(db: Prisma.TransactionClient, event: DeliveryEvent): Promise<Outcome> {
   if (event.kind === 'created' || event.kind === 'failed') return null;
 
   const parcel = await db.orderShipment.findUnique({
     where: { providerParcelId: event.parcelId },
-    select: { id: true, orderId: true, returnId: true, rolledBackAt: true },
+    select: { id: true, orderId: true, returnId: true },
   });
-  // a parcel of a statement, or one a step back took back: not the events' to move
-  if (!parcel || parcel.returnId !== null || parcel.rolledBackAt !== null) return null;
+  // a parcel of a statement: not the events' to move
+  if (!parcel || parcel.returnId !== null) return null;
 
-  // the events of an order go one after another
-  await db.$queryRaw`select id from cartlify.orders where id = ${parcel.orderId} for update`;
+  // the events of an order go one after another; the status the order had before the event
+  const [order] = await db.$queryRaw<{ status: string }[]>`
+    select status::text as status from cartlify.orders where id = ${parcel.orderId} for update
+  `;
 
-  const next = STATE_OF[event.kind];
   const now = await db.orderShipment.findUniqueOrThrow({
     where: { id: parcel.id },
-    select: { state: true },
+    select: {
+      state: true,
+      deliveredAt: true,
+      stateByHand: true,
+      stateByHandAt: true,
+      revivedAt: true,
+      problemEventAt: true,
+      problemCode: true,
+      problemClearedAt: true,
+    },
   });
-  if (RANK[next] <= RANK[now.state]) return null;
+
+  // a voided parcel the carrier has after all (the void did not happen, or the box went to the
+  // courier anyway), whatever it tells of it, a problem too: it stays voided and moves no order, the
+  // mark holds it before the admin in the alert parcels_ahead_of_order (written once)
+  if (now.state === 'voided') {
+    if (now.revivedAt === null) {
+      await db.$executeRaw`
+        update cartlify.order_shipments set "revivedAt" = ${NOW_MS} where id = ${parcel.id}::int
+      `;
+    }
+    return null;
+  }
+
+  if (event.kind === 'problem') {
+    await markProblem(db, event, parcel, now);
+    return null;
+  }
+
+  const next = STATE_OF[event.kind];
+
+  // the parcel goes on in the state it has (held at the customs, then on its way again): an event
+  // of that state later than the problem by the clock of the carrier ends the mark, whenever the
+  // provider told either; an older one tells nothing new
+  if (next === now.state && now.problemEventAt !== null && event.at > now.problemEventAt) {
+    await db.$executeRaw`
+      update cartlify.order_shipments
+      set "problemAt" = null, "problemEventAt" = null, "problemCode" = null,
+        "problemClearedAt" = ${atOf(event)}, "updatedAt" = (now() at time zone 'UTC')
+      where id = ${parcel.id}::int
+    `;
+    return null;
+  }
+
+  // a parcel an admin ended by hand (one rule for every end, item 3 after the last round of the
+  // logic): the same end of the carrier takes it over (a delivery dates it anew, the mark gone); a
+  // different one only when it is later by the clock of the carrier than the step of the admin (an
+  // event that waited at the provider tells what the admin knew better since; one with no time of
+  // its own is dated when it came, as the provider reads it). A delivery by hand moves on by any later
+  // event; an end back or lost only by another end (its way back tells nothing new)
+  const byHand = OVER.includes(now.state) && now.stateByHand;
+  const later = now.stateByHandAt === null || event.at > now.stateByHandAt;
+  if (byHand) {
+    if (now.state !== 'delivered' && !OVER.includes(next)) return null;
+    if (next !== now.state && !later) return null;
+  } else if (RANK[next] <= RANK[now.state]) return null;
 
   // the moment the carrier took it: the event that tells it, or the first one after it, never of
   // the future (a clock of the provider ahead) and never before the order was paid (a date of the
-  // provider that is none: the cost of the send is counted in the period of this moment); the time
-  // of the change is the database's, as the times of the order it is compared with
-  // (parcelCases.helper.ts)
+  // provider that is none: the send is counted in the period of this moment); the moment it was
+  // delivered the same way, never before its send (the period of withdrawal counts from it). The
+  // time of the change is the database's, as the times of the order it is compared with
+  // (parcelCases.helper.ts); the trigger of the parcel keeps the moment of the delivery while it
+  // stands delivered, and marks a parcel taken while it waited for its void (revivedAt, db/05)
   await db.$executeRaw`
     update cartlify.order_shipments
     set state = ${next}::cartlify."ParcelState",
@@ -122,13 +218,46 @@ async function applyOne(db: Prisma.TransactionClient, event: DeliveryEvent): Pro
           (select o."paidAt" from cartlify.orders as o where o.id = order_shipments."orderId")
         )
       ),
+      "deliveredAt" = case when ${next}::cartlify."ParcelState" = 'delivered'::cartlify."ParcelState"
+        then greatest(
+          least(${atOf(event)}, ${NOW_MS}),
+          coalesce(
+            "shippedAt",
+            (select o."paidAt" from cartlify.orders as o where o.id = order_shipments."orderId")
+          )
+        )
+      end,
+      "problemAt" = null,
+      "problemEventAt" = null,
+      "problemCode" = null,
+      "problemClearedAt" = case when "problemEventAt" is not null
+        then greatest(coalesce("problemClearedAt", ${atOf(event)}), ${atOf(event)})
+        else "problemClearedAt" end,
+      "stateByHand" = false,
       "updatedAt" = (now() at time zone 'UTC')
     where id = ${parcel.id}::int
   `;
 
-  const refusedAt = event.kind === 'returning' && event.refused ? event.at : null;
+  // a parcel that goes back, for whatever reason (not collected in time, refused at the door, a
+  // wrong address), is a refusal (decision 13 of the check of the logic): the statement of the
+  // system takes the whole parcel at the moment of the event. The provider tells the last state it
+  // saw, so a parcel may be back at the shop with no event of its way back: the same refusal (one
+  // that was on its way back has its statement already)
+  // (one an admin marked back or lost was on its way back: its statement is there already)
+  const refusedAt =
+    event.kind === 'returning' ||
+    (event.kind === 'returned' &&
+      now.state !== 'returning' &&
+      !(byHand && now.state !== 'delivered'))
+      ? event.at
+      : null;
 
-  const moved = await followParcels(db, parcel.orderId, atOf(event));
+  // the order followed its parcels in the database (follow_order_parcels): the status it has now
+  const after = await db.order.findUniqueOrThrow({
+    where: { id: parcel.orderId },
+    select: { status: true },
+  });
+  const moved = movedBy(order?.status, after.status);
   await writeSystemLog(db, {
     entityType: 'order',
     entityId: parcel.orderId,
@@ -137,108 +266,28 @@ async function applyOne(db: Prisma.TransactionClient, event: DeliveryEvent): Pro
     changes: [
       { field: 'parcelId', old: null, new: parcel.id },
       { field: 'state', old: now.state, new: next },
-      ...(moved.shipped ? [{ field: 'status', old: 'paid', new: 'shipped' }] : []),
-      ...(moved.delivered ? [{ field: 'status', old: 'shipped', new: 'delivered' }] : []),
+      ...(byHand ? [{ field: 'stateByHand', old: true, new: false }] : []),
+      ...(order?.status !== after.status
+        ? [{ field: 'status', old: order?.status ?? null, new: after.status }]
+        : []),
     ],
   });
   return { orderId: parcel.orderId, ...moved, refusedAt };
 }
 
-// The order follows its live parcels (decisions 9, 19, 22 of the delivery, 8 of its check): shipped
-// when the carrier took every one and they hold every unit that travels; delivered when every one
-// is over (delivered, back at the shop, lost), one at least delivered, and a statement holds the
-// units of the ones that did not reach the buyer. An order something holds is not moved. at is the
-// moment of the delivery
-async function followParcels(
-  db: Prisma.TransactionClient,
-  orderId: number,
-  at: Prisma.Sql,
-): Promise<{ shipped: boolean; delivered: boolean }> {
-  const order = await db.order.findUniqueOrThrow({
-    where: { id: orderId },
-    select: { status: true, holds: true },
-  });
-  if (holdReasonsOf(order.holds).length) return { shipped: false, delivered: false };
-
-  const parcels = await db.orderShipment.findMany({
-    where: { orderId, returnId: null, direction: 'to_buyer' },
-    select: { id: true, state: true, rolledBackAt: true },
-  });
-  const live = parcels.filter(LIVE);
-
-  let shipped = false;
-  let delivered = false;
-
-  // shipped: the carrier took every live parcel and they hold every unit that travels
-  if (order.status === 'paid' && live.length && live.every((one) => RANK[one.state] >= 1)) {
-    const boxes = await db.shipmentBox.findMany({
-      where: { shipmentId: { in: live.map((one) => one.id) } },
-      select: { items: true },
-    });
-    let whole = true;
-    try {
-      assertLaidOut(
-        boxes.map((box) => ({ ...NO_SIZES, items: box.items as BoxItem[] })),
-        await itemsToSendOf(db, orderId),
-      );
-    } catch {
-      whole = false;
-    }
-    if (whole) {
-      await db.order.updateMany({
-        where: { id: orderId, status: 'paid' },
-        data: { status: 'shipped' },
-      });
-      shipped = true;
-    }
-  }
-
-  // delivered: at the moment given; never of the future, and never before the send (an admin sent
-  // it by hand after the carrier had it: the moment of the send), the rule of the guard of the
-  // orders (db/05). An order with an open refusal stays shipped, as the guard wants
-  // (ORDER_HAS_OPEN_REFUSAL): the statement waits for the goods as any. A parcel back at the shop
-  // or lost with a unit no statement holds keeps the order sent too: the admin has to tell what
-  // became of it first (the alerts parcels_coming_back and parcels_lost)
-  const status = shipped ? 'shipped' : order.status;
-  const over =
-    live.length > 0 &&
-    live.every((one) => OVER.includes(one.state)) &&
-    live.some((one) => one.state === 'delivered');
-  if (status === 'shipped' && over) {
-    const moved = await db.$executeRaw`
-      update cartlify.orders as t
-      set status = 'delivered'::cartlify."OrderStatus",
-        "deliveredAt" = greatest(
-          least(${at}, ${NOW_MS}),
-          coalesce(
-            (
-              select max(sh."shippedAt")
-              from cartlify.order_shipments as sh
-              where sh."orderId" = t.id and sh."returnId" is null and sh."rolledBackAt" is null
-            ),
-            t."paidAt"
-          )
-        )
-      where t.id = ${orderId}::int and t.status = 'shipped'::cartlify."OrderStatus"
-        and not exists (
-          select 1 from cartlify.returns as r
-          where r."orderId" = t.id and r.reason = 'refused'::cartlify."ReturnReason"
-            and r."closedAt" is null
-        )
-        and not ${parcelCaseSql('coming_back')}
-        and not ${parcelCaseSql('lost')}
-    `;
-    delivered = moved > 0;
-  }
-
-  return { shipped, delivered };
-}
+// what a move of the order from one status to another tells the buyer: shipped (from paid), delivered,
+// or shipped again (a delivered order a parcel of which is on its way again)
+export const movedBy = (before: string | undefined, after: string) => ({
+  shipped: before === 'paid' && (after === 'shipped' || after === 'delivered'),
+  delivered: before !== 'delivered' && after === 'delivered',
+  undelivered: before === 'delivered' && after === 'shipped',
+});
 
 // Once a statement holds the units of a parcel that did not reach the buyer, the order may be
 // delivered by the parcels that did: looked at again in the transaction of a statement of an admin
-// (no event of the carrier comes any more), a step of the statement in its journal
-// (log_return_order_moved, the caller); the caller mails the buyer after the commit. The moment of the delivery is when
-// the shop learned of the last parcel delivered. Nothing for an order with no parcel of the provider
+// (follow_order_parcels; no event of the carrier comes any more), a step of the statement in its
+// journal (log_return_order_moved, the caller); the caller mails the buyer after the commit. Nothing
+// for an order with no parcel of the provider
 export async function settleOrderByParcels(
   db: Prisma.TransactionClient,
   orderId: number,
@@ -247,24 +296,23 @@ export async function settleOrderByParcels(
     where: { orderId, returnId: null, providerParcelId: { not: null } },
   });
   if (!parcels) return null;
-  await db.$queryRaw`select id from cartlify.orders where id = ${orderId} for update`;
-  return followParcels(
-    db,
-    orderId,
-    Prisma.sql`(
-      select max(s."updatedAt") from cartlify.order_shipments as s
-      where s."orderId" = ${orderId}::int and s."returnId" is null
-        and s.state = 'delivered'::cartlify."ParcelState"
-    )`,
-  );
+  const [before] = await db.$queryRaw<{ status: string }[]>`
+    select status::text as status from cartlify.orders where id = ${orderId} for update
+  `;
+  const [after] = await db.$queryRaw<{ status: string | null }[]>`
+    select cartlify.follow_order_parcels(${orderId}::int)::text as status
+  `;
+  if (!after?.status) return { shipped: false, delivered: false };
+  const { shipped, delivered } = movedBy(before?.status, after.status);
+  return { shipped, delivered };
 }
 
-// the statement of the system for a parcel the buyer refused: the units of the parcels coming back
+// the statement of the system for a parcel that goes back (a refusal): the units of the parcels coming back
 // that no statement holds, with the moment of the event (never after the moment of the database),
 // in a transaction of its own once the parcel is kept; none when a statement holds them all (the
 // buyer withdrew while it was on its way). A failure is logged: the alert parcels_coming_back keeps
 // the parcel before the admin. The buyer is mailed that the shop registered a return
-async function statementOfRefusal(orderId: number, at: Date, log: EventLog): Promise<void> {
+export async function statementOfRefusal(orderId: number, at: Date, log: EventLog): Promise<void> {
   let returnId: number | null;
   try {
     returnId = await tx(async (db) => {
@@ -290,9 +338,19 @@ async function statementOfRefusal(orderId: number, at: Date, log: EventLog): Pro
           null::text,
           ${(buyer.name?.trim() || buyer.email).slice(0, 200)}::text,
           ${buyer.email}::text,
-          least(
-            (${at.toISOString()}::timestamptz AT TIME ZONE 'UTC'),
-            (now() AT TIME ZONE 'UTC')::timestamp(3)
+          -- the moment of the event, never of the future and never before the parcel going back was
+          -- sent (a clock of the carrier behind the one of the shop)
+          greatest(
+            least(
+              (${at.toISOString()}::timestamptz AT TIME ZONE 'UTC'),
+              (now() AT TIME ZONE 'UTC')::timestamp(3)
+            ),
+            (
+              select max(sh."shippedAt")
+              from cartlify.order_shipments as sh
+              where sh."orderId" = ${orderId}::int and sh."returnId" is null
+                and sh.state in ('returning'::cartlify."ParcelState", 'returned'::cartlify."ParcelState")
+            )
           ),
           null::int,
           ${shopSettings().withdrawalGraceDays}::int,
@@ -307,7 +365,10 @@ async function statementOfRefusal(orderId: number, at: Date, log: EventLog): Pro
     });
   } catch (err) {
     if (getPgMessage(err) === 'RETURN_ITEMS_REQUIRED') return;
-    log.error({ ...failureOf(err), orderId }, 'the statement of a refused parcel was not made');
+    log.error(
+      { ...failureOf(err), refusal: getPgMessage(err), orderId },
+      'the statement of a refused parcel was not made',
+    );
     return;
   }
   if (returnId !== null) await sendReturnByShopEmail(returnId, log);
@@ -329,15 +390,18 @@ export function handleDeliveryWebhook(
       if (!(err instanceof UnauthorizedError || err instanceof ForbiddenError)) {
         await writeSystemFailure(
           {
-          entityType: 'other',
-          entityId: null,
-          action: 'OTHER',
-          event: 'webhook.failed',
-          changes: [],
-        },
+            entityType: 'other',
+            entityId: null,
+            action: 'OTHER',
+            event: 'webhook.failed',
+            changes: [],
+          },
           failureCodeOf(err),
         ).catch((logErr: unknown) =>
-          log.warn({ code: failureCodeOf(logErr) }, 'the failure was not written to the system log'),
+          log.warn(
+            { code: failureCodeOf(logErr) },
+            'the failure was not written to the system log',
+          ),
         );
       }
       throw err;
@@ -391,9 +455,9 @@ export async function applyDeliveryEvents(
     });
     if (!outcome) continue;
 
-    // the step is committed; a mail never undoes it, a failure is only logged
-    if (outcome.shipped) await sendOrderStatusEmail(outcome.orderId, 'shipped', log);
-    if (outcome.delivered) await sendOrderStatusEmail(outcome.orderId, 'delivered', log);
+    // the step is committed; the mails of the moves of the order (shipped, delivered, a delivery
+    // on its way again) go now, a failure is only logged
+    await sendOrderMoveMails(outcome.orderId, log);
     if (outcome.refusedAt) await statementOfRefusal(outcome.orderId, outcome.refusedAt, log);
   }
 }

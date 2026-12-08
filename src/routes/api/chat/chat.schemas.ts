@@ -407,11 +407,16 @@ const readAdminChatThreadSchema = {
   operationId: 'readAdminChatThread',
   summary: 'Mark admin chat thread as read',
   description:
-    'An admin read an open chat given to the admins: every message of the customer in it becomes read, and the chat waits for an admin no more (no unread messages, out of the waiting queue, among the active ones). The chat hears it (the WebSocket event thread:read), the same as when a socket sends thread:read. Called again it changes nothing.',
+    'An admin read an open chat given to the admins up to the last message the page showed (`upToMessageId`): every message of the customer up to it becomes read; what the customer wrote after it stays unread, from the oldest of them. A read is no answer: the chat stays in the waiting queue until an admin answers it. The chat hears it (the WebSocket event thread:read), the same as when a socket sends thread:read with the same id. Called again it changes nothing.',
 
   params: {
     $ref: 'chatThreadIdParamsSchema#',
     examples: [chatThreadIdParamsExample],
+  },
+
+  body: {
+    $ref: 'chatThreadReadBodySchema#',
+    examples: [{ upToMessageId: 42 }],
   },
 
   response: {
@@ -435,7 +440,8 @@ const readAdminChatThreadSchema = {
       $ref: 'errorResponseSchema#',
     },
     404: {
-      description: 'Chat thread was not found (CHAT_THREAD_NOT_FOUND).',
+      description:
+        'Chat thread was not found (CHAT_THREAD_NOT_FOUND), or `upToMessageId` is no message of it (CHAT_MESSAGE_NOT_FOUND, `details.upToMessageId`).',
       $ref: 'errorResponseSchema#',
     },
     409: {

@@ -12,7 +12,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { takeLogs } from '../../../helpers/logs.js';
-import { placeOrder } from '../../../helpers/orders.js';
+import { loseReservation, placeOrder } from '../../../helpers/orders.js';
 import { openPaymentPage, payPage } from '../../../helpers/payments.js';
 import {
   closeOpenSessions,
@@ -102,6 +102,32 @@ describe('the system log', () => {
       expect(res.statusCode).toBe(200);
       expect(res.json().items).toEqual([
         expect.objectContaining({ source: 'payment.webhook', event: 'payment.order_paid' }),
+      ]);
+    },
+    stripeWait,
+  );
+
+  it(
+    'writes the status the payment found when it came after the reservation',
+    async () => {
+      const user = await createUser();
+      userIds.push(user.id);
+      const product = await createProduct({ price: 12, stock: 3 });
+      const orderId = await placeOrder(app, csrf, user, product, 'waiting', 1);
+      const sessionId = await openPaymentPage(app, csrf, user, orderId);
+      await loseReservation(orderId);
+      const { paymentId, event } = await payPage(sessionId);
+
+      expect((await deliver(app, event)).statusCode).toBe(200);
+
+      expect(await linesOf(orderId)).toEqual([
+        expect.objectContaining({
+          event: 'payment.order_paid',
+          meta: [
+            { field: 'status', old: 'unconfirmed', new: 'paid' },
+            { field: 'paymentId', old: null, new: paymentId },
+          ],
+        }),
       ]);
     },
     stripeWait,

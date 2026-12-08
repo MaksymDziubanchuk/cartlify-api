@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyPluginAsync, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
 
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
 import { getRedis, isRedisReady } from '@redis/client.js';
 import { redisKeys } from '@redis/keys.js';
@@ -182,7 +182,7 @@ async function peopleOf(
 
   const threadId = (req.params as { threadId?: unknown } | undefined)?.threadId;
   if (typeof threadId === 'string' && /^[0-9a-f-]{36}$/i.test(threadId)) {
-    const thread = await prisma.$transaction(async (db) => {
+    const thread = await tx(async (db) => {
       await setAdminContext(db);
       return db.chatThread.findUnique({ where: { id: threadId }, select: { userId: true } });
     });
@@ -190,7 +190,7 @@ async function peopleOf(
   }
 
   if (found.orders.size) {
-    const rows = await prisma.$transaction(async (db) => {
+    const rows = await tx(async (db) => {
       await setAdminContext(db);
       return db.order.findMany({
         where: { id: { in: [...found.orders] } },
@@ -266,7 +266,7 @@ async function writeCards(
     if (!(await seenToday(key))) fresh.push({ person, place, key });
   }
   if (!fresh.length) return;
-  await prisma.$transaction(async (db) => {
+  await tx(async (db) => {
     await setUserContext(db, { userId: actor.id, role: actor.role });
     for (const { person, place } of fresh) {
       await db.$executeRaw`
@@ -325,7 +325,7 @@ async function writeAccess(
   }
 
   const { filter, search, key } = filterOf(req);
-  await prisma.$transaction(async (db) => {
+  await tx(async (db) => {
     await setUserContext(db, { userId: actor.id, role: actor.role as Role });
     await db.$executeRaw`
       select cartlify.log_person_access_list(

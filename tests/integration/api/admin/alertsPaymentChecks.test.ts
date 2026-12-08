@@ -16,10 +16,13 @@ import {
 import { moveClock, placePaidOrder } from '../../../helpers/payments.js';
 import {
   closeOpenSessions,
+  closeReview,
   craftEvent,
   deliver,
   earlyFraudWarningOf,
-  paymentReviewOf,
+  openReview,
+  realStripe,
+  stripeEvent,
 } from '../../../helpers/stripe.js';
 
 // The alerts of root of the checks of a payment the provider asks for (GET /api/admin/alerts): fraud_warnings counts the
@@ -72,7 +75,7 @@ const newUser = async (opts: Parameters<typeof createUser>[0] = {}) => {
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
-  admin = await newUser({ role: 'ADMIN' });
+  admin = await newUser({ role: 'ADMIN', money: false });
   root = await newUser({ role: 'ROOT' });
 });
 
@@ -113,11 +116,20 @@ async function warn(paymentId: string) {
   expect(res.statusCode).toBe(200);
 }
 
-// the provider opens a review of the payment, or closes it (approved)
-async function review(paymentId: string, id: string, open: boolean) {
-  const object = await paymentReviewOf(paymentId, open ? { id } : { id, closedReason: 'approved' });
-  const res = await deliver(app, craftEvent(open ? 'review.opened' : 'review.closed', object));
+// a review of Radar is made by the mock only (the sandbox opens one only by a rule the shop sets)
+const describeMock = realStripe ? describe.skip : describe;
+
+// Stripe tells of the review as it recorded it
+async function told(type: 'review.opened' | 'review.closed', reviewId: string) {
+  const res = await deliver(app, await stripeEvent(type, reviewId));
   expect(res.statusCode).toBe(200);
+}
+
+// the provider opens a review of the payment; the id of the review
+async function openedReview(paymentId: string) {
+  const id = openReview(paymentId);
+  await told('review.opened', id);
+  return id;
 }
 
 const decide = (orderId: number, decision: 'ship' | 'cancel') =>
@@ -132,7 +144,7 @@ const KINDS = ['fraud_warnings', 'fraud_warnings_shipped', 'payment_reviews'];
 
 describe('the kinds of the checks of a payment', () => {
   it('are of root alone, after the refunds made by hand, with the days of the orders sent only', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const rootKinds = (await alerts.alerts(root)).map((alert) => alert.kind);
     const adminKinds = (await alerts.alerts(someone)).map((alert) => alert.kind);
 
@@ -144,10 +156,12 @@ describe('the kinds of the checks of a payment', () => {
       'receipts_not_issued',
       'receipts_refused',
       'admin_actions',
+      'shop_mails_bouncing',
       'tax_threshold_near',
       'tax_threshold_passed',
       'tax_threshold_dropped',
       'tax_sales_stopped',
+      'tax_vat_change_pending',
       'tax_parcel_limit_refusals',
       'tax_rate_soon',
       'tax_threshold_period_ended',
@@ -161,12 +175,14 @@ describe('the kinds of the checks of a payment', () => {
     expect(await subscriptionOf(root, 'fraud_warnings')).toEqual({
       kind: 'fraud_warnings',
       subscribed: false,
+      mail: 'none',
       threshold: null,
     });
     expect(await subscriptionOf(root, 'payment_reviews')).toMatchObject({ threshold: null });
     expect(await subscriptionOf(root, 'fraud_warnings_shipped')).toEqual({
       kind: 'fraud_warnings_shipped',
       subscribed: false,
+      mail: 'none',
       threshold: { value: 7, min: 1, max: 365, unit: 'days', window: null },
     });
   });
@@ -250,21 +266,21 @@ describe('fraud_warnings_shipped', () => {
   });
 });
 
-describe('payment_reviews', () => {
+describeMock('payment_reviews', () => {
   const kind = 'payment_reviews';
 
   it('counts an order not sent a review holds, until the review closes', async () => {
     const order = await paidOrder();
     const sent = await paidOrder('shipped');
-    const id = `prv_alerts_${order.orderId}`;
-    await review(order.paymentId, id, true);
+    const id = await openedReview(order.paymentId);
     // a review of an order sent holds nothing
-    await review(sent.paymentId, `prv_alerts_${sent.orderId}`, true);
+    await openedReview(sent.paymentId);
 
     await expectCases(root, kind, { userId: order.buyer.id }, [order.orderId], [sent.orderId]);
     expect(await idsOf(root, kind, { userId: sent.buyer.id })).toEqual([]);
 
-    await review(order.paymentId, id, false);
+    closeReview(id, 'approved');
+    await told('review.closed', id);
 
     await expectListed(root, kind, { userId: order.buyer.id }, [], [order.orderId]);
   });

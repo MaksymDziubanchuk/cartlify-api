@@ -87,6 +87,7 @@ Every command: [commands](docs/commands.md).
 | [Shop settings](docs/shop-settings.md)       | the data of the shop root changes without a deploy, a row a setting           |
 | [Languages](docs/languages.md)               | the language and the currency of the shop, texts of several languages         |
 | [Newsletters](docs/newsletters.md)           | subscription, the pages behind the mail links, campaigns, sending, setup      |
+| [Two-factor login](docs/two-factor.md)       | the second step of the login of the admins and root: app, codes, browsers     |
 | [API](docs/api.md)                           | the REST modules, Swagger / OpenAPI, the realtime chat                        |
 | [Architecture](docs/architecture.md)         | goals, stack, structure of the repository, the database, production notes     |
 | [Providers](docs/providers.md)               | the outside services behind an interface of their kind, adding a provider     |

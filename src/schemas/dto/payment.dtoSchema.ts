@@ -243,6 +243,7 @@ const refundItemProperties = {
       'refused without making one.',
   },
   amount: {
+    'x-money': 'shop',
     type: 'number',
     description:
       'What the provider was asked for: all of the parts of a transfer (the goods and the ' +
@@ -305,7 +306,12 @@ const paymentsRefundsResponseSchema = {
   required: ['items', 'total', 'limit', 'nextCursor'],
   properties: {
     items: { type: 'array', items: paymentsRefundItemSchema },
-    total: { type: 'integer', minimum: 0, description: 'Of the filter, not only of the page.' },
+    total: {
+      'x-money': 'none',
+      type: 'integer',
+      minimum: 0,
+      description: 'Of the filter, not only of the page.',
+    },
     limit: { type: 'integer' },
     nextCursor: { type: ['string', 'null'], description: 'null on the last page.' },
   },
@@ -381,6 +387,7 @@ const paymentsCompensationBodySchema = {
       description: 'The order whose buyer gets the money, through its payment.',
     },
     amount: {
+      'x-money': 'shop',
       type: 'number',
       exclusiveMinimum: 0,
       maximum: 99_999_999.99,
@@ -420,6 +427,7 @@ const paymentsMoneyLineParamsSchema = {
 
 const moneySum = {
   type: 'number',
+  'x-money': 'shop',
   maximum: 99_999_999.99,
   multipleOf: MONEY_STEP,
 } as const;
@@ -612,6 +620,7 @@ const disputeItemProperties = {
   },
   withdrawn: {
     type: 'number',
+    'x-money': 'shop',
     description: 'What the dispute took from the balance less what it gave back.',
   },
   returnOpen: { type: 'boolean', description: 'A statement of return of the order is open.' },
@@ -645,7 +654,12 @@ const paymentsDisputesResponseSchema = {
         properties: disputeItemProperties,
       },
     },
-    total: { type: 'integer', minimum: 0, description: 'Of the filter, not only of the page.' },
+    total: {
+      'x-money': 'none',
+      type: 'integer',
+      minimum: 0,
+      description: 'Of the filter, not only of the page.',
+    },
     limit: { type: 'integer' },
     nextCursor: { type: ['string', 'null'], description: 'null on the last page.' },
   },
@@ -666,9 +680,18 @@ const paymentsDisputeResponseSchema = {
   required: [...disputeItemRequired, 'money', 'order', 'returns'],
   properties: {
     ...disputeItemProperties,
+    withdrawn: {
+      type: ['number', 'null'],
+      'x-money': 'shop',
+      description:
+        'What the dispute took from the balance less what it gave back; null for an admin without ' +
+        'the right of the money.',
+    },
     money: {
       type: 'array',
-      description: 'What the dispute moved on the balance: the lines of the money journal.',
+      description:
+        'What the dispute moved on the balance: the lines of the money journal; empty for an ' +
+        'admin without the right of the money.',
       items: {
         type: 'object',
         additionalProperties: false,
@@ -676,7 +699,11 @@ const paymentsDisputeResponseSchema = {
         properties: {
           id: { type: 'integer' },
           event: { type: 'string', enum: ['money.dispute_withdrawn', 'money.dispute_reinstated'] },
-          amount: { type: 'number', description: 'Below 0 taken, above 0 given back.' },
+          amount: {
+            type: 'number',
+            'x-money': 'shop',
+            description: 'Below 0 taken, above 0 given back.',
+          },
           currency: { type: ['string', 'null'] },
           balanceTxId: { type: ['string', 'null'], description: 'The balance transaction.' },
           moneyUse: {
@@ -700,7 +727,11 @@ const paymentsDisputeResponseSchema = {
       properties: {
         id: { type: 'integer' },
         status: { type: 'string' },
-        total: { type: 'number' },
+        total: {
+          type: 'number',
+          'x-money': 'buyer',
+          description: 'What the buyer pays for the order.',
+        },
         holds: {
           type: 'array',
           description: 'What holds the order from its sending.',
@@ -728,13 +759,20 @@ const paymentsDisputeResponseSchema = {
           id: { type: 'integer' },
           code: { type: 'string' },
           reason: { type: ['string', 'null'] },
-          refundedTotal: { type: 'number' },
+          refundedTotal: {
+            type: ['number', 'null'],
+            'x-money': 'shop',
+            description:
+              'What the statement gave back; null for an admin without the right of the money (the ' +
+              'sums of several statements).',
+          },
           moneyLeft: {
             type: ['number', 'null'],
+            'x-money': 'shop',
             description:
               'What an open statement still owes the buyer: the rows owed, their delivery and the ' +
               'way back (the total of moneyLeft of its card), for the decision on the money of ' +
-              'the bank. Null once it is closed.',
+              'the bank. Null once it is closed, and for an admin without the right of the money.',
           },
           closedAt: { type: ['string', 'null'], format: 'date-time' },
         },

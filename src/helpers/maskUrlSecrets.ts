@@ -2,6 +2,28 @@
 // a new secret query parameter has to be added here, or its value reaches the logs
 const SECRET_QUERY_KEYS = new Set(['token', 'code', 'state']);
 
+// the text typed to find a person (the same keys the journal of the views keeps apart,
+// src/plugins/personAccess.plugin.ts) and any value with an at sign: data of a person that the log
+// of the server would keep past the deletion of the account and the terms of the policy
+const SEARCH_QUERY_KEYS = new Set([
+  'q',
+  'search',
+  'text',
+  'email',
+  'phone',
+  'name',
+  'customer',
+  'recipient',
+]);
+
+function decodeValue(raw: string): string {
+  try {
+    return decodeURIComponent(raw.replaceAll('+', ' '));
+  } catch {
+    return raw;
+  }
+}
+
 // paths that carry a secret in the path itself: the segment after the prefix is hidden. The link of
 // the one-click unsubscribe of a newsletter mail holds the token of the subscription in its path
 // (RFC 8058 puts the whole address into the List-Unsubscribe header); a new route with a secret in
@@ -55,7 +77,12 @@ export function maskUrlSecrets(url: string): string {
     if (eq === -1) return part;
 
     const rawKey = part.slice(0, eq);
-    return SECRET_QUERY_KEYS.has(decodeKey(rawKey)) ? `${rawKey}=${HIDDEN}` : part;
+    const key = decodeKey(rawKey);
+    const hidden =
+      SECRET_QUERY_KEYS.has(key) ||
+      SEARCH_QUERY_KEYS.has(key) ||
+      decodeValue(part.slice(eq + 1)).includes('@');
+    return hidden ? `${rawKey}=${HIDDEN}` : part;
   });
 
   return `${path}?${parts.join('&')}`;

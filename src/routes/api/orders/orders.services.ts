@@ -17,8 +17,12 @@ import { updateOrderStatus } from './services/updateOrderStatus.service.js';
 
 import { updateOrdersStatus } from './services/updateOrdersStatus.service.js';
 
+import { recordSend } from './services/recordSend.service.js';
+import { stepParcel } from './services/stepParcel.service.js';
+
 import { updateShipment } from './services/updateShipment.service.js';
 import { recordCarrierMoney } from './services/recordCarrierMoney.service.js';
+import { correctCarrierMoney } from './services/correctCarrierMoney.service.js';
 
 import { updateOrderDelivery } from './services/updateOrderDelivery.service.js';
 
@@ -43,8 +47,11 @@ export const ordersServices = {
   findById,
   updateOrderStatus,
   updateOrdersStatus,
+  recordSend,
+  stepParcel,
   updateShipment,
   recordCarrierMoney,
+  correctCarrierMoney,
   updateOrderDelivery,
 
   cancelOrderPayment,

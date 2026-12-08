@@ -5,6 +5,7 @@ import { accessCookie } from '../../helpers/actors.js';
 import { startApp, stopApp } from '../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../helpers/csrf.js';
 import { closeSessions, createProduct, createUser, stockOf } from '../../helpers/factories.js';
+import { giveMoneyRight } from '../../helpers/moneyManager.js';
 import { watchMail } from '../../helpers/mail.js';
 import { loseReservation, placeOrder } from '../../helpers/orders.js';
 import { moneyOfPayment } from '../../helpers/lateRefund.js';
@@ -38,8 +39,11 @@ describe('a payment that comes after the units were sold', () => {
     const product = await createProduct({ price: 15, stock: 2 });
     const late = await createUser();
     const quick = await createUser();
+    // the refunds of the shop are read by root and an admin with the right of the money
     const admin = await createUser({ role: 'ADMIN' });
-    userIds.push(late.id, quick.id, admin.id);
+    const root = await createUser({ role: 'ROOT' });
+    await giveMoneyRight(root.id, admin.id);
+    userIds.push(late.id, quick.id, admin.id, root.id);
     const mails = watchMail();
 
     // the first buyer waits on a page and loses the reservation

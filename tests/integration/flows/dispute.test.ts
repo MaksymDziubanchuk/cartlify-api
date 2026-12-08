@@ -30,6 +30,7 @@ import {
   withStripeOutOfReach,
 } from '../../helpers/stripe.js';
 import { settleRefundsInTransit } from '@routes/api/payments/services/settleRefundsInTransit.service.js';
+import { giveMoneyRight } from '../../helpers/moneyManager.js';
 
 // A dispute of a payment at the bank, each step with what its actor sees: Stripe tells the app of every step of it, and the app follows the
 // dispute by itself. An order not sent is held while it is open; the person who answers finds the
@@ -70,6 +71,8 @@ beforeAll(async () => {
   csrf = await getCsrf(app);
   admin = await createUser({ role: 'ADMIN' });
   root = await createUser({ role: 'ROOT' });
+  // the money of the shop is for an admin root allowed to handle the money (decision 21)
+  await giveMoneyRight(root.id, admin.id);
   userIds.push(admin.id, root.id);
 });
 
@@ -165,8 +168,7 @@ async function statementCardOf(returnId: number) {
   return res.json();
 }
 
-const ship = (orderId: number) =>
-  j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' });
+const ship = (orderId: number) => j.post(admin, `/api/orders/${orderId}/shipments`);
 
 const toBuyer = (mails: SentMail[], buyer: TestUser) => mailsTo(mails, buyer.email, '');
 
@@ -288,8 +290,7 @@ describeMock('a dispute of an order not sent', () => {
       (await listedIn('paid_orders_waiting', { userId: buyer.id })).map((one) => one.id),
     ).toEqual([orderId]);
     expect(await listedIn('disputes_lost', { orderId })).toEqual([]);
-    const shipped = await j.patch(admin, `/api/orders/${orderId}/status`, {
-      status: 'shipped',
+    const shipped = await j.post(admin, `/api/orders/${orderId}/shipments`, {
       shipments: [{ carrier: 'Nova Poshta', trackingNumber: '20450000000021' }],
     });
     expect(shipped.statusCode).toBe(200);

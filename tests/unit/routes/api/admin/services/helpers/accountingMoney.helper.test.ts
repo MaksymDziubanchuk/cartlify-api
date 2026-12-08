@@ -19,9 +19,11 @@ const dec = (value: string) => new Prisma.Decimal(value);
 const columns = (patch: Partial<MoneyColumns> = {}): MoneyColumns => ({
   sold_units: 10n,
   sold_revenue: dec('100.00'),
+  sold_tax: dec('0'),
   sold_cost: dec('60.00'),
   returned_units: 2n,
   returned_revenue: dec('20.00'),
+  returned_tax: dec('0'),
   returned_cost: dec('12.00'),
   written_units: 1n,
   written_value: dec('5.00'),
@@ -47,13 +49,21 @@ describe('moneyOf', () => {
     expect(out.sales).toEqual({
       units: 10,
       revenue: 100,
+      tax: 0,
       cost: 60,
       margin: 40,
       marginPercent: 40,
     });
-    expect(out.returns).toEqual({ units: 2, revenue: 20, cost: 12 });
+    expect(out.returns).toEqual({ units: 2, revenue: 20, tax: 0, cost: 12 });
     // 100 - 20 of the money, 60 - 12 of the cost
-    expect(out.net).toEqual({ units: 8, revenue: 80, cost: 48, margin: 32, marginPercent: 40 });
+    expect(out.net).toEqual({
+      units: 8,
+      revenue: 80,
+      tax: 0,
+      cost: 48,
+      margin: 32,
+      marginPercent: 40,
+    });
   });
 
   it('takes the write-offs off the margin of the net, not of the sales', () => {
@@ -75,10 +85,18 @@ describe('moneyOf', () => {
       }),
     );
 
-    expect(out.sales).toEqual({ units: 0, revenue: 0, cost: 0, margin: 0, marginPercent: null });
+    expect(out.sales).toEqual({
+      units: 0,
+      revenue: 0,
+      tax: 0,
+      cost: 0,
+      margin: 0,
+      marginPercent: null,
+    });
     expect(out.net).toEqual({
       units: -2,
       revenue: -20,
+      tax: 0,
       cost: -12,
       margin: -8,
       marginPercent: 40,
@@ -123,9 +141,11 @@ describe('moneyOf', () => {
     const row: MoneyColumns = {
       sold_units: 1,
       sold_revenue: '10',
+      sold_tax: 0,
       sold_cost: '4',
       returned_units: 0,
       returned_revenue: 0,
+      returned_tax: 0,
       returned_cost: 0,
       written_units: 0,
       written_value: 0,
@@ -173,9 +193,9 @@ describe('moneyCsvColumns', () => {
 
     expect(header).toBe(
       [
-        'sold_units,sold_revenue,sold_cost,sold_margin,sold_margin_percent',
-        'returned_units,returned_revenue,returned_cost',
-        'net_units,net_revenue,net_cost,net_margin,net_margin_percent',
+        'sold_units,sold_revenue,sold_tax,sold_cost,sold_margin,sold_margin_percent',
+        'returned_units,returned_revenue,returned_tax,returned_cost',
+        'net_units,net_revenue,net_tax,net_cost,net_margin,net_margin_percent',
         'written_off_units,written_off_value',
         'margin_after_write_offs,margin_after_write_offs_percent',
         'purchased_units,purchased_value',
@@ -188,9 +208,9 @@ describe('moneyCsvColumns', () => {
     );
     expect(line).toBe(
       [
-        '10,100.00,60.00,40.00,40.00',
-        '2,20.00,12.00',
-        '8,80.00,48.00,32.00,40.00',
+        '10,100.00,0.00,60.00,40.00,40.00',
+        '2,20.00,0.00,12.00',
+        '8,80.00,0.00,48.00,32.00,40.00',
         '1,5.00',
         '27.00,33.75',
         '20,150.00',

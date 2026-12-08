@@ -19,8 +19,9 @@ import {
   type TestProduct,
   type TestUser,
 } from '../../../helpers/factories.js';
-import { placeOrder, shippingData } from '../../../helpers/orders.js';
+import { placeOrder, shippingData, seenItemsTotal } from '../../../helpers/orders.js';
 import { moveClock } from '../../../helpers/payments.js';
+import { returnFlows } from '../../../helpers/returnFlows.js';
 
 // a batch is over once its last good day is behind the day of the shop (SHOP_TIME_ZONE): its
 // units are no free units anywhere a buyer looks or buys (the card, the list, the cart, the
@@ -176,6 +177,21 @@ describe('a batch that is over', () => {
     });
   });
 
+  // a unit that comes back goes into the batch it was sold from: a batch that is over since takes it
+  // as a unit that is over, never as a free one (the admin writes it off)
+  it('takes a unit that comes back into its batch that is over as a unit that is over', async () => {
+    const product = await productWithBatchOfToday();
+    const flows = returnFlows({ app: () => app, csrf: () => csrf, admin: () => admin });
+    const { orderId, itemId } = await flows.shippedOrder(await newUser(), product, 1);
+    const card = await flows.adminStatement(orderId, itemId, 1);
+    twoDaysOn();
+
+    await flows.setGoods(card, 1, 'to_stock');
+
+    const res = await getCard(product.id, admin);
+    expect(res.json().variant).toMatchObject({ stock: 1, totalStock: 5, expiredStock: 4 });
+  });
+
   it('shows an admin the units that are over in the list too', async () => {
     const product = await productWithBatchOfToday();
     twoDaysOn();
@@ -233,7 +249,11 @@ describe('a batch that is over', () => {
       method: 'POST',
       url: '/api/orders/current/confirm',
       headers: withCsrf(csrf, accessCookie(user)),
-      payload: { orderId: cartId, ...shippingData },
+      payload: {
+        orderId: cartId,
+        expectedItemsTotal: await seenItemsTotal(app, user, cartId),
+        ...shippingData,
+      },
     });
 
     expect(res.statusCode).toBe(409);
@@ -255,7 +275,7 @@ describe('a batch that is over', () => {
 
     const [paid] = await asAdmin(
       (tx) => tx.$queryRaw<{ result: string }[]>`
-        select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${`pi_test_${orderId}`}, 20) as result
+        select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${`pi_test_${orderId}`}, 20, 'eur', cartlify.order_items_mark(${orderId}::int)) as result
       `,
     );
     const order = await asAdmin((tx) =>

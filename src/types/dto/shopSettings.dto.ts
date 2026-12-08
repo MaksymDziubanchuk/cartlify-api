@@ -46,6 +46,8 @@ export interface ShopSettingsValuesDto {
 
   sellerCountry: string | null;
   vatPayer: boolean | null;
+  // a change of vatPayer that waits for the orders that wait for their payment; null: none
+  vatPayerNext: boolean | null;
   sellerTaxIdLabel: string | Record<string, string> | null;
   maxOrderTotal: number | null;
   invoiceMode: InvoiceModeName | null;

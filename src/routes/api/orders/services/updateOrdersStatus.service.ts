@@ -10,17 +10,18 @@ import type {
   UpdateOrdersStatusResultDto,
 } from 'types/dto/orders.dto.js';
 
-// one step of shipping for many orders (POST /api/orders/status): each order goes on its own, in a
+// one step of many pickups (POST /api/orders/status): each order goes on its own, in a
 // transaction of its own, with every line of the step of one order and its mail. A mail cannot
 // be taken back, so one order that cannot take the step does not stop the others: each order gets
-// its answer, in the order of the request
+// its answer, in the order of the request. Each order goes from the status the page saw it in
+// (`from`), the way the route of one order takes it
 export async function updateOrdersStatus(
   dto: UpdateOrdersStatusDto,
   log: OrderStatusMailLogger,
 ): Promise<UpdateOrdersStatusResponseDto> {
   const results: UpdateOrdersStatusResultDto[] = [];
 
-  for (const { orderId, shipments, keepShippingCost, deliveredAt } of dto.orders) {
+  for (const { orderId, from, deliveredAt } of dto.orders) {
     try {
       const order = await updateOrderStatus(
         {
@@ -28,9 +29,8 @@ export async function updateOrdersStatus(
           actorRole: dto.actorRole,
           orderId,
           status: dto.status,
+          from,
           bulk: true,
-          ...(shipments !== undefined ? { shipments } : {}),
-          ...(keepShippingCost !== undefined ? { keepShippingCost } : {}),
           ...(deliveredAt !== undefined ? { deliveredAt } : {}),
         },
         log,

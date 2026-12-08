@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 
-import { tx } from '@db/client.js';
+import { getPgMessage, tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { failureOf } from '@helpers/failureOf.js';
 
@@ -76,12 +76,15 @@ export async function refundLatePayment(
   const key = lateRefundKeyOf(args.paymentId);
 
   // two deliveries of the event at the same time wait for each other at the lock of the payment
-  // (db/05): the second finds the lines of the first
-  const begun = await tx(async (db) => {
-    await setAdminContext(db);
-    await db.$executeRawUnsafe(`SET LOCAL lock_timeout = '1500ms'`);
+  // (db/05): the second finds the lines of the first; one that paid the order with it meanwhile
+  // keeps the payment (LATE_PAYMENT_ORDER_PAID), nothing goes back
+  let begun: BegunRefund;
+  try {
+    begun = await tx(async (db) => {
+      await setAdminContext(db);
+      await db.$executeRawUnsafe(`SET LOCAL lock_timeout = '1500ms'`);
 
-    await db.$queryRaw(Prisma.sql`
+      await db.$queryRaw(Prisma.sql`
       select cartlify.record_late_payment(
         ${args.provider}::cartlify."PaymentProvider",
         ${args.paymentId}::text,
@@ -93,11 +96,19 @@ export async function refundLatePayment(
       ) as late
     `);
 
-    const [row] = await db.$queryRaw<{ begun: BegunRefund }[]>(
-      beginRefundSql(args.paymentId, key, args.amount, args.currency),
+      const [row] = await db.$queryRaw<{ begun: BegunRefund }[]>(
+        beginRefundSql(args.paymentId, key, args.amount, args.currency),
+      );
+      return row!.begun;
+    }, TX_OPTIONS);
+  } catch (err) {
+    if (getPgMessage(err) !== 'LATE_PAYMENT_ORDER_PAID') throw err;
+    log.warn(
+      { paymentId: args.paymentId, orderId: args.orderId },
+      'a payment the order took at the same moment is not sent back',
     );
-    return row!.begun;
-  }, TX_OPTIONS);
+    return;
+  }
 
   // the money of it is sent already: nothing to ask
   if (begun.state === 'sent') return;

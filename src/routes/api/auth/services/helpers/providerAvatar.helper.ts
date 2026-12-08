@@ -1,5 +1,5 @@
 import { MAX_UPLOAD_SIZE_BYTES } from '@config/limits.js';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { fileStorage, detectImageType, makePublicId } from '@providers/files/index.js';
 import { isAppError } from '@utils/errors.js';
@@ -108,7 +108,7 @@ export async function copyProviderAvatar(args: {
     });
 
     // the account was created by this login and has no avatar of its own yet
-    await prisma.$transaction(async (tx) => {
+    await tx(async (tx) => {
       await setUserContext(tx, { userId, role: args.role });
       await tx.user.updateMany({
         where: { id: userId, avatarUrl: null },

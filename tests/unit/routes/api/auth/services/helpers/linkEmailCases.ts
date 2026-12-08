@@ -216,37 +216,17 @@ export function describeLinkEmail(name: string, c: LinkEmailCase): void {
       });
     });
 
-    // a link to localhost in a mail from the live shop opens nothing for the customer
-    it('never mails a localhost link from production', async () => {
-      const live = c.pick(
-        await importWithEnv(
+    // a link to localhost in a mail from the live shop opens nothing for the customer: a production
+    // server does not start without the address of its site (tests/unit/config/env.test.ts), so no
+    // mail is ever built on the fallback of the tests
+    it.each(['', ' '])('does not load in production with the web origin %j', async (webOrigin) => {
+      await expect(
+        importWithEnv(
           c.specifier,
-          { ...CONFIG, NODE_ENV: 'production', WEB_ORIGIN: '' },
+          { ...CONFIG, NODE_ENV: 'production', WEB_ORIGIN: webOrigin },
           { shopSettings: SETTINGS },
         ),
-      );
-      const calls = stubFetch(() => textResponse('', 202));
-
-      await live(mail()).catch(() => undefined);
-
-      expect(calls.map((call) => sentText(call.body)).join('\n')).not.toContain('localhost');
-    });
-
-    it('stops with a server error and mails nothing when production has no web origin', async () => {
-      const live = c.pick(
-        await importWithEnv(
-          c.specifier,
-          { ...CONFIG, NODE_ENV: 'production', WEB_ORIGIN: ' ' },
-          { shopSettings: SETTINGS },
-        ),
-      );
-      const calls = stubFetch(() => textResponse('', 202));
-
-      expect(await rejectedBy(() => live(mail()))).toMatchObject({
-        statusCode: 500,
-        details: { reason: 'WEB_ORIGIN_REQUIRED' },
-      });
-      expect(calls).toHaveLength(0);
+      ).rejects.toThrow('Missing required env variable: WEB_ORIGIN');
     });
 
     it('links to the live site from production when the web origin is set', async () => {

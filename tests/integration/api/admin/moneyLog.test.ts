@@ -154,6 +154,8 @@ beforeAll(async () => {
   root = await newUser({ role: 'ROOT' });
   cashier = await newUser({ role: 'ADMIN' });
   await giveMoneyRight(root.id, cashier.id);
+  // the money journal is for an admin root allowed to handle the money (decision 21)
+  await giveMoneyRight(root.id, admin.id);
   buyer = await newUser();
   otherBuyer = await newUser();
 
@@ -318,6 +320,9 @@ const SORTS = [
   'note',
   'happenedAt',
   'moneyUse',
+  'fee',
+  'feeCurrency',
+  'feeAt',
   'ip',
   'userAgent',
 ];
@@ -355,6 +360,9 @@ const COLUMNS = [
   'note',
   'happenedAt',
   'moneyUse',
+  'fee',
+  'feeCurrency',
+  'feeAt',
   'ip',
   'userAgent',
   'meta',
@@ -875,16 +883,16 @@ describe('GET /api/admin/money-log', () => {
       expect(res.json()).toMatchObject({ errorCode: 'INSUFFICIENT_ROLE' });
     });
 
-    it('hides who root is from an admin and shows it to root, the lines and the filters the same', async () => {
+    it('shows the id of root to an admin and hides its person, the lines and the filters the same', async () => {
       const query = `returnId=${story.returnId}&events=money.outside`;
 
       const seenByAdmin = (await all(query)).items[0]!;
       const seenByRoot = (await all(query, root)).items[0]!;
 
       expect(seenByAdmin).toMatchObject({
-        actorId: 0,
-        actor: { id: 0, email: 'hidden', role: 'ROOT' },
-        // the role stays: it is no secret who did it as root, only who root is
+        actorId: root.id,
+        actor: { id: root.id, email: 'hidden', role: 'ROOT' },
+        // the id and the role stay: the admin knows which root to ask, not its person
         actorRole: 'ROOT',
         ip: 'hidden',
         userAgent: 'hidden',
@@ -973,24 +981,23 @@ describe('GET /api/admin/money-log by every column', () => {
 
   // an admin sees the lines of root in the lists and the sorts, but cannot pick them out by who did
   // them; an admin root allowed to handle the money may, in this journal only, root still hidden
-  it('lets no admin pick the lines of root by who did them, but one with the right of the money', async () => {
+  it('lets an admin pick the lines of root by who did them, its person still hidden', async () => {
     const ofRoot = idsOf((await storyLines()).filter((line) => line.actorId === root.id));
     expect(ofRoot.length).toBeGreaterThan(0);
 
     for (const filter of [`actorId=${root.id}`, 'actorRole=ROOT']) {
-      expect(await keptBy(filter, admin)).toEqual([]);
       expect(await keptBy(filter, cashier)).toEqual(ofRoot);
     }
     const [picked] = (await all(`${mine()}&actorId=${root.id}`, cashier)).items;
     expect(picked).toMatchObject({
-      actorId: 0,
+      actorId: root.id,
       actor: expect.objectContaining({ email: 'hidden' }),
     });
   });
 
-  // a buyer whose account is root's now: the filter of the buyer picks none of their lines for an
-  // admin, but for one with the right of the money, who the buyer is still hidden
-  it('lets no admin pick the lines of a buyer who is root now by the buyer, but one with the right of the money', async () => {
+  // a buyer whose account is root's now: the filter of the buyer picks their lines, who the buyer is
+  // still hidden
+  it('lets an admin pick the lines of a buyer who is root now by the buyer, the person hidden', async () => {
     const later = await newUser();
     const product = await createProduct({ price: 10, stock: 5 });
     await placePaidOrderOf(app, csrf, later, [{ item: product, quantity: 1 }]);
@@ -1002,11 +1009,10 @@ describe('GET /api/admin/money-log by every column', () => {
 
     const forRoot = (await byBuyer(root)).items;
     expect(forRoot.length).toBeGreaterThan(0);
-    expect((await byBuyer(admin)).items).toEqual([]);
     const forCashier = (await byBuyer(cashier)).items;
     expect(forCashier.map((line) => line.id)).toEqual(forRoot.map((line) => line.id));
     expect(forCashier[0]).toMatchObject({
-      userId: 0,
+      userId: later.id,
       user: expect.objectContaining({ email: 'hidden' }),
     });
   });
@@ -1143,12 +1149,12 @@ describe('GET /api/admin/money-log/groups', () => {
     expect(second.items).toEqual([every.items[1]]);
   });
 
-  it('keeps root one group of the hidden id for an admin, and itself for root', async () => {
+  it('keeps root a group of its own id for an admin, as for root', async () => {
     const forAdmin = await groupsOf(`${mine()}&groupBy=actorId`);
     const forRoot = await groupsOf(`${mine()}&groupBy=actorId`, root);
 
-    expect(forAdmin.items.map((group) => group.actorId)).toContain(0);
-    expect(forAdmin.items.map((group) => group.actorId)).not.toContain(root.id);
+    expect(forAdmin.items.map((group) => group.actorId)).toContain(root.id);
+    expect(forAdmin.items.map((group) => group.actorId)).not.toContain(0);
     expect(forRoot.items.map((group) => group.actorId)).toContain(root.id);
   });
 

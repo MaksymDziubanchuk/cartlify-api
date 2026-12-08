@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 
-import { logIn, refreshWith, sessionCookie } from '../../helpers/actors.js';
+import { logIn, refreshWith, renewedAMinuteAgo, sessionCookie } from '../../helpers/actors.js';
 import { startApp, stopApp } from '../../helpers/app.js';
 import { cookieHeader, cookieJar } from '../../helpers/cookies.js';
 import { getCsrf, withCsrf, type Csrf } from '../../helpers/csrf.js';
@@ -165,7 +165,8 @@ describe('an account from the first visit to the logout', () => {
     expect(second.refreshToken).toEqual(expect.any(String));
     expect(second.refreshToken).not.toBe(first.refreshToken);
 
-    // the spent token again is a stolen one: every session of the account closes
+    // the spent token again a minute later is a stolen one: every session of the account closes
+    await renewedAMinuteAgo(userId);
     const stolen = await refreshWith(app, csrf, first.refreshToken!);
     expect({ status: stolen.statusCode, code: stolen.json().errorCode }).toEqual({
       status: 403,

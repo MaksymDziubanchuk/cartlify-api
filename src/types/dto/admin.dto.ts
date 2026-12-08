@@ -28,6 +28,9 @@ export interface AdminStatsUsersDto {
   newInPeriod: number;
   new7d: number;
   new30d: number;
+  deletedInPeriod: number;
+  deleted7d: number;
+  deleted30d: number;
   verifiedTotal: number;
   verifiedRate: number;
 }
@@ -56,13 +59,15 @@ export interface AdminStatsOrdersDto {
   pendingCartsTotal: number;
   byStatus: AdminStatsOrdersByStatusDto;
   // the totals of the orders, the delivery included
-  revenue: AdminStatsOrdersRevenueDto;
+  // null for an admin without the right of the money (as every money of the statistics)
+  revenue: AdminStatsOrdersRevenueDto | null;
   // the delivery alone, part of the revenue
-  deliveryRevenue: AdminStatsOrdersRevenueDto;
+  deliveryRevenue: AdminStatsOrdersRevenueDto | null;
   // what went back with the returns (the units and their part of the delivery), by the time the
   // money went back
-  returned: AdminStatsOrdersRevenueDto;
-  averageOrderValue: number;
+  returned: AdminStatsOrdersRevenueDto | null;
+  // null for an admin without the right of the money
+  averageOrderValue: number | null;
   itemsSold: number;
 }
 
@@ -96,10 +101,10 @@ export interface AdminStatsProductsDto {
   // products of the catalog none of whose variants in sale has a free unit
   outOfStockTotal: number;
   // the products of the most money, the sales of all the variants of a product together
-  topProductsByRevenue: AdminTopProductRevenueDto[];
+  topProductsByRevenue: AdminTopProductRevenueDto[] | null;
   // the variants of the most money, each with its product
-  topVariantsByRevenue: AdminTopVariantRevenueDto[];
-  topCategoriesByRevenue: AdminTopCategoryRevenueDto[];
+  topVariantsByRevenue: AdminTopVariantRevenueDto[] | null;
+  topCategoriesByRevenue: AdminTopCategoryRevenueDto[] | null;
 }
 
 // reviews
@@ -120,7 +125,7 @@ export interface GetAdminStatsResponseDto {
   reviews: AdminStatsReviewsDto;
   // the income, the expenses and the margins of the period, the same as the report of the
   // accounting of the whole shop for it
-  money: AdminMoneySummaryDto;
+  money: AdminMoneySummaryDto | null;
   createdAt: Date;
 }
 // GET /admin/reports/accounting: the money of a period, the products or the variants asked for or
@@ -150,7 +155,9 @@ export interface AdminUnitsValueDto {
 export interface AdminSalesDto {
   orders: number;
   units: number;
+  // without the tax of the sale; the tax apart
   revenue: number;
+  tax: number;
   cost: number;
   margin: number;
 }
@@ -161,11 +168,11 @@ export interface AdminSalesDto {
 export interface AdminDeliveryMoneyDto {
   // the delivery of the payments written in the period, cancelled later or not (orders that paid
   // for it)
-  income: { orders: number; revenue: number };
+  income: { orders: number; revenue: number; tax: number };
   // the delivery that went back with the money of the statements written in the period (the
   // transfers and the money sent outside the app, less their failures); the income of the period
   // the order was paid in keeps it
-  refunded: { orders: number; revenue: number };
+  refunded: { orders: number; revenue: number; tax: number };
   // the sends the shop owes the carriers for, by the time they were sent (shippedAt); the cost is
   // the lines of their costs as written (and what a carrier gave back for a label voided), by the
   // time they were written; the ones without a cost count apart
@@ -174,12 +181,13 @@ export interface AdminDeliveryMoneyDto {
   // the admin gave), the cost as for the sends; the ones without a cost count apart. deducted: the
   // cost of the way back the buyers owed, taken off the transfers in the period (an income);
   // reimbursed: the cost of the way back root paid back to buyers outside the app in the period
-  // (spent)
+  // (spent). deducted is without its tax (a sale of that part), deductedTax the tax it holds
   returnShipping: {
     sends: number;
     cost: number;
     withoutCost: number;
     deducted: number;
+    deductedTax: number;
     reimbursed: number;
   };
   // the corrections of the costs of the sends and of the parcels back written in the period: a
@@ -221,9 +229,13 @@ export interface AdminPaymentsMoneyDto {
   latePayments: { received: number; refunded: number; result: number };
   // the compensations root gave by the button of the app (less the failures, with the money sent
   // outside the app after one)
-  compensations: { given: number; result: number };
+  // given without its tax, the tax apart (the credit notes take it off the tax of the period)
+  compensations: { given: number; tax: number; result: number };
+  // the tax of the money given back by hand and taken by banks past their goods (the delivery, a
+  // compensation by hand): the other refunds count that money without it
+  decidedTax: number;
   // the money the shop got back outside the app: from buyers, from carriers
-  received: { buyers: number; carriers: number; result: number };
+  received: { buyers: number; carriers: number; corrections: number; result: number };
 }
 
 // the money of a period in three parts; the delivery, the sends and the other refunds are of the
@@ -232,7 +244,9 @@ export interface AdminPaymentsMoneyDto {
 export interface AdminMoneySummaryDto {
   // the items of the orders paid in the period less the returns, the delivery less what went back,
   // together
-  income: { items: number; delivery: number | null; total: number };
+  // afterFees: the total less what the provider of the payments kept (expenses.paymentFees); none
+  // where the fees are no part of the report (some products, a category)
+  income: { items: number; delivery: number | null; total: number; afterFees: number | null };
   // what the items kept cost (their batches, less the units that came back), the units written
   // off, the sends the shop owes the carriers for, what the disputes and the refunds made by hand
   // cost past the statements (otherRefunds), together
@@ -241,6 +255,8 @@ export interface AdminMoneySummaryDto {
     writeOffs: number;
     shipping: number | null;
     otherRefunds: number | null;
+    // the fees the provider of the payments took (written in the period, in the money of the shop)
+    paymentFees: number | null;
     total: number;
   };
   // the items less their cost, the delivery less the sends, all the income less all the expenses
@@ -251,6 +267,7 @@ export interface AdminMoneySummaryDto {
 export interface AdminNetDto {
   units: number;
   revenue: number;
+  tax: number;
   cost: number;
   margin: number;
   marginPercent: number | null;
@@ -283,6 +300,7 @@ export type AdminReturnKind =
 export interface AdminReturnsDto {
   units: number;
   revenue: number;
+  tax: number;
   cost: number;
 }
 
@@ -464,6 +482,17 @@ export interface GetAdminReportTimelineResponseDto {
 export type AdminStockBatchesSortBy =
   'createdAt' | 'expiresAt' | 'remaining' | 'unitCost' | 'value';
 
+// PATCH /api/admin/stock/batches/:batchId
+export interface AdminStockBatchParamsDto {
+  batchId: number | string;
+}
+
+export interface AdminStockBatchCorrectBodyDto {
+  unitCost?: number;
+  expiresAt?: string | null;
+  note: string;
+}
+
 export interface AdminStockBatchesQueryDto {
   // the batches of all the variants of the product
   productId?: number;
@@ -507,14 +536,15 @@ export interface AdminStockBatchDto {
   supplierBatchNumber: string | null;
   product: AdminStockProductDto;
   variant: AdminStockVariantDto;
-  unitCost: number;
+  // none for an admin without the right of the money
+  unitCost: number | null;
   quantity: number;
   remaining: number;
   // the units of the paid orders that were not cancelled
   sold: number;
   writtenOff: number;
-  // what is left at its cost
-  value: number;
+  // what is left at its cost; none for an admin without the right of the money
+  value: number | null;
   expiresAt: string | null;
   expired: boolean;
   // what the delivery named, from its line in the admin log
@@ -535,7 +565,8 @@ export interface GetAdminStockBatchesResponseDto {
 }
 
 // the journal of the stock: GET /api/admin/stock/movements
-export type AdminStockMovementKind = 'delivery' | 'writeOff' | 'sale' | 'return' | 'returnWriteOff';
+export type AdminStockMovementKind =
+  'delivery' | 'writeOff' | 'sale' | 'return' | 'returnWriteOff' | 'returnUndo' | 'batchCorrection';
 
 export interface AdminStockMovementsQueryDto {
   // the steps of all the variants of the product
@@ -558,7 +589,8 @@ export interface AdminStockMovementsQueryDto {
 export interface AdminStockMovementBatchDto {
   batchId: number;
   quantity: number;
-  unitCost: number;
+  // none for an admin without the right of the money
+  unitCost: number | null;
 }
 
 export interface AdminStockMovementDto {
@@ -568,8 +600,8 @@ export interface AdminStockMovementDto {
   variant: AdminStockVariantDto;
   // the change of the stock: units in are above 0, units out below
   quantity: number;
-  // the same at the cost of the batches
-  value: number;
+  // the same at the cost of the batches; none for an admin without the right of the money
+  value: number | null;
   batches: AdminStockMovementBatchDto[];
   orderId: number | null;
   deliveryId: string | null;
@@ -843,6 +875,7 @@ export interface AdminMoneyLogQueryDto extends AdminLogQueryDto {
   // a part of the reference of the bank
   bankReference?: string;
   byDashboard?: boolean;
+  feeForeign?: boolean;
   failure?: string;
   method?: 'bank_transfer' | 'cash' | 'other';
   moneyUse?: 'goods' | 'compensation' | 'loss';
@@ -853,6 +886,9 @@ export interface AdminMoneyLogQueryDto extends AdminLogQueryDto {
   stateTo?: string;
   happenedFrom?: string;
   happenedTo?: string;
+  // the time the fee of the provider was written: from taken in, to left out
+  feeFrom?: string;
+  feeTo?: string;
   ip?: string;
   userAgent?: string;
 }
@@ -899,6 +935,11 @@ export interface AdminMoneyLogItemDto {
   happenedAt: string | null;
   // what root or the system decided money given back by hand or taken by a bank was for
   moneyUse: string | null;
+  // what the provider kept on the line, in the currency of the shop unless feeCurrency names
+  // another, and when it was written
+  fee: number | null;
+  feeCurrency: string | null;
+  feeAt: string | null;
   ip: string | null;
   userAgent: string | null;
   // what the line is made of: the rows of a statement a transfer pays, the reason of a late payment
@@ -926,7 +967,8 @@ export interface AdminAccountLogQueryDto extends AdminLogQueryDto, AdminLogReque
 
 export interface AdminAccountLogItemDto {
   id: number;
-  createdAt: string;
+  // none for an admin on a line of root: when root logs in is not told
+  createdAt: string | null;
   // none for the line that counts the failed logins of an hour on unknown emails
   userId: UserId | null;
   user: (AdminLogAccountDto & { deleted: boolean }) | null;
@@ -1006,6 +1048,7 @@ export type AdminAlertKind =
   | 'paid_orders_waiting'
   | 'shipped_orders_waiting'
   | 'pickup_not_collected'
+  | 'pickup_refusal_soon'
   | 'shipped_without_cost'
   | 'shipped_without_tracking'
   | 'parcels_not_collected'
@@ -1013,6 +1056,7 @@ export type AdminAlertKind =
   | 'parcels_coming_back'
   | 'parcels_lost'
   | 'parcels_ahead_of_order'
+  | 'parcels_problem'
   | 'out_of_stock'
   | 'low_stock'
   | 'products_without_shipping_data'
@@ -1021,6 +1065,8 @@ export type AdminAlertKind =
   | 'expiring_batches'
   | 'expired_batches'
   | 'chats_waiting'
+  | 'buyer_mails_bounced'
+  | 'shop_mails_bouncing'
   | 'late_refunds'
   | 'late_refunds_in_transit'
   | 'late_refunds_failed'
@@ -1034,6 +1080,7 @@ export type AdminAlertKind =
   | 'compensation_refunds_failed'
   | 'bank_money_to_decide'
   | 'returns_money_short'
+  | 'returns_money_to_send'
   | 'disputes_to_answer'
   | 'disputes_lost'
   | 'returns_manual_check'
@@ -1042,6 +1089,8 @@ export type AdminAlertKind =
   | 'returns_money_late'
   | 'returns_goods_late'
   | 'worker_stalled'
+  | 'automation_failed'
+  | 'payment_fees_foreign'
   | 'delivery_provider_down'
   | 'shop_settings_incomplete'
   | 'shop_locale_missing'
@@ -1064,12 +1113,21 @@ export type AdminAlertKind =
   | 'tax_threshold_passed'
   | 'tax_threshold_dropped'
   | 'tax_sales_stopped'
+  | 'tax_vat_change_pending'
   | 'tax_parcel_limit_refusals'
   | 'tax_rate_soon'
   | 'tax_threshold_period_ended';
 
 export type AdminAlertThresholdUnit =
-  'days' | 'units' | 'seconds' | 'minutes' | 'hours' | 'percent' | 'permille' | 'refusals';
+  | 'days'
+  | 'units'
+  | 'seconds'
+  | 'minutes'
+  | 'hours'
+  | 'percent'
+  | 'permille'
+  | 'refusals'
+  | 'mails';
 
 // the numbers of a kind as the person wrote them (value null: not written, the kind does not work
 // for them yet), with their bounds; a kind with a second number has its window
@@ -1087,12 +1145,29 @@ export interface AdminAlertListDto {
   query: Record<string, string>;
 }
 
+// the part of the work a kind is of (alertKinds.helper.ts, ALERT_GROUP_OF); money: what waits for
+// root or an admin with the right of the money
+export type AdminAlertGroup =
+  | 'orders'
+  | 'delivery'
+  | 'stock'
+  | 'catalog'
+  | 'chats'
+  | 'returns'
+  | 'money'
+  | 'payments'
+  | 'newsletters'
+  | 'tax'
+  | 'system';
+
 export interface AdminAlertDto {
   kind: AdminAlertKind;
+  group: AdminAlertGroup;
   // whether the actor follows the kind (the subscriptions)
   subscribed: boolean;
-  // the cases that wait, without the ones the actor put aside
-  count: number;
+  // the cases that wait, without the ones the actor put aside; null when the state is not known (a
+  // kind counted from what Redis keeps, while Redis does not answer)
+  count: number | null;
   // the cases that wait the actor put aside
   dismissed: number;
   // the threshold the kind is counted with, null for a kind without one
@@ -1115,6 +1190,8 @@ export interface GetAdminAlertsQueryDto {
   subscribed?: boolean;
   // only these kinds, through commas
   kinds?: string;
+  // only the kinds of these groups, through commas
+  group?: string;
 }
 
 export interface GetAdminAlertsResponseDto {
@@ -1125,10 +1202,28 @@ export interface GetAdminAlertsResponseDto {
   generatedAt: string;
 }
 
+// the mails of a kind of alerts: none, one as soon as new cases come, or in the digest
+export type AdminAlertMail = 'none' | 'now' | 'digest';
+
 export interface AdminAlertSubscriptionDto {
   kind: AdminAlertKind;
   subscribed: boolean;
   threshold: AdminAlertThresholdDto | null;
+  mail: AdminAlertMail;
+}
+
+// GET /admin/alerts/subscriptions: the kinds, and the hours of the digest of the person
+export interface AdminAlertSubscriptionsDto {
+  items: AdminAlertSubscriptionDto[];
+  digestHours: number;
+}
+
+export interface AdminAlertMailBodyDto {
+  mail: AdminAlertMail;
+}
+
+export interface AdminAlertDigestDto {
+  hours: number;
 }
 
 export interface AdminAlertThresholdBodyDto {

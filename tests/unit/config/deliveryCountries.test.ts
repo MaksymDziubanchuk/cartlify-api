@@ -1,6 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
 
 import {
+  inSpecialTerritory,
   SUPPORTED_DELIVERY_COUNTRIES,
   isSupportedDeliveryCountry,
   normalizePostalCode,
@@ -127,5 +128,57 @@ describe('a postal code by its country', () => {
 
   it('refuses any code of a country it does not know', () => {
     expect(normalizePostalCode('US', '10001')).toBeNull();
+  });
+});
+
+// a territory with another tax and other customs within the code of its country: its addresses are
+// not served (docs/delivery.md), the tax of the country would be wrong there and the parcel would
+// cross customs without its papers
+describe('inSpecialTerritory', () => {
+  it.each([
+    ['ES', '35001'],
+    ['ES', '38001'],
+    ['ES', '51001'],
+    ['ES', '52001'],
+    ['FR', '97100'],
+    ['FR', '98714'],
+    ['GB', 'JE2 3AB'],
+    ['GB', 'GY1 1AA'],
+    ['GB', 'IM1 1AA'],
+    ['GB', 'BT1 1AA'],
+    ['DE', '27498'],
+    ['DE', '78266'],
+    ['IT', '22061'],
+    ['IT', '23041'],
+    ['GR', '630 86'],
+    ['FI', '22100'],
+    // regions inside the EU with a VAT rate of their own: Madeira, the Azores, Corsica
+    ['PT', '9000-001'],
+    ['PT', '9400-010'],
+    ['PT', '9500-321'],
+    ['PT', '9980-024'],
+    ['FR', '20000'],
+    ['FR', '20620'],
+  ])('takes %s %p for a special territory', (country, code) => {
+    expect(inSpecialTerritory(country, code)).toBe(true);
+  });
+
+  it.each([
+    ['ES', '28013'],
+    ['ES', '46003'],
+    ['FR', '75001'],
+    ['FR', '98000'],
+    ['GB', 'SW1A 1AA'],
+    ['GB', 'GU1 1AA'],
+    ['DE', '10115'],
+    ['IT', '00100'],
+    ['FI', '00100'],
+    ['UA', '01001'],
+    ['PT', '1000-001'],
+    ['PT', '8900-001'],
+    ['FR', '21000'],
+    ['FR', '02000'],
+  ])('leaves %s %p to the rules of its country', (country, code) => {
+    expect(inSpecialTerritory(country, code)).toBe(false);
   });
 });

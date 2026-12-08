@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 
 import { checkChosenVersions } from './helpers/legalConsent.helper.js';
@@ -23,7 +23,7 @@ const publicStatus = (status: LegalAcceptanceStatusDto): LegalAcceptanceStatusDt
 });
 
 export async function getAcceptanceStatus(userId: UserId): Promise<LegalAcceptanceStatusDto> {
-  const status = await prisma.$transaction(async (db) => {
+  const status = await tx(async (db) => {
     await setUserContext(db, { userId, role: 'USER' });
     return acceptanceStatusOf(db, Number(userId));
   });
@@ -37,7 +37,7 @@ export async function acceptLegalDocuments(args: {
 }): Promise<LegalAcceptanceStatusDto> {
   const userId = Number(args.userId);
 
-  const status = await prisma.$transaction(async (db) => {
+  const status = await tx(async (db) => {
     await setUserContext(db, { userId, role: 'USER' });
     const before = await acceptanceStatusOf(db, userId);
     checkChosenVersions(

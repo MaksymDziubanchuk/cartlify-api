@@ -792,6 +792,27 @@ describe('a variant that repeats another', () => {
     expect(rows.find((row) => row.id === second.id)!.deletedAt).not.toBeNull();
   });
 
+  // the variants that went out with the product come back with it: one changed while it was out to
+  // the values of the other is refused, and nothing comes back
+  it('is refused when a product comes back with two variants of the same values', async () => {
+    const colour = await createAttribute({ type: 'text' });
+    const product = await newProduct();
+    const second = await createVariant(product.id);
+    await createVariantValue(product.variantId, colour.id, { text: 'white' });
+    await createVariantValue(second.id, colour.id, { text: 'black' });
+    expect((await send('DELETE', `/api/products/${product.id}`)).statusCode).toBe(200);
+    const changed = await patchOne(product.id, second.id, {
+      attributes: [{ attributeId: colour.id, value: 'white' }],
+    });
+    expect(changed.statusCode).toBe(200);
+
+    const res = await send('POST', `/api/products/${product.id}/restore`);
+
+    expect(errorOf(res)).toEqual({ status: 409, code: 'VARIANT_DUPLICATE' });
+    const rows = await variantRowsOf(product.id);
+    expect(rows.every((row) => row.deletedAt !== null)).toBe(true);
+  });
+
   it('puts a variant back that differs from the live ones', async () => {
     const colour = await createAttribute({ type: 'text' });
     const product = await newProduct();

@@ -37,13 +37,18 @@ const columns = (patch: Partial<PaymentsColumns> = {}): PaymentsColumns => ({
   late_refunded: dec('40.00'),
   dispute_undecided: dec('0'),
   compensations_given: dec('0'),
+  compensations_tax: dec('0'),
+  decided_tax: dec('0'),
   received_buyers: dec('0'),
   received_carriers: dec('0'),
+  received_buyers_corrected: dec('0'),
+  received_carriers_corrected: dec('0'),
   // the 5 of the bank a statement used went to the goods: the report by product has them
   dispute_goods: dec('5.00'),
   dispute_delivery_used: dec('0'),
   hand_delivery: dec('0'),
   hand_delivery_used: dec('0'),
+  payment_fees: dec('0'),
   ...patch,
 });
 
@@ -60,19 +65,26 @@ const NONE: PaymentsColumns = {
   late_refunded: zero,
   dispute_undecided: zero,
   compensations_given: zero,
+  compensations_tax: zero,
+  decided_tax: zero,
   received_buyers: zero,
   received_carriers: zero,
+  received_buyers_corrected: zero,
+  received_carriers_corrected: zero,
   dispute_goods: zero,
   dispute_delivery_used: zero,
   hand_delivery: zero,
   hand_delivery_used: zero,
+  payment_fees: zero,
 };
 
 const delivery = (patch: Partial<DeliveryColumns> = {}): DeliveryColumns => ({
   paid_orders: 1n,
   paid_revenue: dec('10.00'),
+  paid_tax: zero,
   refunded_orders: 0n,
   refunded_revenue: zero,
+  refunded_tax: zero,
   sends: 1n,
   ship_cost: dec('4.00'),
   sends_without_cost: 0n,
@@ -80,6 +92,7 @@ const delivery = (patch: Partial<DeliveryColumns> = {}): DeliveryColumns => ({
   return_ship_cost: zero,
   return_sends_without_cost: 0n,
   return_ship_deducted: zero,
+  return_ship_deducted_tax: zero,
   return_ship_reimbursed: zero,
   ship_corrections: zero,
   ...patch,
@@ -102,8 +115,9 @@ describe('paymentsMoneyOf', () => {
       },
       // 51 came in that the orders could not take, 40 went back: 11 is still with the shop
       latePayments: { received: 51, refunded: 40, result: 11 },
-      compensations: { given: 0, result: 0 },
-      received: { buyers: 0, carriers: 0, result: 0 },
+      compensations: { given: 0, tax: 0, result: 0 },
+      decidedTax: 0,
+      received: { buyers: 0, carriers: 0, corrections: 0, result: 0 },
     });
   });
 
@@ -162,6 +176,8 @@ describe('paymentsMoneyOf', () => {
       compensations_given: dec('5.00'),
       received_buyers: dec('10.00'),
       received_carriers: dec('2.50'),
+      // the 2.50 of the carrier was 2 in fact: its correction comes off apart
+      received_carriers_corrected: dec('-0.50'),
     });
 
     expect(out.disputes).toEqual({
@@ -171,8 +187,8 @@ describe('paymentsMoneyOf', () => {
       undecided: 20,
       result: -20,
     });
-    expect(out.compensations).toEqual({ given: 5, result: -5 });
-    expect(out.received).toEqual({ buyers: 10, carriers: 2.5, result: 12.5 });
+    expect(out.compensations).toEqual({ given: 5, tax: 0, result: -5 });
+    expect(out.received).toEqual({ buyers: 10, carriers: 2.5, corrections: -0.5, result: 12 });
   });
 
   it('takes the numbers a database gives as text or numbers', () => {
@@ -194,8 +210,9 @@ describe('paymentsMoneyOf', () => {
         result: -3,
       },
       latePayments: { received: 0, refunded: 0, result: 0 },
-      compensations: { given: 0, result: 0 },
-      received: { buyers: 0, carriers: 0, result: 0 },
+      compensations: { given: 0, tax: 0, result: 0 },
+      decidedTax: 0,
+      received: { buyers: 0, carriers: 0, corrections: 0, result: 0 },
     });
   });
 
@@ -211,8 +228,9 @@ describe('paymentsMoneyOf', () => {
         result: 0,
       },
       latePayments: { received: 0, refunded: 0, result: 0 },
-      compensations: { given: 0, result: 0 },
-      received: { buyers: 0, carriers: 0, result: 0 },
+      compensations: { given: 0, tax: 0, result: 0 },
+      decidedTax: 0,
+      received: { buyers: 0, carriers: 0, corrections: 0, result: 0 },
     });
   });
 });
@@ -228,13 +246,15 @@ describe('summaryOf with the disputes and the refunds by hand', () => {
     });
 
     // the late payments are the buyers' money until it goes back: no income
-    expect(out.income).toEqual({ items: 100, delivery: 10, total: 110 });
+    // the provider kept no fee here: the income less the fees is the income
+    expect(out.income).toEqual({ items: 100, delivery: 10, total: 110, afterFees: 110 });
     // the disputes left -15, the refunds by hand -10
     expect(out.expenses).toEqual({
       costOfGoods: 60,
       writeOffs: 0,
       shipping: 4,
       otherRefunds: 25,
+      paymentFees: 0,
       total: 89,
     });
     expect(out.margin).toEqual({ items: 40, delivery: 6, total: 21 });
@@ -251,7 +271,7 @@ describe('summaryOf with the disputes and the refunds by hand', () => {
       payments: { ...NONE, dispute_reinstated: dec('30.00') },
     });
 
-    expect(out.expenses).toMatchObject({ otherRefunds: -30, total: -30 });
+    expect(out.expenses).toMatchObject({ otherRefunds: -30, paymentFees: 0, total: -30 });
     expect(out.margin.total).toBe(30);
   });
 
@@ -269,6 +289,7 @@ describe('summaryOf with the disputes and the refunds by hand', () => {
       writeOffs: 0,
       shipping: null,
       otherRefunds: null,
+      paymentFees: null,
       total: 4,
     });
     expect(out.margin.total).toBe(6);
@@ -289,16 +310,17 @@ describe('paymentsCsvColumns', () => {
     expect(csv([{ payments }])).toEqual([
       'dispute_withdrawn,dispute_reinstated,dispute_used,dispute_undecided,dispute_result,' +
         'hand_refunded,hand_compensations,hand_coverage,hand_undecided,hand_used,hand_result,' +
-        'late_received,late_refunded,late_result,compensations_given,received_buyers,' +
-        'received_carriers',
-      '30.00,10.00,5.00,0.00,-15.00,30.00,4.00,20.00,6.00,20.00,-10.00,51.00,40.00,11.00,0.00,' +
-        '0.00,0.00',
+        'late_received,late_refunded,late_result,compensations_given,compensations_tax,decided_tax,' +
+        'received_buyers,' +
+        'received_carriers,received_corrections',
+      '30.00,10.00,5.00,0.00,-15.00,30.00,4.00,20.00,6.00,20.00,-10.00,51.00,40.00,11.00,0.00,0.00,0.00,' +
+        '0.00,0.00,0.00',
       '',
     ]);
   });
 
   it('leaves the columns empty for a row of some products', () => {
-    expect(csv([{ payments: null }])[1]).toBe(',,,,,,,,,,,,,,,,');
+    expect(csv([{ payments: null }])[1]).toBe(',,,,,,,,,,,,,,,,,,,');
   });
 });
 
@@ -319,10 +341,37 @@ describe('summaryCsvColumns', () => {
       .split('\r\n');
 
     expect(lines[0]).toBe(
-      'income_items,income_delivery,income_total,expense_cost_of_goods,expense_write_offs,' +
-        'expense_shipping,expense_other_refunds,expense_total,margin_items,margin_delivery,' +
+      'income_items,income_delivery,income_total,income_after_fees,expense_cost_of_goods,expense_write_offs,' +
+        'expense_shipping,expense_other_refunds,expense_payment_fees,expense_total,margin_items,' +
+        'margin_delivery,' +
         'margin_total',
     );
-    expect(lines[1]).toBe('100.00,10.00,110.00,60.00,0.00,4.00,25.00,89.00,40.00,6.00,21.00');
+    expect(lines[1]).toBe(
+      '100.00,10.00,110.00,110.00,60.00,0.00,4.00,25.00,0.00,89.00,40.00,6.00,21.00',
+    );
+  });
+});
+
+// the money given back by hand and taken by banks past their goods holds the tax of the delivery
+// and of a compensation by hand: apart, the other refunds count it without (fable-recheck4, 4)
+describe('the tax of the decisions on money', () => {
+  it('is given apart and taken off the other refunds of the summary', () => {
+    const plain = summaryOf({
+      itemsRevenue: dec('100.00'),
+      itemsCost: dec('60.00'),
+      writeOffs: 0,
+      delivery: delivery(),
+      payments: columns(),
+    });
+    const taxed = summaryOf({
+      itemsRevenue: dec('100.00'),
+      itemsCost: dec('60.00'),
+      writeOffs: 0,
+      delivery: delivery(),
+      payments: { ...columns(), decided_tax: dec('0.87') },
+    });
+
+    expect(paymentsMoneyOf({ ...columns(), decided_tax: dec('0.87') }).decidedTax).toBe(0.87);
+    expect(taxed.expenses.otherRefunds! - plain.expenses.otherRefunds!).toBeCloseTo(-0.87, 2);
   });
 });

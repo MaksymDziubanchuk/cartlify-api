@@ -21,6 +21,7 @@ import type {
     FindAdminChatThreadsDto,
     GetChatThreadMessagesDto,
     GetChatTranscriptDto,
+    MarkChatThreadReadBodyDto,
     MarkChatThreadReadDto,
     MarkChatThreadReadResponseDto,
 } from 'types/dto/chats.dto.js';
@@ -145,14 +146,19 @@ const getAdminChatThread: ControllerRouter<
 // an admin read the chat: nothing in it waits any more
 const readAdminChatThread: ControllerRouter<
     ChatThreadIdParamsDto,
-    {},
+    MarkChatThreadReadBodyDto,
     {},
     MarkChatThreadReadResponseDto
 > = async (req, reply) => {
     const { id: actorId, role: actorRole } = req.user as User;
 
     const args = pickDefined<MarkChatThreadReadDto>(
-        { actorId, actorRole, threadId: req.params.threadId },
+        {
+            actorId,
+            actorRole,
+            threadId: req.params.threadId,
+            upToMessageId: req.body.upToMessageId,
+        },
         {},
     );
 

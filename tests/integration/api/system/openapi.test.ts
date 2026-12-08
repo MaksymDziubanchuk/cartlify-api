@@ -98,7 +98,7 @@ describe('GET /documentation/json', () => {
     ['get', '/api/favorites'],
     ['get', '/api/auth/csrf'],
     ['post', '/api/payments/stripe/webhook'],
-    ['post', '/api/newsletters/sendgrid/webhook'],
+    ['post', '/api/mail/sendgrid/webhook'],
   ])('asks no csrf header of %s %s', (method, path) => {
     const security = operation(method, path).security ?? [];
 
@@ -138,16 +138,20 @@ describe('the users routes', () => {
       '/api/users/me',
       ['200', '400', '401', '403', '404', '409', '413', '415', '429', '500', '503'],
     ],
-    ['get', '/api/users/{userId}', ['200', '400', '401', '403', '404', '409', '429', '500', '503']],
+    [
+      'get',
+      '/api/users/{userId}',
+      ['200', '400', '401', '403', '404', '409', '414', '429', '500', '503'],
+    ],
     [
       'delete',
       '/api/users/{userId}',
-      ['200', '400', '401', '403', '404', '409', '429', '500', '503'],
+      ['200', '400', '401', '403', '404', '409', '413', '414', '415', '429', '500', '503'],
     ],
     [
       'delete',
       '/api/users/{userId}/avatar',
-      ['200', '400', '401', '403', '404', '409', '429', '500', '503'],
+      ['200', '400', '401', '403', '404', '409', '414', '429', '500', '503'],
     ],
     [
       'delete',
@@ -282,17 +286,17 @@ describe('the product routes', () => {
     [
       'patch',
       '/api/products/{productId}',
-      ['200', '400', '401', '403', '404', '409', '413', '415', '429', '500', '503'],
+      ['200', '400', '401', '403', '404', '409', '413', '414', '415', '429', '500', '503'],
     ],
     [
       'post',
       '/api/products/{productId}/images',
-      ['201', '400', '401', '403', '404', '409', '413', '429', '500', '503'],
+      ['201', '400', '401', '403', '404', '409', '413', '414', '429', '500', '503'],
     ],
     [
       'patch',
       '/api/products/{productId}/sale',
-      ['200', '400', '401', '403', '404', '409', '413', '415', '429', '500', '503'],
+      ['200', '400', '401', '403', '404', '409', '413', '414', '415', '429', '500', '503'],
     ],
   ])('lists only the answers %s %s can give', (method, path, statuses) => {
     expect(Object.keys(operation(method, path).responses ?? {}).sort()).toEqual(statuses);
@@ -622,7 +626,7 @@ describe('the payments routes', () => {
     [
       'get',
       '/api/payments/stripe/checkout/sessions/{sessionId}',
-      ['200', '400', '401', '403', '404', '409', '429', '500', '503'],
+      ['200', '400', '401', '403', '404', '409', '414', '429', '500', '503'],
     ],
     // 503: Stripe out of reach while the event is read (a dispute, a refund made in the dashboard)
     ['post', '/api/payments/stripe/webhook', ['200', '400', '401', '409', '500', '503']],
@@ -630,7 +634,7 @@ describe('the payments routes', () => {
     // that fails, 503 for a server without its key
     [
       'post',
-      '/api/newsletters/sendgrid/webhook',
+      '/api/mail/sendgrid/webhook',
       ['200', '400', '401', '409', '413', '415', '500', '503'],
     ],
   ])('lists only the answers %s %s can give', (method, path, statuses) => {
@@ -649,6 +653,82 @@ describe('every route', () => {
     );
 
     expect(with422.sort()).toEqual(['patch /api/categories/{categoryId}', 'post /api/categories/']);
+  });
+
+  // openapi 3.0 takes an exclusive bound as a flag next to minimum or maximum: a number there
+  // is a document its tools refuse
+  it('gives every exclusive bound in the form of openapi 3.0', () => {
+    const numbers: string[] = [];
+    let flags = 0;
+    const walk = (node: unknown, at: string) => {
+      if (!node || typeof node !== 'object') return;
+      const schema = node as Record<string, unknown>;
+      for (const [flag, bound] of [
+        ['exclusiveMinimum', 'minimum'],
+        ['exclusiveMaximum', 'maximum'],
+      ]) {
+        if (typeof schema[flag] === 'number') numbers.push(`${at} ${flag}`);
+        if (schema[flag] === true) {
+          flags++;
+          expect(typeof schema[bound]).toBe('number');
+        }
+      }
+      for (const [key, value] of Object.entries(schema)) walk(value, `${at}/${key}`);
+    };
+    walk(doc, '');
+
+    expect(numbers).toEqual([]);
+    expect(flags).toBeGreaterThan(0);
+  });
+
+  // the columns keep int (up to 2^31 - 1) or numeric of a set size: a number of the query or of
+  // the body over its bound failed at the database with 500 instead of a refusal of the schema.
+  // The bounds of a variant and of a characteristic are the service's, so that a request of many
+  // names the variant and the code of the trouble (PRODUCT_PRICE_INVALID, VARIANT_IMAGE_*,
+  // ATTRIBUTE_INVALID); the tests of those routes try a number past each bound
+  const boundByService = [
+    /^(patch|post) \/api\/products\/(\{productId\}\/variants|variants\/batch)\S* body\.(variants\.|items\.)?(price|weightGrams|lengthMm|widthMm|heightMm|position|images\.imageId|images\.position) /,
+    /^(patch|post) \/api\/admin\/attributes\S* body\.(decimals|minValue|maxValue) /,
+  ];
+  it('bounds every number a request takes, below and above', () => {
+    const shared = (doc.components?.schemas ?? {}) as Record<string, Schema>;
+    const unbounded = new Set<string>();
+    const walk = (node: unknown, at: string, seen: Set<unknown>) => {
+      let schema = node as (Schema & { $ref?: string }) | undefined;
+      if (schema?.$ref) schema = shared[schema.$ref.split('/').pop()!];
+      if (!schema || typeof schema !== 'object' || seen.has(schema)) return;
+      seen.add(schema);
+      const typed = schema as Record<string, unknown>;
+      const numeric = [typed.type].flat().some((type) => type === 'integer' || type === 'number');
+      if (numeric && typed.enum === undefined && typed.const === undefined) {
+        if (typed.maximum === undefined) unbounded.add(`${at} (no maximum)`);
+        if (typed.minimum === undefined) unbounded.add(`${at} (no minimum)`);
+      }
+      for (const [key, value] of Object.entries(typed)) {
+        if (key === 'example' || key === 'examples' || key === 'default') continue;
+        if (key === 'properties') {
+          for (const [name, inner] of Object.entries(value as Record<string, unknown>))
+            walk(inner, `${at}.${name}`, seen);
+        } else if (value && typeof value === 'object') walk(value, at, seen);
+      }
+    };
+    for (const [path, byMethod] of Object.entries(doc.paths)) {
+      for (const [method, op] of Object.entries(byMethod)) {
+        for (const parameter of op.parameters ?? []) {
+          const {
+            in: where,
+            name,
+            schema,
+          } = parameter as { in: string; name: string; schema?: unknown };
+          if (where !== 'path') walk(schema, `${method} ${path} ?${name}`, new Set());
+        }
+        for (const content of Object.values(op.requestBody?.content ?? {}))
+          walk(content.schema, `${method} ${path} body`, new Set());
+      }
+    }
+
+    const left = [...unbounded].filter((at) => !boundByService.some((rule) => rule.test(at)));
+    expect(left.sort()).toEqual([]);
   });
 
   it('lists only the answers the confirmation of an order can give', () => {
@@ -708,7 +788,7 @@ describe('the refusals every route shares', () => {
       '/health/',
       '/ready/',
       '/api/payments/stripe/webhook',
-      '/api/newsletters/sendgrid/webhook',
+      '/api/mail/sendgrid/webhook',
       '/api/delivery/shippypro/webhook',
     ];
     const counted = operations().filter(({ path }) => !free.includes(path));
@@ -754,6 +834,19 @@ describe('the refusals every route shares', () => {
     expect(said(login, '400')).toContain('BAD_REQUEST');
     expect(said(login, '413')).toContain('PAYLOAD_TOO_LARGE');
     expect(said(login, '415')).toContain('UNSUPPORTED_MEDIA_TYPE');
+  });
+
+  // the router reads a path parameter before any route; a NUL sign is refused in every part
+  it('names the refusals of a path parameter and of a NUL sign in the query', () => {
+    const unsubscribe = operation('get', '/api/newsletters/unsubscribe/{token}');
+
+    expect(said(unsubscribe, '400')).toContain('BAD_URL');
+    expect(said(unsubscribe, '400')).toContain('TEXT_NUL_FORBIDDEN');
+    expect(said(unsubscribe, '414')).toContain('URI_TOO_LONG');
+    expect(said(operation('get', '/api/products/suggestions'), '400')).toContain(
+      'TEXT_NUL_FORBIDDEN',
+    );
+    expect(operation('get', '/api/products/suggestions').responses?.['414']).toBeUndefined();
   });
 
   it('gives a csv report as text/csv next to its json', () => {

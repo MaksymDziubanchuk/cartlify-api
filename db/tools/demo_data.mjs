@@ -943,14 +943,17 @@ async function deliveryOfDemo(base) {
 async function placeOrders(session, index, buyer, variantIds, delivery) {
   let placed = 0;
   for (const order of buyer.orders) {
-    // the cart the items went into, the answer of each item names it
+    // the cart the items went into, the answer of each item names it and the sum of its items,
+    // the one the page confirms
     let orderId;
+    let itemsTotal = 0;
     for (const [sku, quantity] of order.items) {
       const res = await session.send('POST', '/api/orders/current/items', {
         json: { variantId: variantIds.get(sku), quantity },
       });
       expectStatus(res, [200, 201], `the cart of buyer ${index + 1}`);
       orderId = res.body.id;
+      itemsTotal = res.body.itemsTotal;
     }
     if (order.confirm) {
       // the price of the delivery the page shows for the address, as a buyer confirms it
@@ -965,6 +968,7 @@ async function placeOrders(session, index, buyer, variantIds, delivery) {
       const res = await session.send('POST', '/api/orders/current/confirm', {
         json: {
           orderId,
+          expectedItemsTotal: itemsTotal,
           expectedDeliveryPrice: quote?.price ?? 0,
           delivery: {
             ...delivery,

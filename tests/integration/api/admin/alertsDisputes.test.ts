@@ -73,7 +73,10 @@ const {
 } = alerts;
 
 const newAdmin = async () => {
-  const user = await createUser({ role: 'ADMIN' });
+  const user = await createUser({ role: 'ADMIN', money: false });
+  // the lists of the refunds and of the disputes are money of the whole shop: the admin who reads
+  // them here has the right of the money (an admin without it: api/admin/financeAccess.test.ts)
+  await giveMoneyRight(root.id, user.id);
   await writeAlertNumbers(user);
   userIds.push(user.id);
   return user;
@@ -82,10 +85,10 @@ const newAdmin = async () => {
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
-  admin = await newAdmin();
   root = await createUser({ role: 'ROOT' });
   await writeAlertNumbers(root);
   userIds.push(root.id);
+  admin = await newAdmin();
 });
 
 afterEach(() => {
@@ -181,32 +184,44 @@ describeMock('the kinds of the disputes', () => {
   // the refusal of the rest after a dispute lost is root's and a money admin's to send another way:
   // it sits among the money kinds, with what a bank took
   // waiting for the decision
-  it('sit after the refunds, for admin and root, with the days of the lost ones only', async () => {
+  // the disputes are of the finances (their list answers any other admin 403): root and a money
+  // admin, after the refunds
+  it('sit after the refunds, for a money admin and root, with the days of the lost ones only', async () => {
     const someone = await newAdmin();
 
     for (const actor of [someone, root]) {
       const kinds = (await alerts.alerts(actor)).map((alert) => alert.kind);
       const at = kinds.indexOf('dispute_refunds_in_transit');
-      expect(kinds.slice(at, at + 3)).toEqual([
+      expect(kinds.slice(at, at + 4)).toEqual([
         'dispute_refunds_in_transit',
+        'dispute_refunds_failed',
         'disputes_to_answer',
         'disputes_lost',
       ]);
     }
-    const rootKinds = (await alerts.alerts(root)).map((alert) => alert.kind);
-    const at = rootKinds.indexOf('dispute_refunds_failed');
-    expect(rootKinds.slice(at, at + 2)).toEqual(['dispute_refunds_failed', 'bank_money_to_decide']);
-    expect((await alerts.alerts(someone)).map((alert) => alert.kind)).not.toContain(
+    // an admin without the right of the money sees none of them
+    const plain = await createUser({ role: 'ADMIN', money: false });
+    userIds.push(plain.id);
+    await writeAlertNumbers(plain);
+    const plainKinds = (await alerts.alerts(plain)).map((alert) => alert.kind);
+    for (const kind of [
+      'dispute_refunds_in_transit',
       'dispute_refunds_failed',
-    );
+      'disputes_to_answer',
+      'disputes_lost',
+    ]) {
+      expect(plainKinds).not.toContain(kind);
+    }
     expect(await subscriptionOf(someone, 'disputes_to_answer')).toEqual({
       kind: 'disputes_to_answer',
       subscribed: false,
+      mail: 'none',
       threshold: null,
     });
     expect(await subscriptionOf(someone, 'disputes_lost')).toEqual({
       kind: 'disputes_lost',
       subscribed: false,
+      mail: 'none',
       threshold: { value: 7, min: 1, max: 365, unit: 'days', window: null },
     });
     expect(await subscriptionOf(someone, 'dispute_refunds_in_transit')).toMatchObject({

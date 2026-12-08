@@ -9,10 +9,10 @@ describe('isRateLimitFree', () => {
     '/ready',
     '/api/payments/stripe/webhook',
     '/api/payments/stripe/webhook?from=stripe',
-    // the Event Webhook of SendGrid for the newsletters: it delivers from a few addresses, the
-    // signature keeps anybody else out
-    '/api/newsletters/sendgrid/webhook',
-    '/api/newsletters/sendgrid/webhook?retry=1',
+    // the Event Webhook of SendGrid for the mails: it delivers from a few addresses, the signature
+    // keeps anybody else out
+    '/api/mail/sendgrid/webhook',
+    '/api/mail/sendgrid/webhook?retry=1',
     // the unsubscribe button of the mails (the POST of a mail client and the GET of the link): a
     // mailbox provider unsubscribes many readers from a few addresses, so the button keeps only its
     // own count (LIMIT_NEWSLETTER_UNSUBSCRIBE_PER_ADDRESS). The swagger document reads the route
@@ -30,9 +30,10 @@ describe('isRateLimitFree', () => {
     '/api/products',
     '/api/payments/stripe/webhooks',
     '/api/payments/stripe/webhook/x',
-    '/api/newsletters/sendgrid/webhooks',
-    '/api/newsletters/sendgrid/webhook/x',
-    '/api/newsletters/sendgrid',
+    '/api/mail/sendgrid/webhooks',
+    '/api/mail/sendgrid/webhook/x',
+    '/api/mail/sendgrid',
+    '/api/newsletters/sendgrid/webhook',
     '/api/newsletters/subscriptions',
     // the button is one segment after the path: nothing else that starts like it is let through
     '/api/newsletters/unsubscribe',

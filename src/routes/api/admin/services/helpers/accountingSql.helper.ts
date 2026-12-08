@@ -39,12 +39,13 @@ import type {
 //  - the delivery (of no product): the parts delivery of the payments, what went back with the
 //    returns (their parts delivery), the way back the buyers owed and the transfers kept (the parts
 //    deduction, an income), the one the shop paid back to buyers (the parts way_back of the
-//    transfers and of the money outside the app, an expense), what the sends the shop owes the
-//    carriers for cost
+//    transfers and of the money outside the app, an expense), what the sends cost
 //    (money.shipping_cost as written, less what a carrier gave back for a label voided,
-//    money.shipping_refund, only of a send of order_shipments.expense) and the parcels back the shop
+//    money.shipping_refund) and the parcels back the shop
 //    paid for (money.return_parcel_cost), the corrections of both apart (money.correction). The sends
-//    and the parcels are counted by the time they went (shippedAt);
+//    and the parcels are counted by the time they went (shippedAt); a send a step back took back
+//    leaves the count of its period (a count, not money: a parcel made again keeps no moment of its
+//    send);
 //  - the payments past the statements (of no product): what the bank took for the disputes and gave
 //    back, the refunds made by hand in the dashboard of the provider (by what root or the system
 //    decided they were), what the transfers of statements took of both as money the buyer had back
@@ -84,10 +85,15 @@ export const LOG_BATCHES = Prisma.sql`
 // came back with a statement and were written off at once
 export const WRITE_OFF_EVENTS = Prisma.sql`l.event in ('stock.write_off', 'stock.return_write_off')`;
 
+// the lines of the stock log of the purchases: the batches taken in at the cost of their delivery,
+// and a cost corrected by root (stock.batch_correct: the units at the new cost in, the same units at
+// the old cost out), so a corrected cost changes no period that is over
+export const PURCHASE_EVENTS = Prisma.sql`l.event in ('stock.delivery', 'stock.batch_correct')`;
+
 // what a line of the stock log does to the stock: units in above 0, out below 0
 export const LOG_SIGN = Prisma.sql`
-  case when l.event in ('stock.delivery', 'stock.return') then 1
-       when l.event in ('stock.sale', 'stock.write_off', 'stock.return_write_off') then -1
+  case when l.event in ('stock.delivery', 'stock.return', 'stock.batch_correct') then 1
+       when l.event in ('stock.sale', 'stock.write_off', 'stock.return_write_off', 'stock.return_undo') then -1
        else 0 end`;
 
 // a category asked for has to be there
@@ -139,9 +145,11 @@ const PRODUCT_ROWS = Prisma.sql`
              max(v."deletedAt") as "deletedAt",
              sum(v.sold_units)::bigint as sold_units,
              sum(v.sold_revenue) as sold_revenue,
+             sum(v.sold_tax) as sold_tax,
              sum(v.sold_cost) as sold_cost,
              sum(v.returned_units)::bigint as returned_units,
              sum(v.returned_revenue) as returned_revenue,
+             sum(v.returned_tax) as returned_tax,
              sum(v.returned_cost) as returned_cost,
              sum(v.written_units)::bigint as written_units,
              sum(v.written_value) as written_value,
@@ -221,7 +229,10 @@ function stepMoneyCtes(): Prisma.Sql {
     sold as (
       select p.n, oi."variantId" as pid,
              sum(oi.quantity)::bigint as units,
-             sum(oi."totalPrice") as revenue
+             -- without the tax of the sale, which is the state's: it is given apart (an item of no
+             -- tax rule holds none, taxAmount is null for it)
+             sum(oi."totalPrice" - coalesce(oi."taxAmount", 0)) as revenue,
+             sum(coalesce(oi."taxAmount", 0)) as tax
       from paid as p
       join cartlify.order_items as oi on oi."orderId" = p.order_id
       where oi."variantId" in (select id from scope)
@@ -253,14 +264,23 @@ function stepMoneyCtes(): Prisma.Sql {
       union all
       -- the shares of the decisions on money given back by hand or taken by a bank, in the step of
       -- the line; the failure of a refund made by hand takes them off, money sent another way after
-      -- it gives them back
+      -- it gives them back. Money sent another way for a refund that failed before root decided
+      -- holds the decision itself (money_line_decided_later, db/05): the refund it names has none,
+      -- so the second part never counts it again
+      -- less what a statement found lost of a row (the shop had paid the row another way already:
+      -- the statement returns it, db/05 money_decision_tax_shares)
       select e.at, null::int, (s.value ->> 'orderItemId')::int, (s.value ->> 'variantId')::int, 0,
-             e.sign * (s.value ->> 'amount')::numeric
+             e.sign * ((s.value ->> 'amount')::numeric - coalesce((
+               select sum((y.value ->> 'lost')::numeric)
+               from jsonb_array_elements(e.meta) as y (value)
+               where y.value ? 'lost'
+                 and (y.value ->> 'lostOrderItemId')::int = (s.value ->> 'orderItemId')::int
+             ), 0))
       from (
         select d."createdAt" as at, d.meta, 1 as sign
         from cartlify.money_log as d
         where d."moneyUse" is not null
-          and ((d.event = 'money.refund' and d.purpose = 'hand'::cartlify."MoneyPurpose")
+          and ((d.event in ('money.refund', 'money.outside') and d.purpose = 'hand'::cartlify."MoneyPurpose")
                or d.event = 'money.dispute_withdrawn')
         union all
         select x."createdAt", d.meta, case when x.event = 'money.refund_failed' then -1 else 1 end
@@ -277,7 +297,8 @@ function stepMoneyCtes(): Prisma.Sql {
         and e.at < (select t from bounds)
         and (s.value ->> 'variantId')::int in (select id from scope)
       union all
-      -- the money the buyer gave back outside the app for rows of a statement
+      -- the money the buyer gave back outside the app for rows of a statement, and its corrections
+      -- (the difference of each row, in the period it was written)
       select l."createdAt", l."returnId", ri."orderItemId", (g.value ->> 'variantId')::int, 0,
              -(g.value ->> 'amount')::numeric
       from cartlify.money_log as l
@@ -285,26 +306,33 @@ function stepMoneyCtes(): Prisma.Sql {
         case when jsonb_typeof(l.meta) = 'array' then l.meta else '[]'::jsonb end
       ) as g(value)
       join cartlify.return_items as ri on ri.id = (g.value ->> 'returnItemId')::int
-      where l.event = 'money.received'
+      where l.event in ('money.received', 'money.correction')
         and l.purpose = 'return'::cartlify."MoneyPurpose"
         and l."createdAt" < (select t from bounds)
         and (g.value ->> 'variantId')::int in (select id from scope)
     ),
     returned_by_return as (
-      select b.n, m.pid, m.rid, sum(m.units)::bigint as units, sum(m.revenue) as revenue
+      -- a sum of an item back holds the tax in the share the item held it (its copy at the
+      -- confirmation, the shares the credit notes take): the revenue is without it, the tax apart
+      select b.n, m.pid, m.rid, sum(m.units)::bigint as units,
+             sum(m.revenue * (1 - coalesce(oi."taxAmount", 0) / nullif(oi."totalPrice", 0))) as revenue,
+             sum(m.revenue * coalesce(oi."taxAmount", 0) / nullif(oi."totalPrice", 0)) as tax
       from steps as b
       join goods_moves as m on m.at >= b.f and m.at < b.t
+      join cartlify.order_items as oi on oi.id = m.oiid
       group by b.n, m.pid, m.rid
     ),
     backs as (
       select l."createdAt" as at, ri."returnId" as rid, ri."orderItemId" as oiid,
              l."variantId" as pid,
-             (e->>'quantity')::int as qty,
-             (e->>'quantity')::int * (e->>'unitCost')::numeric as cost
+             -- a result taken back (stock.return_undo) takes its units and their cost back
+             case when l.event = 'stock.return_undo' then -1 else 1 end * (e->>'quantity')::int as qty,
+             case when l.event = 'stock.return_undo' then -1 else 1 end
+               * (e->>'quantity')::int * (e->>'unitCost')::numeric as cost
       from cartlify.stock_log as l
       ${LOG_BATCHES}
       join cartlify.return_items as ri on ri.id = l."returnItemId"
-      where l.event = 'stock.return'
+      where l.event in ('stock.return', 'stock.return_undo')
         and l."createdAt" < (select t from bounds)
         and l."variantId" in (select id from scope)
     ),
@@ -344,7 +372,7 @@ function stepMoneyCtes(): Prisma.Sql {
       group by n, pid, rid
     ),
     returned as (
-      select n, pid, sum(units)::bigint as units, sum(revenue) as revenue
+      select n, pid, sum(units)::bigint as units, sum(revenue) as revenue, sum(tax) as tax
       from returned_by_return
       group by n, pid
     ),
@@ -364,22 +392,28 @@ function stepMoneyCtes(): Prisma.Sql {
         and l."variantId" in (select id from scope)
       group by b.n, l."variantId"
     ),
+    -- the batches taken in at their cost of the delivery, and a cost corrected later in the period
+    -- of the correction (PURCHASE_EVENTS)
     bought as (
-      select b.n, pb."variantId" as pid,
-             sum(pb.quantity)::bigint as units,
-             sum(pb.quantity * pb."unitCost") as value
+      select b.n, l."variantId" as pid,
+             sum((e->>'quantity')::int)::bigint as units,
+             sum((e->>'quantity')::int * (e->>'unitCost')::numeric) as value
       from steps as b
-      join cartlify.product_batches as pb on pb."createdAt" >= b.f and pb."createdAt" < b.t
-      where pb."variantId" in (select id from scope)
-      group by b.n, pb."variantId"
+      join cartlify.stock_log as l on l."createdAt" >= b.f and l."createdAt" < b.t
+      ${LOG_BATCHES}
+      where ${PURCHASE_EVENTS}
+        and l."variantId" in (select id from scope)
+      group by b.n, l."variantId"
     ),
     step_money as (
       select k.n, k.pid,
              coalesce(sold.units, 0)::bigint as sold_units,
              coalesce(sold.revenue, 0) as sold_revenue,
+             coalesce(sold.tax, 0) as sold_tax,
              coalesce(sold_cost.cost, 0) as sold_cost,
              coalesce(returned.units, 0)::bigint as returned_units,
              coalesce(returned.revenue, 0) as returned_revenue,
+             coalesce(returned.tax, 0) as returned_tax,
              coalesce(returned_cost.cost, 0) as returned_cost,
              coalesce(written.units, 0)::bigint as written_units,
              coalesce(written.value, 0) as written_value,
@@ -465,9 +499,11 @@ export function productRowsCtes(
              s.position, s.sku, ${textInSql(Prisma.sql`cartlify.variant_display_name(s.id)`)} as variant_name,
              coalesce(m.sold_units, 0) as sold_units,
              coalesce(m.sold_revenue, 0) as sold_revenue,
+             coalesce(m.sold_tax, 0) as sold_tax,
              coalesce(m.sold_cost, 0) as sold_cost,
              coalesce(m.returned_units, 0) as returned_units,
              coalesce(m.returned_revenue, 0) as returned_revenue,
+             coalesce(m.returned_tax, 0) as returned_tax,
              coalesce(m.returned_cost, 0) as returned_cost,
              coalesce(m.written_units, 0) as written_units,
              coalesce(m.written_value, 0) as written_value,
@@ -511,9 +547,12 @@ export function productRowsCtes(
 
 export type DeliveryColumns = {
   paid_orders: bigint | number;
+  // without the tax of the delivery; the tax apart
   paid_revenue: Prisma.Decimal | string | number;
+  paid_tax: Prisma.Decimal | string | number;
   refunded_orders: bigint | number;
   refunded_revenue: Prisma.Decimal | string | number;
+  refunded_tax: Prisma.Decimal | string | number;
   sends: bigint | number;
   ship_cost: Prisma.Decimal | string | number;
   sends_without_cost: bigint | number;
@@ -521,17 +560,31 @@ export type DeliveryColumns = {
   return_sends: bigint | number;
   return_ship_cost: Prisma.Decimal | string | number;
   return_sends_without_cost: bigint | number;
-  // the cost of the way back taken off the transfers (an income), and paid back to buyers (spent)
+  // the cost of the way back taken off the transfers (an income, without its tax: the database
+  // counts it a sale of that part, money_log.taxShares), its tax apart, and paid back to buyers
+  // (spent)
   return_ship_deducted: Prisma.Decimal | string | number;
+  return_ship_deducted_tax: Prisma.Decimal | string | number;
   return_ship_reimbursed: Prisma.Decimal | string | number;
   // the corrections of the costs of the sends and of the parcels back written in the period
   ship_corrections: Prisma.Decimal | string | number;
 };
 
 // the columns of DeliveryColumns in their order
-const DELIVERY_COLUMNS = Prisma.sql`paid_orders, paid_revenue, refunded_orders, refunded_revenue,
+// the share of the tax in a sum of the delivery of an order (od: its order_deliveries): its tax
+// over its price as the confirmation kept them; a delivery of no tax rule holds none
+const DELIVERY_TAX_SHARE = Prisma.sql`coalesce(coalesce(od."taxAmount", 0) / nullif(od.price, 0), 0)`;
+
+// the tax a line of the money journal holds (l: the line), with the sign of its shares: the shares
+// the database gave it (money_log.taxShares, db/05, as the report of the tax reads them); none
+export const LINE_TAX = Prisma.sql`coalesce((
+  select sum((ls.value ->> 'tax')::numeric)
+  from jsonb_array_elements(coalesce(l."taxShares", '[]'::jsonb)) as ls (value)
+), 0)`;
+
+const DELIVERY_COLUMNS = Prisma.sql`paid_orders, paid_revenue, paid_tax, refunded_orders, refunded_revenue, refunded_tax,
   sends, ship_cost, sends_without_cost, return_sends, return_ship_cost, return_sends_without_cost,
-  return_ship_deducted, return_ship_reimbursed, ship_corrections`;
+  return_ship_deducted, return_ship_deducted_tax, return_ship_reimbursed, ship_corrections`;
 
 // the delivery of one period [from, to): a row of DeliveryColumns, the one step of
 // deliveryOfStepsSql
@@ -547,8 +600,8 @@ export function deliveryOfPeriodSql(from: Date, to: Date): Prisma.Sql {
 // writes no part), cancelled later or not; the refund, told apart, is the parts delivery of the
 // money of the statements (the transfers and the money sent outside the app, less their failures;
 // orders: the ones whose delivery went back in the step), the deduction the parts the transfers
-// kept for the way back, the way back paid back the parts way_back. The sends are the ones the shop
-// owes the carriers for (expense) by the time they went, their cost the lines of the costs with
+// kept for the way back, the way back paid back the parts way_back. The sends are counted by the
+// time they went, their cost the lines of the costs with
 // the corrections by the time they were written; a send without a line, or whose lines come to 0,
 // has no cost. The parcels back the same way
 export function deliveryOfStepsSql(steps: Period[]): Prisma.Sql {
@@ -556,29 +609,44 @@ export function deliveryOfStepsSql(steps: Period[]): Prisma.Sql {
 
   return Prisma.sql`
     with ${stepsCte(steps)},
+    -- a sum of the delivery holds the tax in the share the delivery of its order held it (its copy
+    -- at the confirmation): the revenue is without it, the tax apart
     paid as (
-      select b.n, count(distinct l."orderId")::bigint as orders, sum(l.amount) as revenue
+      select b.n, count(distinct l."orderId")::bigint as orders,
+             sum(l.amount * (1 - ${DELIVERY_TAX_SHARE})) as revenue,
+             sum(l.amount * ${DELIVERY_TAX_SHARE}) as tax
       from steps as b
       join cartlify.money_log as l on ${inStep(Prisma.sql`l."createdAt"`)}
+      left join cartlify.order_deliveries as od on od."orderId" = l."orderId"
       where l.event = 'money.payment' and l.part = 'delivery'::cartlify."MoneyPart"
       group by b.n
     ),
     refunds as (
       select b.n, l."orderId",
-             -sum(l.amount) filter (where l.part = 'delivery'::cartlify."MoneyPart") as delivery,
-             sum(l.amount) filter (where l.part = 'deduction'::cartlify."MoneyPart") as deducted
+             -sum(l.amount * (1 - ${DELIVERY_TAX_SHARE}))
+               filter (where l.part = 'delivery'::cartlify."MoneyPart") as delivery,
+             -sum(l.amount * ${DELIVERY_TAX_SHARE})
+               filter (where l.part = 'delivery'::cartlify."MoneyPart") as delivery_tax,
+             sum(l.amount - ${LINE_TAX})
+               filter (where l.part = 'deduction'::cartlify."MoneyPart") as deducted,
+             sum(${LINE_TAX}) filter (where l.part = 'deduction'::cartlify."MoneyPart")
+               as deducted_tax
       from steps as b
       join cartlify.money_log as l on ${inStep(Prisma.sql`l."createdAt"`)}
+      left join cartlify.order_deliveries as od on od."orderId" = l."orderId"
       where l.purpose = 'return'::cartlify."MoneyPurpose"
         and l.part in ('delivery'::cartlify."MoneyPart", 'deduction'::cartlify."MoneyPart")
-        and l.event in ('money.refund', 'money.refund_failed', 'money.outside')
+        -- money the buyer gave back of the delivery outside the app lowers it, in its own period
+        and l.event in ('money.refund', 'money.refund_failed', 'money.outside', 'money.received')
       group by b.n, l."orderId"
     ),
     refunded as (
       select n,
              count(*) filter (where delivery > 0)::bigint as orders,
              coalesce(sum(delivery), 0) as revenue,
-             coalesce(sum(deducted), 0) as deducted
+             coalesce(sum(delivery_tax), 0) as tax,
+             coalesce(sum(deducted), 0) as deducted,
+             coalesce(sum(deducted_tax), 0) as deducted_tax
       from refunds
       group by n
     ),
@@ -587,7 +655,7 @@ export function deliveryOfStepsSql(steps: Period[]): Prisma.Sql {
       from steps as b
       join cartlify.money_log as l on ${inStep(Prisma.sql`l."createdAt"`)}
       where l.purpose = 'return'::cartlify."MoneyPurpose" and l.part = 'way_back'::cartlify."MoneyPart"
-        and l.event in ('money.refund', 'money.refund_failed', 'money.outside')
+        and l.event in ('money.refund', 'money.refund_failed', 'money.outside', 'money.received')
       group by b.n
     ),
     send_cost as (
@@ -595,7 +663,7 @@ export function deliveryOfStepsSql(steps: Period[]): Prisma.Sql {
       from steps as b
       join cartlify.money_log as l on ${inStep(Prisma.sql`l."createdAt"`)}
       join cartlify.order_shipments as s on s.id = l."orderShipmentId"
-      where l.purpose = 'shipping'::cartlify."MoneyPurpose" and s."returnId" is null and s.expense
+      where l.purpose = 'shipping'::cartlify."MoneyPurpose" and s."returnId" is null
         and l.event not in ('money.received', 'money.correction')
       group by b.n
     ),
@@ -614,7 +682,7 @@ export function deliveryOfStepsSql(steps: Period[]): Prisma.Sql {
       join cartlify.money_log as l on ${inStep(Prisma.sql`l."createdAt"`)}
       join cartlify.order_shipments as s on s.id = l."orderShipmentId"
       where l.event = 'money.correction' and l.purpose = 'shipping'::cartlify."MoneyPurpose"
-        and (s."returnId" is not null or s.expense)
+        and l.method is null
       group by b.n
     ),
     sent as (
@@ -622,12 +690,12 @@ export function deliveryOfStepsSql(steps: Period[]): Prisma.Sql {
              count(*) filter (where coalesce(c.cost, 0) = 0)::bigint as without_cost
       from steps as b
       join cartlify.order_shipments as s
-        on s."returnId" is null and s.expense and ${inStep(Prisma.sql`s."shippedAt"`)}
+        on s."returnId" is null and ${inStep(Prisma.sql`s."shippedAt"`)}
       left join lateral (
         select -sum(l.amount) as cost
         from cartlify.money_log as l
         where l."orderId" = s."orderId" and l."orderShipmentId" = s.id
-          and l.purpose = 'shipping'::cartlify."MoneyPurpose" and l.event <> 'money.received'
+          and l.purpose = 'shipping'::cartlify."MoneyPurpose" and l.method is null
       ) as c on true
       group by b.n
     ),
@@ -657,8 +725,10 @@ export function deliveryOfStepsSql(steps: Period[]): Prisma.Sql {
     select b.n,
            coalesce(paid.orders, 0)::bigint as paid_orders,
            coalesce(paid.revenue, 0) as paid_revenue,
+           coalesce(paid.tax, 0) as paid_tax,
            coalesce(refunded.orders, 0)::bigint as refunded_orders,
            coalesce(refunded.revenue, 0) as refunded_revenue,
+           coalesce(refunded.tax, 0) as refunded_tax,
            coalesce(sent.sends, 0)::bigint as sends,
            coalesce(send_cost.cost, 0) as ship_cost,
            coalesce(sent.without_cost, 0)::bigint as sends_without_cost,
@@ -666,6 +736,7 @@ export function deliveryOfStepsSql(steps: Period[]): Prisma.Sql {
            coalesce(back_cost.cost, 0) as return_ship_cost,
            coalesce(back.without_cost, 0)::bigint as return_sends_without_cost,
            coalesce(refunded.deducted, 0) as return_ship_deducted,
+           coalesce(refunded.deducted_tax, 0) as return_ship_deducted_tax,
            coalesce(reimbursed.amount, 0) as return_ship_reimbursed,
            coalesce(corrected.cost, 0) as ship_corrections
     from steps as b
@@ -700,12 +771,19 @@ export type PaymentsColumns = {
   late_received: Prisma.Decimal | string | number;
   late_refunded: Prisma.Decimal | string | number;
   // the compensations root gave by the button of the app (less their failures, with the money sent
-  // outside the app after one)
+  // outside the app after one), without the tax the credit notes take off: the tax apart
   compensations_given: Prisma.Decimal | string | number;
+  compensations_tax: Prisma.Decimal | string | number;
+  // the tax of the money given back by hand and taken by banks past their goods (the delivery, a
+  // compensation by hand), apart from what they cost
+  decided_tax: Prisma.Decimal | string | number;
   // the money the shop got back outside the app: from buyers for rows of statements, from carriers
   // for the sends they lost
   received_buyers: Prisma.Decimal | string | number;
   received_carriers: Prisma.Decimal | string | number;
+  // the corrections of those sums a person wrote wrong (money.correction), apart, in their period
+  received_buyers_corrected: Prisma.Decimal | string | number;
+  received_carriers_corrected: Prisma.Decimal | string | number;
   // for the expenses of the summary: what the decisions on the money of disputes and of refunds by
   // hand gave the goods (the report by product counts it as their return) and the delivery, and
   // what the rows of statements took of each for the delivery (the delivery report counts it then)
@@ -713,13 +791,16 @@ export type PaymentsColumns = {
   dispute_delivery_used: Prisma.Decimal | string | number;
   hand_delivery: Prisma.Decimal | string | number;
   hand_delivery_used: Prisma.Decimal | string | number;
+  // the fees the provider of the payments took, in the money of the shop, by the time each was
+  // written (record_money_fee): a fee given back with a dispute won is below 0
+  payment_fees: Prisma.Decimal | string | number;
 };
 
 // the columns of PaymentsColumns in their order
 const PAYMENTS_COLUMNS = Prisma.sql`dispute_withdrawn, dispute_reinstated, dispute_used,
   dispute_undecided, hand_compensations, hand_coverage, hand_undecided, hand_used, late_received,
-  late_refunded, compensations_given, received_buyers, received_carriers, dispute_goods,
-  dispute_delivery_used, hand_delivery, hand_delivery_used`;
+  late_refunded, compensations_given, compensations_tax, decided_tax, received_buyers, received_carriers, received_buyers_corrected, received_carriers_corrected, dispute_goods,
+  dispute_delivery_used, hand_delivery, hand_delivery_used, payment_fees`;
 
 // the payments past the statements of one period [from, to): a row of PaymentsColumns, the one
 // step of paymentsOfStepsSql
@@ -749,7 +830,7 @@ export function paymentsOfStepsSql(steps: Period[]): Prisma.Sql {
     ),
     lines as (
       select b.n, l.event, l.purpose, l.part, l.amount, l."coversId", l."moneyUse", l.meta,
-             l."disputeId",
+             l."disputeId", ${LINE_TAX} as tax,
              coalesce(l."paymentId" in (select payment_id from late), false) as is_late
       from steps as b
       join cartlify.money_log as l on l."createdAt" >= b.f and l."createdAt" < b.t
@@ -760,6 +841,8 @@ export function paymentsOfStepsSql(steps: Period[]): Prisma.Sql {
               'compensation'::cartlify."MoneyPurpose"
             )
          or l.event = 'money.received'
+         -- a correction of money the shop got back carries the way it came
+         or (l.event = 'money.correction' and l.method is not null)
     ),
     disputes as (
       select n,
@@ -785,13 +868,13 @@ export function paymentsOfStepsSql(steps: Period[]): Prisma.Sql {
       -- what each line gave back, the decision of the refund it is of, and the part of it the
       -- decision gave the goods and the delivery (with the sign of the line)
       select x.n, -x.amount as amount,
-             case when x.event = 'money.refund' then x."moneyUse" else c."moneyUse" end as hand_use,
+             case when x.event = 'money.refund' or x."moneyUse" is not null then x."moneyUse" else c."moneyUse" end as hand_use,
              sign(-x.amount) * least(
                abs(x.amount),
                coalesce((
                  select sum(coalesce((e.value ->> 'amount')::numeric, (e.value ->> 'delivery')::numeric))
                  from jsonb_array_elements(
-                   case when x.event = 'money.refund' then x.meta else c.meta end
+                   case when x.event = 'money.refund' or x."moneyUse" is not null then x.meta else c.meta end
                  ) as e (value)
                ), 0)
              ) as shared,
@@ -800,7 +883,7 @@ export function paymentsOfStepsSql(steps: Period[]): Prisma.Sql {
                coalesce((
                  select sum((e.value ->> 'delivery')::numeric)
                  from jsonb_array_elements(
-                   case when x.event = 'money.refund' then x.meta else c.meta end
+                   case when x.event = 'money.refund' or x."moneyUse" is not null then x.meta else c.meta end
                  ) as e (value)
                ), 0)
              ) as delivery
@@ -852,19 +935,69 @@ export function paymentsOfStepsSql(steps: Period[]): Prisma.Sql {
       where is_late
       group by n
     ),
+    -- the tax of the money given back by hand and taken by banks past their goods (the delivery and,
+    -- of a refund by hand, a compensation): the shares of the lines (db/05,
+    -- money_decision_tax_shares) less the tax of the goods they gave, which the returns hold
+    decided as (
+      select x.n,
+             -sum(x.tax) - sum(sign(-x.amount) * coalesce((
+               select sum(((g.value ->> 'amount')::numeric - coalesce((
+                        select sum((y.value ->> 'lost')::numeric)
+                        from jsonb_array_elements(m.meta) as y (value)
+                        where y.value ? 'lost'
+                          and (y.value ->> 'lostOrderItemId')::int = (g.value ->> 'orderItemId')::int
+                      ), 0)) * coalesce(oi."taxAmount", 0) / nullif(oi."totalPrice", 0))
+               from jsonb_array_elements(m.meta) as g (value)
+               join cartlify.order_items as oi on oi.id = (g.value ->> 'orderItemId')::int
+               where g.value ? 'orderItemId'
+             ), 0)) as tax
+      from lines as x
+      left join cartlify.money_log as c on c.id = x."coversId"
+      cross join lateral (
+        select case
+                 when jsonb_typeof(
+                   case when x.event in ('money.refund', 'money.dispute_withdrawn') or x."moneyUse" is not null
+                        then x.meta else c.meta end
+                 ) = 'array'
+                 then case when x.event in ('money.refund', 'money.dispute_withdrawn') or x."moneyUse" is not null
+                           then x.meta else c.meta end
+                 else '[]'::jsonb
+               end as meta
+      ) as m
+      where x.purpose in ('hand'::cartlify."MoneyPurpose", 'dispute'::cartlify."MoneyPurpose")
+        and not x.is_late and x.event <> 'money.received'
+      group by x.n
+    ),
     comps as (
-      select n, -sum(amount) as given
+      select n, -sum(amount - tax) as given, -sum(tax) as tax
       from lines
       where purpose = 'compensation'::cartlify."MoneyPurpose"
       group by n
     ),
     receipts as (
       select n,
-             sum(amount) filter (where purpose <> 'shipping'::cartlify."MoneyPurpose") as buyers,
-             sum(amount) filter (where purpose = 'shipping'::cartlify."MoneyPurpose") as carriers
+             sum(amount) filter (
+               where event = 'money.received' and purpose <> 'shipping'::cartlify."MoneyPurpose"
+             ) as buyers,
+             sum(amount) filter (
+               where event = 'money.received' and purpose = 'shipping'::cartlify."MoneyPurpose"
+             ) as carriers,
+             sum(amount) filter (
+               where event = 'money.correction' and purpose <> 'shipping'::cartlify."MoneyPurpose"
+             ) as buyers_corrected,
+             sum(amount) filter (
+               where event = 'money.correction' and purpose = 'shipping'::cartlify."MoneyPurpose"
+             ) as carriers_corrected
       from lines
-      where event = 'money.received'
+      where event in ('money.received', 'money.correction')
       group by n
+    ),
+    fees as (
+      select b.n, sum(l.fee) as fees
+      from steps as b
+      join cartlify.money_log as l on l."feeAt" >= b.f and l."feeAt" < b.t
+      where l.fee is not null and l."feeCurrency" is null
+      group by b.n
     )
     select b.n,
            coalesce(disputes.withdrawn, 0) as dispute_withdrawn,
@@ -878,19 +1011,26 @@ export function paymentsOfStepsSql(steps: Period[]): Prisma.Sql {
            coalesce(lates.received, 0) as late_received,
            coalesce(lates.refunded, 0) as late_refunded,
            coalesce(comps.given, 0) as compensations_given,
+           coalesce(comps.tax, 0) as compensations_tax,
+           coalesce(decided.tax, 0) as decided_tax,
            coalesce(receipts.buyers, 0) as received_buyers,
            coalesce(receipts.carriers, 0) as received_carriers,
+           coalesce(receipts.buyers_corrected, 0) as received_buyers_corrected,
+           coalesce(receipts.carriers_corrected, 0) as received_carriers_corrected,
            coalesce(disputes.goods, 0) as dispute_goods,
            coalesce(used.dispute_delivery, 0) as dispute_delivery_used,
            coalesce(hands.delivery, 0) as hand_delivery,
-           coalesce(used.hand_delivery, 0) as hand_delivery_used
+           coalesce(used.hand_delivery, 0) as hand_delivery_used,
+           coalesce(fees.fees, 0) as payment_fees
     from steps as b
     left join disputes on disputes.n = b.n
     left join hands on hands.n = b.n
     left join used on used.n = b.n
     left join lates on lates.n = b.n
     left join comps on comps.n = b.n
+    left join decided on decided.n = b.n
     left join receipts on receipts.n = b.n
+    left join fees on fees.n = b.n
     order by b.n
   `;
 }
@@ -911,6 +1051,7 @@ export function paymentsMoneyOf(row: PaymentsColumns): AdminPaymentsMoneyDto {
   const given = dec(row.compensations_given);
   const fromBuyers = dec(row.received_buyers);
   const fromCarriers = dec(row.received_carriers);
+  const corrected = dec(row.received_buyers_corrected).plus(dec(row.received_carriers_corrected));
 
   return {
     disputes: {
@@ -933,12 +1074,20 @@ export function paymentsMoneyOf(row: PaymentsColumns): AdminPaymentsMoneyDto {
       refunded: money(lateRefunded),
       result: money(received.minus(lateRefunded)),
     },
+    // the tax of the money given back by hand and taken by banks past their goods: apart, as the
+    // other refunds count them without it
+    decidedTax: money(dec(row.decided_tax)),
     // what went out, below 0 for the shop (never -0)
-    compensations: { given: money(given), result: money(new Prisma.Decimal(0).minus(given)) },
+    compensations: {
+      given: money(given),
+      tax: money(dec(row.compensations_tax)),
+      result: money(new Prisma.Decimal(0).minus(given)),
+    },
     received: {
       buyers: money(fromBuyers),
       carriers: money(fromCarriers),
-      result: money(fromBuyers.plus(fromCarriers)),
+      corrections: money(corrected),
+      result: money(fromBuyers.plus(fromCarriers).plus(corrected)),
     },
   };
 }
@@ -959,7 +1108,9 @@ const otherRefundsOf = (row: PaymentsColumns) =>
     .plus(dec(row.hand_undecided))
     .minus(dec(row.hand_delivery_used))
     .plus(dec(row.compensations_given))
-    .minus(dec(row.received_carriers));
+    .minus(dec(row.decided_tax))
+    .minus(dec(row.received_carriers))
+    .minus(dec(row.received_carriers_corrected));
 
 // the delivery of a row as the answers give it: the decimals, not the floats; the result is the
 // income less what went back with the returns and less what the carriers cost, the parcels back
@@ -974,8 +1125,16 @@ export function deliveryMoneyOf(row: DeliveryColumns): AdminDeliveryMoneyDto {
   const corrections = dec(row.ship_corrections);
 
   return {
-    income: { orders: Number(row.paid_orders), revenue: money(paid) },
-    refunded: { orders: Number(row.refunded_orders), revenue: money(refunded) },
+    income: {
+      orders: Number(row.paid_orders),
+      revenue: money(paid),
+      tax: money(dec(row.paid_tax)),
+    },
+    refunded: {
+      orders: Number(row.refunded_orders),
+      revenue: money(refunded),
+      tax: money(dec(row.refunded_tax)),
+    },
     shipping: {
       sends: Number(row.sends),
       cost: money(cost),
@@ -986,6 +1145,7 @@ export function deliveryMoneyOf(row: DeliveryColumns): AdminDeliveryMoneyDto {
       cost: money(backCost),
       withoutCost: Number(row.return_sends_without_cost),
       deducted: money(deducted),
+      deductedTax: money(dec(row.return_ship_deducted_tax)),
       reimbursed: money(reimbursed),
     },
     corrections: money(corrections),
@@ -1035,24 +1195,31 @@ export function summaryOf(parts: {
     : null;
 
   const otherRefunds = parts.payments ? otherRefundsOf(parts.payments) : null;
+  // what the provider of the payments kept of the money (decision 9 of the check of the logic)
+  const paymentFees = parts.payments ? dec(parts.payments.payment_fees) : null;
 
   const income = items.plus(delivery ?? 0);
   const expenses = cost
     .plus(writtenOff)
     .plus(shipping ?? 0)
-    .plus(otherRefunds ?? 0);
+    .plus(otherRefunds ?? 0)
+    .plus(paymentFees ?? 0);
 
   return {
     income: {
       items: money(items),
       delivery: delivery === null ? null : money(delivery),
       total: money(income),
+      // the income less what the provider of the payments kept (decision 9.5 of the check of the
+      // logic): what reached the account of the shop of it
+      afterFees: paymentFees === null ? null : money(income.minus(paymentFees)),
     },
     expenses: {
       costOfGoods: money(cost),
       writeOffs: money(writtenOff),
       shipping: shipping === null ? null : money(shipping),
       otherRefunds: otherRefunds === null ? null : money(otherRefunds),
+      paymentFees: paymentFees === null ? null : money(paymentFees),
       total: money(expenses),
     },
     margin: {
@@ -1067,9 +1234,11 @@ export function summaryOf(parts: {
 export const MONEY_SUMS = Prisma.sql`
   coalesce(sum(sold_units), 0)::bigint as sold_units,
   coalesce(sum(sold_revenue), 0) as sold_revenue,
+  coalesce(sum(sold_tax), 0) as sold_tax,
   coalesce(sum(sold_cost), 0) as sold_cost,
   coalesce(sum(returned_units), 0)::bigint as returned_units,
   coalesce(sum(returned_revenue), 0) as returned_revenue,
+  coalesce(sum(returned_tax), 0) as returned_tax,
   coalesce(sum(returned_cost), 0) as returned_cost,
   coalesce(sum(written_units), 0)::bigint as written_units,
   coalesce(sum(written_value), 0) as written_value,
@@ -1092,10 +1261,13 @@ type Dec = Prisma.Decimal | string | number;
 
 export type MoneyColumns = {
   sold_units: Num;
+  // the revenue without the tax of the sale; the tax apart
   sold_revenue: Dec;
+  sold_tax: Dec;
   sold_cost: Dec;
   returned_units: Num;
   returned_revenue: Dec;
+  returned_tax: Dec;
   returned_cost: Dec;
   written_units: Num;
   written_value: Dec;
@@ -1132,6 +1304,8 @@ export function moneyOf(row: MoneyColumns): AdminMoneyBreakdownDto {
 
   const returnedRevenue = dec(row.returned_revenue);
   const returnedCost = dec(row.returned_cost);
+  const soldTax = dec(row.sold_tax);
+  const returnedTax = dec(row.returned_tax);
 
   const netRevenue = soldRevenue.minus(returnedRevenue);
   const netCost = soldCost.minus(returnedCost);
@@ -1144,6 +1318,7 @@ export function moneyOf(row: MoneyColumns): AdminMoneyBreakdownDto {
     sales: {
       units: Number(row.sold_units),
       revenue: money(soldRevenue),
+      tax: money(soldTax),
       cost: money(soldCost),
       margin: money(soldMargin),
       marginPercent: marginPercentOf(soldMargin, soldRevenue),
@@ -1151,11 +1326,13 @@ export function moneyOf(row: MoneyColumns): AdminMoneyBreakdownDto {
     returns: {
       units: Number(row.returned_units),
       revenue: money(returnedRevenue),
+      tax: money(returnedTax),
       cost: money(returnedCost),
     },
     net: {
       units: Number(row.sold_units) - Number(row.returned_units),
       revenue: money(netRevenue),
+      tax: money(soldTax.minus(returnedTax)),
       cost: money(netCost),
       margin: money(netMargin),
       marginPercent: marginPercentOf(netMargin, netRevenue),

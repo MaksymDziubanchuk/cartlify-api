@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setActorContext } from '@db/dbContext.service.js';
 import { ForbiddenError, InternalError, isAppError, NotFoundError } from '@utils/errors.js';
 
@@ -8,6 +8,7 @@ import type {
   ChatThreadMessagesResponseDto,
   GetChatThreadMessagesDto,
 } from 'types/dto/chats.dto.js';
+import { customerMessageOf } from './helpers/chatSupport.helper.js';
 
 // a page of the history of a chat, the messages before the cursor. A customer reads their own
 // chats, the rights of the database show no other one; an admin reads the chats given to the
@@ -19,7 +20,7 @@ export async function getChatThreadMessagesService({
   cursor,
 }: GetChatThreadMessagesDto): Promise<ChatThreadMessagesResponseDto> {
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       await setActorContext(tx, { actorId, role: actorRole });
 
       const thread = await tx.chatThread.findUnique({
@@ -38,7 +39,9 @@ export async function getChatThreadMessagesService({
       // a chat with the bot is the customer's alone
       if (admin && thread.type !== 'admin') throw new ForbiddenError('CHAT_THREAD_FORBIDDEN');
 
-      return readChatHistoryPage(tx, threadId, cursor);
+      // a customer reads the messages of the staff by their kind, not by the account
+      const page = await readChatHistoryPage(tx, threadId, cursor);
+      return admin ? page : { ...page, messages: page.messages.map(customerMessageOf) };
     });
   } catch (err) {
     if (isAppError(err)) throw err;

@@ -19,15 +19,31 @@ const parseError = (raw: unknown) => {
 };
 
 describe('parseChatWsEvent', () => {
-  it.each(['thread:join', 'thread:read', 'typing:start', 'typing:stop'])(
-    'reads a %s event',
-    (type) => {
-      expect(parseChatWsEvent(frame({ type, payload: { threadId } }))).toEqual({
-        type,
-        payload: { threadId },
-      });
-    },
-  );
+  it.each(['thread:join', 'typing:start', 'typing:stop'])('reads a %s event', (type) => {
+    expect(parseChatWsEvent(frame({ type, payload: { threadId } }))).toEqual({
+      type,
+      payload: { threadId },
+    });
+  });
+
+  // a read names the last message the page showed
+  it.each([7, null])('reads a thread:read event with the message shown %s', (upToMessageId) => {
+    expect(
+      parseChatWsEvent(frame({ type: 'thread:read', payload: { threadId, upToMessageId } })),
+    ).toEqual({ type: 'thread:read', payload: { threadId, upToMessageId } });
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['a text', '7'],
+    ['not whole', 7.5],
+    ['zero', 0],
+    ['past the ids of int', 2_147_483_648],
+  ])('rejects a message shown that is %s', (_case, id) => {
+    expect(
+      parseError(frame({ type: 'thread:read', payload: { threadId, upToMessageId: id } })),
+    ).toBe('INVALID_MESSAGE_ID');
+  });
 
   it('reads a message and trims its text', () => {
     const event = {
@@ -48,7 +64,7 @@ describe('parseChatWsEvent', () => {
   });
 
   it('reads an event that came as an array buffer or in fragments', () => {
-    const bytes = frame({ type: 'thread:read', payload: { threadId } });
+    const bytes = frame({ type: 'thread:read', payload: { threadId, upToMessageId: 7 } });
     const arrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length);
     const fragments = [bytes.subarray(0, 10), bytes.subarray(10)];
 

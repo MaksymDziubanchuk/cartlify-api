@@ -24,7 +24,7 @@ import {
 import { watchMail } from '../../../helpers/mail.js';
 import { FRONTEND_CALLBACK, callback } from '../../../helpers/oauth.js';
 import { answerAsModel, stopModel } from '../../../helpers/openai.js';
-import { placeOrder } from '../../../helpers/orders.js';
+import { deliverByHand, placeOrder, recordSend } from '../../../helpers/orders.js';
 import { openPaymentPage } from '../../../helpers/payments.js';
 import { stripeOfTests } from '../../../helpers/stripe.js';
 import { withCaptcha } from '../../../helpers/turnstile.js';
@@ -97,13 +97,11 @@ const forgot = (email: string) =>
     payload: withCaptcha({ email }),
   });
 
-const setStatus = (orderId: number, status: string) =>
-  app.inject({
-    method: 'PATCH',
-    url: `/api/orders/${orderId}/status`,
-    headers: withCsrf(csrf, accessCookie(admin)),
-    payload: { status },
-  });
+// the admin records the send, then marks its parcel delivered: the order follows its parcel
+const setStatus = (orderId: number, status: 'shipped' | 'delivered') =>
+  status === 'shipped'
+    ? recordSend(app, csrf, admin, orderId)
+    : deliverByHand(app, csrf, admin, orderId);
 
 const verificationRowOf = async (email: string) => {
   const user = await asAdmin((tx) =>

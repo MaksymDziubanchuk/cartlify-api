@@ -1,5 +1,8 @@
+import bcrypt from 'bcrypt';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
+
+import { setUserContext } from '@db/dbContext.service.js';
 
 import { finishLogin, getMe, logIn, sessionCookie, signIn } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
@@ -8,7 +11,8 @@ import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 import { giveNewsletterRight } from '../../../helpers/newsletterManager.js';
 import { cookieHeader, cookieJar, setCookies } from '../../../helpers/cookies.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
-import { asAdmin } from '../../../helpers/db.js';
+import { asAdmin, testTx } from '../../../helpers/db.js';
+import { sleep } from '../../../helpers/interleave.js';
 import {
   closeSessions,
   createProduct,
@@ -115,12 +119,12 @@ describe('POST /api/auth/login', () => {
     });
 
     it('is false for an admin root did not allow', async () => {
-      expect(await loginRight(await newUser({ role: 'ADMIN' }))).toBe(false);
+      expect(await loginRight(await newUser({ role: 'ADMIN', money: false }))).toBe(false);
     });
 
     it('is true for an admin root allowed', async () => {
       const root = await newUser({ role: 'ROOT' });
-      const admin = await newUser({ role: 'ADMIN' });
+      const admin = await newUser({ role: 'ADMIN', money: false });
       await giveNewsletterRight(root.id, admin.id);
 
       expect(await loginRight(admin)).toBe(true);
@@ -147,12 +151,12 @@ describe('POST /api/auth/login', () => {
 
     it('is false for a user and for an admin root did not allow', async () => {
       expect(await loginRight(await newUser())).toBe(false);
-      expect(await loginRight(await newUser({ role: 'ADMIN' }))).toBe(false);
+      expect(await loginRight(await newUser({ role: 'ADMIN', money: false }))).toBe(false);
     });
 
     it('is true for an admin root allowed, and for root', async () => {
       const root = await newUser({ role: 'ROOT' });
-      const admin = await newUser({ role: 'ADMIN' });
+      const admin = await newUser({ role: 'ADMIN', money: false });
       await giveMoneyRight(root.id, admin.id);
 
       expect(await loginRight(admin)).toBe(true);
@@ -161,7 +165,7 @@ describe('POST /api/auth/login', () => {
 
     it('is its own right: the right of the newsletters does not give it', async () => {
       const root = await newUser({ role: 'ROOT' });
-      const admin = await newUser({ role: 'ADMIN' });
+      const admin = await newUser({ role: 'ADMIN', money: false });
       await giveNewsletterRight(root.id, admin.id);
 
       expect(await loginRight(admin)).toBe(false);
@@ -308,6 +312,38 @@ describe('POST /api/auth/login', () => {
   });
 
   // an email no account has: the count of the hour goes up, the email is kept nowhere
+  // the role and the confirmed email are read again in the transaction that opens the session: root
+  // may make the person an admin while the hash is checked (outside of any transaction), and the
+  // session is then the one of the role of now, the second step first (fable-recheck4, 15)
+  it('opens no session of a customer for a person root made an admin while the password was checked', async () => {
+    const email = uniqueEmail('slow');
+    const password = 'slow-password-1';
+    // a hash that takes a while to check, so the change of the role falls inside the check
+    const passwordHash = await bcrypt.hash(password, 14);
+    const { id } = await asAdmin((tx) =>
+      tx.user.create({
+        data: { email, passwordHash, isVerified: true, role: 'USER', authProvider: 'LOCAL' },
+        select: { id: true },
+      }),
+    );
+    userIds.push(id);
+
+    const login = logIn(app, csrf, { email, password });
+    await sleep(300);
+    await testTx(async (tx) => {
+      await setUserContext(tx, { userId: id, role: 'ROOT' });
+      await tx.user.update({ where: { id }, data: { role: 'ADMIN' } });
+    });
+    const res = await login;
+
+    expect(res.statusCode).toBe(202);
+    expect(res.json()).toMatchObject({ twoFactor: 'setup' });
+    const sessions = await asAdmin((tx) =>
+      tx.userToken.count({ where: { userId: id, type: 'REFRESH_TOKEN', usedAt: null } }),
+    );
+    expect(sessions).toBe(0);
+  });
+
   it('counts a failed login on an unknown email without the email', async () => {
     const email = `nobody-${Date.now()}@shop.example.com`;
 

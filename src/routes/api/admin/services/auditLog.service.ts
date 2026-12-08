@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 
 import { AUDIT_EVENTS } from '@config/journalEvents.js';
-import { HIDDEN_ID, hiddenAccount, hiddenChanges, hiddenText } from '@helpers/rootHidden.js';
+import { hiddenAccount, hiddenChanges, hiddenText } from '@helpers/rootHidden.js';
 
 import {
   type ColumnFilter,
@@ -13,7 +13,6 @@ import {
   type JournalDef,
   type JournalQuery,
   listJournal,
-  rootNotPickedSql,
 } from './helpers/journal.helper.js';
 
 import type {
@@ -110,6 +109,13 @@ const AUDIT_DEF: JournalDef<AuditRow, AuditItem> = {
   sorts: AUDIT_SORTS,
   events: AUDIT_EVENTS,
   reason: 'ADMIN_AUDIT_LOG_UNEXPECTED',
+  // the money of the shop in the lines: what a send cost, the sums of a compensation, of a refund
+  // by hand, of money a carrier paid, and the parts of a decision on money (what went for the
+  // delivery, what was left)
+  moneyFields: (event) =>
+    event === 'payment.money_decision'
+      ? ['amount', 'cost', 'shippingCost', 'delivery', 'rest']
+      : ['amount', 'cost', 'shippingCost'],
   itemOf: (row, viewer) => {
     const about = (row as AuditRow & { aboutRoot: boolean | null }).aboutRoot === true;
     // root, whoever it is now: an admin sees the role of it and nothing else
@@ -124,9 +130,9 @@ const AUDIT_DEF: JournalDef<AuditRow, AuditItem> = {
     return {
       id: row.id,
       createdAt: row.createdAt.toISOString(),
-      actorId: hideActor ? HIDDEN_ID : (row.actorId as UserId),
+      actorId: row.actorId as UserId,
       actor: hideActor
-        ? hiddenAccount(row.actorName, email)
+        ? hiddenAccount(row.actorId!, row.actorName, email)
         : {
             id: row.actorId as UserId,
             name: row.actorName,
@@ -137,7 +143,7 @@ const AUDIT_DEF: JournalDef<AuditRow, AuditItem> = {
       action: row.action,
       event: row.event,
       entityType: row.entityType,
-      entityId: hideAbout ? HIDDEN_ID : row.entityId,
+      entityId: row.entityId,
       ip: hideActor ? hiddenText(row.ip) : row.ip,
       userAgent: hideActor ? hiddenText(row.userAgent) : row.userAgent,
       changes: (hideAbout ? hiddenChanges(changes) : changes) as never[],
@@ -215,14 +221,6 @@ function filtersOf(args: AuditLogArgs): Prisma.Sql[] {
   }
 
   parts.push(...columnFiltersSql(AUDIT_DEF, AUDIT_FILTERS, args.filterValues, args.actorRole));
-  // a filter of a person picks none of the lines of root for an admin (journal.helper.ts)
-  parts.push(
-    ...rootNotPickedSql(
-      args.actorRole,
-      args.filterActorId !== undefined || args.filterActorRole !== undefined,
-      AUDIT_DEF.rootLine!,
-    ),
-  );
   return parts;
 }
 

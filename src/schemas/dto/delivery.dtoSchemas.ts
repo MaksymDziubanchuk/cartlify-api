@@ -43,6 +43,7 @@ const deliveryZoneInfoSchema = {
         'delivers to that no other zone names.',
     },
     manualPrice: {
+      'x-money': 'buyer',
       type: ['number', 'null'],
       description:
         'What the manual delivery to the zone costs; null: the manual delivery does not go there.',

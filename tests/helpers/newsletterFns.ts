@@ -42,9 +42,14 @@ export const SQL = {
   profileResume: 'select cartlify.newsletter_profile_resume($1::int, $2, $3) as done',
   profileExport: 'select cartlify.newsletter_profile_export($1::int) as data',
   endForAccount: 'select cartlify.newsletter_end_for_account($1::int) as ended',
-  applyEvent: 'select cartlify.newsletter_apply_event($1::int, $2) as result',
+  // the campaign is the one of the row of the mail, as the tags the provider gives back carry it
+  applyEvent:
+    'select cartlify.newsletter_apply_event($1::int, ' +
+    '(select r."campaignId" from cartlify.newsletter_recipients as r where r.id = $1::int), $2) as result',
   // the same with the reason the provider gave for a dropped mail
-  applyEventWithReason: 'select cartlify.newsletter_apply_event($1::int, $2, $3) as result',
+  applyEventWithReason:
+    'select cartlify.newsletter_apply_event($1::int, ' +
+    '(select r."campaignId" from cartlify.newsletter_recipients as r where r.id = $1::int), $2, $3) as result',
   adminErase: 'select cartlify.newsletter_admin_erase_address($1::int) as erased',
   blockAdd: 'select cartlify.newsletter_block_add($1, $2) as added',
   setManager: 'select cartlify.newsletter_set_manager($1::int, $2::boolean) as changed',
@@ -247,8 +252,9 @@ export async function publishPrivacy(db: Session, rootId: number): Promise<numbe
     `insert into cartlify.legal_documents
        (kind, title, content, "publishedById", "retentionLoginAddressesDays", "retentionGuestDataDays",
         "retentionDeletedChatsDays", "retentionReturnAddressesDays", "retentionReturnPersonalDays",
-        "retentionRecipientDays", "retentionNewsletterConsentDays", "retentionNewsletterRecipientsDays", "retentionTaxDocumentsDays")
-     values ('privacy', jsonb_build_object('en', 'The policy'::text), jsonb_build_object('en', 'The text.'::text), $1, 1, 1, 1, 1, 1, 1, 1, 1, 1) returning version`,
+        "retentionRecipientDays", "retentionNewsletterConsentDays", "retentionNewsletterRecipientsDays", "retentionTaxDocumentsDays",
+        "retentionUnverifiedAccountsDays", "retentionBlockedEmailsDays")
+     values ('privacy', jsonb_build_object('en', 'The policy'::text), jsonb_build_object('en', 'The text.'::text), $1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1) returning version`,
     rootId,
   );
   return row!.version;
@@ -267,8 +273,9 @@ export async function publishPolicyWith(
     `insert into cartlify.legal_documents
        (kind, title, content, "publishedById", "retentionLoginAddressesDays", "retentionGuestDataDays",
         "retentionDeletedChatsDays", "retentionReturnAddressesDays", "retentionReturnPersonalDays",
-        "retentionRecipientDays", "retentionNewsletterConsentDays", "retentionNewsletterRecipientsDays", "retentionTaxDocumentsDays")
-     values ('privacy', jsonb_build_object('en', 'The policy'::text), jsonb_build_object('en', 'The text.'::text), $1, 3650, 3650, 3650, 3650, 3650, 3650, $2, $3, 3650)
+        "retentionRecipientDays", "retentionNewsletterConsentDays", "retentionNewsletterRecipientsDays", "retentionTaxDocumentsDays",
+        "retentionUnverifiedAccountsDays", "retentionBlockedEmailsDays")
+     values ('privacy', jsonb_build_object('en', 'The policy'::text), jsonb_build_object('en', 'The text.'::text), $1, 3650, 3650, 3650, 3650, 3650, 3650, $2, $3, 3650, 3650, 3650)
      returning version, "createdAt"::text as "createdAt"`,
     rootId,
     terms.consent ?? 3650,

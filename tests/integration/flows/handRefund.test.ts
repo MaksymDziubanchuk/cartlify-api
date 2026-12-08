@@ -16,6 +16,7 @@ import {
 } from '../../helpers/factories.js';
 import { watchMail, type SentMail } from '../../helpers/mail.js';
 import { giveMoneyRight } from '../../helpers/moneyManager.js';
+import { deliverByHand } from '../../helpers/orders.js';
 import { placePaidOrder } from '../../helpers/payments.js';
 import { journeyOf, mailTo, mailsTo, statementCodeIn } from '../../helpers/returnJourney.js';
 import {
@@ -71,6 +72,8 @@ beforeAll(async () => {
   root = await createUser({ role: 'ROOT' });
   cashier = await createUser({ role: 'ADMIN' });
   await giveMoneyRight(root.id, cashier.id);
+  // the money journal is for an admin root allowed to handle the money (decision 21)
+  await giveMoneyRight(root.id, admin.id);
   userIds.push(admin.id, root.id, cashier.id);
 });
 
@@ -300,9 +303,7 @@ describe('part of the payment of an order not sent, given back in the dashboard 
     const byHand = await refundInDashboard(order.paymentId, 500);
 
     // the admin cannot send it
-    const ship = await j.patch(admin, `/api/orders/${order.orderId}/status`, {
-      status: 'shipped',
-    });
+    const ship = await j.post(admin, `/api/orders/${order.orderId}/shipments`);
     expect(ship.statusCode).toBe(409);
     expect(ship.json()).toMatchObject({
       errorCode: 'ORDER_ON_HOLD',
@@ -338,8 +339,7 @@ describe('part of the payment of an order not sent, given back in the dashboard 
     expect(decided.json()).toMatchObject({ status: 'paid', holds: [] });
 
     // the admin sends the order, the buyer is told it is on its way
-    const shipped = await j.patch(admin, `/api/orders/${orderId}/status`, {
-      status: 'shipped',
+    const shipped = await j.post(admin, `/api/orders/${orderId}/shipments`, {
       shipments: [{ carrier: 'Nova Poshta', trackingNumber: '20450000000011' }],
     });
     expect(shipped.statusCode).toBe(200);
@@ -446,10 +446,7 @@ describe('money given back in the dashboard while a statement of the order waits
   // waits for root, who finds the refund among those to say what they were for
   async function waitingWithRefundByHand(units: number) {
     const order = await paidOrder();
-    expect(
-      (await j.patch(admin, `/api/orders/${order.orderId}/status`, { status: 'shipped' }))
-        .statusCode,
-    ).toBe(200);
+    expect((await j.post(admin, `/api/orders/${order.orderId}/shipments`)).statusCode).toBe(200);
     const mails = watchMail();
     const [free] = (await j.get(order.buyer, `/api/orders/${order.orderId}`)).json().withdrawable;
     const made = await j.post(order.buyer, `/api/orders/${order.orderId}/withdrawal`, {
@@ -695,9 +692,7 @@ describe('money given back in the dashboard of an order already sent (D)', () =>
   // the buyer later sends both lamps back: the transfer takes the 10 first and asks Stripe for the rest
   it('is given to a lamp by root, and a later return of both lamps takes it first: Stripe sends the other lamp only', async () => {
     const { buyer, orderId, paymentId } = await paidOrder();
-    expect(
-      (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' })).statusCode,
-    ).toBe(200);
+    expect((await j.post(admin, `/api/orders/${orderId}/shipments`)).statusCode).toBe(200);
     const mails = watchMail();
     const byHand = await refundInDashboard(paymentId, 1000);
 
@@ -750,9 +745,7 @@ describe('money given back in the dashboard of an order already sent (D)', () =>
   // transfer of the statement takes the 10 first
   it('is decided again by root while no statement took its shares: the later return takes the 10 first', async () => {
     const { buyer, orderId, paymentId } = await paidOrder();
-    expect(
-      (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' })).statusCode,
-    ).toBe(200);
+    expect((await j.post(admin, `/api/orders/${orderId}/shipments`)).statusCode).toBe(200);
     const mails = watchMail();
     await refundInDashboard(paymentId, 1000);
 
@@ -793,18 +786,14 @@ describe('money given back in the dashboard of an order already sent (D)', () =>
 
   it('leaves the order to go on and waits for root to say what it was for, the buyer hears nothing of it', async () => {
     const { buyer, orderId, paymentId } = await paidOrder();
-    expect(
-      (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'shipped' })).statusCode,
-    ).toBe(200);
+    expect((await j.post(admin, `/api/orders/${orderId}/shipments`)).statusCode).toBe(200);
     const mails = watchMail();
 
     // an admin gives 5 back in the dashboard, a gesture for a parcel that came late
     const byHand = await refundInDashboard(paymentId, 500);
 
     // the order goes on: the admin marks it delivered
-    expect(
-      (await j.patch(admin, `/api/orders/${orderId}/status`, { status: 'delivered' })).statusCode,
-    ).toBe(200);
+    expect((await deliverByHand(app, csrf, admin, orderId)).statusCode).toBe(200);
 
     // root is to say what the refund was for, and does: a compensation
     const [refund, ...others] = await rootFinds('hand_refunds_to_explain', { orderId });

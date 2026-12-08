@@ -13,7 +13,7 @@ Cartlify was built to demonstrate backend engineering decisions that are relevan
 - real-time support chat with guest/user/admin flows
 - AI-assisted product and support conversations with fallback behavior
 - shop data root changes without a deploy (a table with versions, not environment variables) and mails, the chat bot and the payment page that answer in the customer's own language, through a shared dictionary (i18next)
-- every outside service (payments, delivery, mail, files, AI, captcha, login with an account elsewhere) behind an interface of its kind, so a provider is replaced or joined by another without touching the rest of the app ([providers](providers.md))
+- every outside service (payments, delivery, taxes, fiscal receipts, mail, files, AI, captcha, login with an account elsewhere) behind an interface of its kind, so a provider is replaced or joined by another without touching the rest of the app ([providers](providers.md))
 - documented REST API surface through Swagger/OpenAPI
 - API design that can later support SSR, GraphQL, and additional real-time features
 
@@ -54,11 +54,12 @@ Cartlify/
 │   └── tools/                  # test database build, the apply of the migrations and the scripts to dev or prod (npm run db:apply), structure snapshot (the reference of the structure), anonymized copy of prod for dev, demo data
 ├── prisma/                     # Prisma schema and migrations (tables only)
 ├── src/
+│   ├── assets/fonts/           # the fonts of the PDF documents (Noto Sans, OFL-1.1)
 │   ├── config/                 # env and service configs, the shop settings module, i18next (src/locales/*.json)
 │   ├── locales/                # one dictionary file per language the server answers in (en.json, uk.json, es.json)
 │   ├── db/                     # Prisma client and transactions, DB actor context, admin log and system log writers, whom the system works for and the links to the return log, names of variants, expired stock, cost of the last delivery
 │   ├── helpers/                # shared helpers / normalizers (fields of variants, characteristics, parties, the filter by characteristics, locale)
-│   ├── jobs/                   # commands run on a schedule, not by a request: the pass of the newsletters (npm run newsletter:run)
+│   ├── jobs/                   # commands run on a schedule, not by a request: the pass of the newsletters (npm run newsletter:run) and the cleanup of the journals by their terms (npm run journals:cleanup)
 │   ├── middlewares/            # auth, RBAC, logging, error handling, id validation
 │   ├── plugins/                # Fastify plugins, including Swagger/OpenAPI registration
 │   ├── providers/              # the outside services, a folder for each kind and in it one for each provider (see providers.md)
@@ -68,7 +69,9 @@ Cartlify/
 │   │   ├── files/              # cloudinary/
 │   │   ├── ai/                 # openai/
 │   │   ├── captcha/            # turnstile/
-│   │   └── identity/           # google/, github/, linkedin/
+│   │   ├── identity/           # google/, github/, linkedin/
+│   │   ├── tax/                # own/: the tax of a cart by the rules root wrote
+│   │   └── receipts/           # fiskaly/, none/: the fiscal receipt of a document
 │   ├── redis/                  # Redis client and keys
 │   ├── routes/api/
 │   │   ├── auth/
@@ -87,13 +90,15 @@ Cartlify/
 │   │   ├── reviews/
 │   │   ├── admin/
 │   │   ├── root/
-│   │   ├── newsletters/        # the subscription, the pages behind the mail links, campaigns, subscribers, the blocklist, the webhook of the mail provider
+│   │   ├── newsletters/        # the subscription, the pages behind the mail links, campaigns, subscribers, the blocklist
+│   │   ├── mail/               # the webhook of the mail provider: the events of the mails of the newsletters and of the buyers
 │   │   ├── shopSettings/       # the data of the shop root changes without a deploy (public, admin and root routes)
 │   │   ├── system/             # health, readiness
 │   │   ├── chat/
 │   │   └── legal/
 │   ├── schemas/                # shared AJV schemas and DTO schemas
 │   ├── services/               # cross-module services
+│   │   ├── documents/          # the PDF of an invoice or a credit note, drawn from the row the database keeps
 │   │   └── email/templates/    # mails as .html and .txt files with {{marks}}: auth/, newsletters/, orders/, returns/, users/
 │   ├── types/                  # DTOs and shared TypeScript types
 │   ├── utils/                  # JWT, the avatar of an account, app errors
@@ -127,11 +132,17 @@ The database is built from the Prisma migrations (tables only) and six SQL scrip
 
 The order of a build is `01`, the migrations, `02`, `05`, `03`, `04`, `06`, `01` again (`db/tools/test_db_build.mjs`). Every script runs again without a change, and `npm run db:snapshot:check` compares the structure of a database with the reference `db/tools/structure_snapshot.txt`.
 
+**Time is UTC.** The columns keep times without a zone, in UTC, and the roles of the shop and the database itself run every session in UTC (`timezone = 'UTC'`, `db/schema/01`), whatever the server is set to; the SQL takes the time as `now() AT TIME ZONE 'UTC'`. A time in the zone of a person appears only where it is shown to one: mails, documents, the frontend, the periods of the reports by the zone root names.
+
+**Lists kept in two places.** A list that lives in the code and in the database is held by a test that fails when they part: the keys of the settings of the shop (`SHOP_SETTING_KEYS` and `shop_setting_value_valid`, `tests/integration/db/shopSettingKeys.test.ts`), the functions the app may call (`db/schema/01`, `tests/integration/db/grants.test.ts`), the structure of the database (`npm run db:snapshot:check`).
+
+**No silent zero.** A value money, stock, tax or delivery depend on (a weight, a size, a price, a rate of the tax, a cost) is never taken as 0 when it is missing: it is a refusal with a code, or an alert; 0 is only the sum of nothing.
+
 The scripts are for setting a database up, a new one or one the app is stopped for, never for a database a running server uses: they recreate triggers, policies and checks in one transaction with the strongest locks, and the queries of a running server (its workers read the tables every few seconds) end such a run in a deadlock, with nothing changed. The commands and the order are in [commands](commands.md).
 
 The catalog model, in tables: `products` (what variants share), `product_variants` (price, sale, stock, codes, weight and sizes), `product_images` (the gallery) and `variant_images` (the pictures a variant shows, in its own order), `attribute_groups`, `attributes`, `attribute_options`, `category_attributes` (the directory of characteristics and the sets a category asks for) and `variant_attribute_values` (the values a variant has), `parties` and `documents` with `product_documents` (GPSR data), `product_batches` with `order_batch_allocations` (stock in batches and which batch a sale took) and `stock_log` (a line for every change of the stock of a variant, only added to). Orders, carts, favorites and the log of prices point to the variant (`variantId`) next to the product. See [Products, variants and characteristics](variants.md).
 
-The money, in tables: `money_log` (a line for every movement of money of an order, a statement or a dispute, the sum signed, only added to: its guard `money_log_append_only` lets a few fields be written once, from empty, and nothing else) and `payment_disputes` (the description and the current state of a dispute at the bank, without a sum). Next to them the current state stays where it is read: `orders.holds` (what holds a paid order from its sending) and `orders.fraudWarnedAt`, `returns.refundedTotal` (counted by a trigger from the journal), `return_items.paidUnits` (the units of a row money already with the buyer pays, marked at the reception; what it pays is read from the decided lines, `return_row_shares`); the costs of the sends and of the parcels back are lines of the journal, not columns. Only functions of `05` write the journal, each in the transaction that changes the state, through the internal `log_money_change` (the app cannot call it): `pay_order` (the payment in two parts), `record_late_payment`, `begin_payment_refund`, `begin_return_refund` (a transfer in parts, for what the decisions on money already with the buyer do not pay of its rows, `return_row_shares`), `settle_money_refund` (the one end of every refund of the app), `record_hand_refund`, `record_refund_bank_reference`, `mark_return_refunded_outside`, `mark_payment_refund_outside`, `record_return_shipment` and `set_return_shipment_cost`, `record_order_shipment_cost`, `sync_payment_dispute` (a dispute from a snapshot of Stripe, its money once for each balance transaction, the hold of the order), `mark_dispute_drafted`, `hold_payment_review`, `release_payment_review`, `hold_fraud_warning`, `begin_compensation` (a compensation by the button of the app), `record_money_received` and `record_carrier_money` (money the shop got back outside the app), `decide_order_hold`, `decide_money_use` and `share_money_line` (what money given back by hand or taken by a bank was for, `write_money_use`). A trigger of the orders refuses the step of a held order to shipped (`ORDER_ON_HOLD`). See [Payments](payments.md) and [Disputes](disputes.md).
+The money, in tables: `money_log` (a line for every movement of money of an order, a statement or a dispute, the sum signed, only added to: its guard `money_log_append_only` lets a few fields be written once, from empty, and nothing else) and `payment_disputes` (the description and the current state of a dispute at the bank, without a sum). Next to them the current state stays where it is read: `orders.holds` (what holds a paid order from its sending) and `orders.fraudWarnedAt`, `returns.refundedTotal` (counted by a trigger from the journal), `return_items.paidUnits` (the units of a row money already with the buyer pays, marked at the reception; what it pays is read from the decided lines, `return_row_shares`); the costs of the sends and of the parcels back are lines of the journal, not columns. Only functions of `05` write the journal, each in the transaction that changes the state, through the internal `log_money_change` (the app cannot call it): `pay_order` (the payment in two parts), `record_late_payment`, `begin_payment_refund`, `begin_return_refund` (a transfer in parts, for what the decisions on money already with the buyer do not pay of its rows, `return_row_shares`), `settle_money_refund` (the one end of every refund of the app), `record_hand_refund`, `record_refund_bank_reference`, `mark_return_refunded_outside`, `mark_payment_refund_outside`, `record_return_shipment` and `set_return_shipment_cost`, `record_order_shipment_cost`, `sync_payment_dispute` (a dispute from a snapshot of Stripe, its money once for each balance transaction, the hold of the order), `mark_dispute_drafted`, `hold_payment_review`, `release_payment_review`, `hold_fraud_warning`, `begin_compensation` (a compensation by the button of the app), `record_money_received` and `record_carrier_money` (money the shop got back outside the app), `correct_money_received` (a sum of them written wrong), `decide_order_hold`, `decide_money_use` and `share_money_line` (what money given back by hand or taken by a bank was for, `write_money_use`). A trigger of the orders refuses the step of a held order to shipped (`ORDER_ON_HOLD`). See [Payments](payments.md) and [Disputes](disputes.md).
 
 The newsletters, in tables: `newsletter_subscriptions` (the current state of a subscription), `newsletter_subscription_events` (its journal, only added to), `newsletter_campaigns`, `newsletter_recipients` (a row for each subscriber a campaign goes to) and `newsletter_form_blocklist` (a keyed hash of an address, no address). Nobody but the database functions of `05` writes the subscriptions and their journal; the right to run the newsletters is a column of `users` that only a function of root changes ([newsletters](newsletters.md)).
 

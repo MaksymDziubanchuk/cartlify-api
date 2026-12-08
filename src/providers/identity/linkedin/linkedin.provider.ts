@@ -23,6 +23,7 @@ export const linkedinProvider: IdentityProvider = {
   label: 'LinkedIn',
   authProvider: 'LINKEDIN',
 
+  enabled: () => Boolean(env.LINKEDIN_CLIENT_ID),
   startUrl: buildLinkedInAuthUrl,
   readState: verifyLinkedInOAuthState,
 

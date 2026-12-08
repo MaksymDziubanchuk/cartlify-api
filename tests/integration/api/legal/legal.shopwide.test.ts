@@ -30,7 +30,13 @@ import {
   type Provider,
 } from '../../../helpers/oauth.js';
 import env from '@config/env.js';
-import { placeOrder, shippingData } from '../../../helpers/orders.js';
+import {
+  deliverByHand,
+  placeOrder,
+  recordSend,
+  shippingData,
+  seenItemsTotal,
+} from '../../../helpers/orders.js';
 import { openPaymentPage, orderStateOf, payPage } from '../../../helpers/payments.js';
 import { closeOpenSessions, deliver } from '../../../helpers/stripe.js';
 import { withCaptcha } from '../../../helpers/turnstile.js';
@@ -90,6 +96,8 @@ type Retention = {
   newsletterConsentDays: number;
   newsletterRecipientsDays: number;
   taxDocumentsDays: number;
+  unverifiedAccountsDays: number;
+  blockedEmailsDays: number;
 };
 
 // a version as a guest and a customer read it: of the language of the request (en in the tests)
@@ -138,6 +146,8 @@ const RETENTION: Retention = {
   newsletterConsentDays: 3650,
   newsletterRecipientsDays: 365,
   taxDocumentsDays: 3650,
+  unverifiedAccountsDays: 30,
+  blockedEmailsDays: 1825,
 };
 
 // the fields a kind carries beside its text
@@ -239,12 +249,16 @@ async function cartOf(user: TestUser) {
   return cart.json().id as number;
 }
 
-const confirm = (user: TestUser, orderId: number) =>
+const confirm = async (user: TestUser, orderId: number) =>
   app.inject({
     method: 'POST',
     url: '/api/orders/current/confirm',
     headers: withCsrf(csrf, accessCookie(user)),
-    payload: { orderId, ...shippingData },
+    payload: {
+      orderId,
+      expectedItemsTotal: await seenItemsTotal(app, user, orderId),
+      ...shippingData,
+    },
   });
 
 describe('POST /api/root/legal-documents', () => {
@@ -1266,6 +1280,33 @@ describe('the consents of a customer for an admin', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).not.toHaveProperty('consents');
   });
+
+  // an admin sees no line of root (CLAUDE.md, the journals): a consent given at a login tells the
+  // moment of the login. The consents of an account that became root are root's
+  it('gives an admin no consent of root, in the card or in the journal, and root all of them', async () => {
+    const owner = await consentingUser();
+    await inCommittedTx(async (db) => {
+      await db.as({ role: 'ROOT', userId: root.id });
+      await db.rows(`update cartlify.users set role = 'ROOT' where id = $1 returning id`, owner.id);
+    });
+    const journal = (viewer: TestUser) =>
+      app.inject({
+        method: 'GET',
+        url: `/api/admin/consent-log?userId=${owner.id}`,
+        headers: { cookie: accessCookie(viewer) },
+      });
+
+    const card = await profileOf(owner.id, admin);
+    const ofAdmin = await journal(admin);
+    const ofRoot = await journal(root);
+
+    expect(card.statusCode).toBe(200);
+    expect(card.json().consents).toEqual([]);
+    expect(ofAdmin.statusCode).toBe(200);
+    expect(ofAdmin.json().items).toEqual([]);
+    expect((await profileOf(owner.id, root)).json().consents.length).toBeGreaterThan(0);
+    expect(ofRoot.json().items.length).toBeGreaterThan(0);
+  });
 });
 
 // what a contract and a privacy policy carry besides their text (db/06) and what publishing them
@@ -1319,6 +1360,8 @@ describe('POST /api/root/legal-documents: the fields of a kind', () => {
       newsletterConsentDays: 77,
       newsletterRecipientsDays: 88,
       taxDocumentsDays: 3650,
+      unverifiedAccountsDays: 99,
+      blockedEmailsDays: 111,
     };
 
     const res = await publish(root, {
@@ -1368,9 +1411,15 @@ describe('POST /api/root/legal-documents: the fields of a kind', () => {
     });
   });
 
-  // the range of the check of the table (db/06) is the range of the schema: both ends are taken
+  // the range of the check of the table (db/06) is the range of the schema: both ends are taken; the
+  // tax documents keep at least the bound of the law (2190 days in the tests)
   it.each([1, 36_500])('takes a term of %i days for every kind of data', async (days) => {
-    const retention = Object.fromEntries(Object.keys(RETENTION).map((field) => [field, days]));
+    const retention = Object.fromEntries(
+      Object.keys(RETENTION).map((field) => [
+        field,
+        field === 'taxDocumentsDays' ? Math.max(days, 2190) : days,
+      ]),
+    );
 
     const res = await publish(root, {
       kind: 'privacy',
@@ -1416,6 +1465,23 @@ describe('POST /api/root/legal-documents: the fields of a kind', () => {
     expect(res.json()).toMatchObject({
       errorCode: 'LEGAL_DOCUMENT_FIELDS_UNEXPECTED',
       details: { kind: payload.kind, fields: [field] },
+    });
+  });
+
+  // the law keeps the tax documents some years (Código de Comercio, art. 30: 6 years); the bound is
+  // RETENTION_TAX_DOCUMENTS_MIN_DAYS of the server (2190 in the tests), the database knows only 1 to 36 500
+  it('refuses a privacy policy that keeps the tax documents less than the bound of the law', async () => {
+    const res = await publish(root, {
+      kind: 'privacy',
+      title: 'T',
+      content: 'C',
+      retention: { ...RETENTION, taxDocumentsDays: 2189 },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({
+      errorCode: 'LEGAL_RETENTION_BELOW_MINIMUM',
+      details: { field: 'taxDocumentsDays', minimum: 2190 },
     });
   });
 
@@ -1553,14 +1619,6 @@ describe('the days of withdrawal an order keeps', () => {
     return moved.toISOString().slice(0, 10);
   };
 
-  const setStatus = (orderId: number, status: string) =>
-    app.inject({
-      method: 'PATCH',
-      url: `/api/orders/${orderId}/status`,
-      headers: withCsrf(csrf, accessCookie(admin)),
-      payload: { status },
-    });
-
   const orderAs = async (user: TestUser, orderId: number) =>
     (
       await app.inject({
@@ -1584,9 +1642,10 @@ describe('the days of withdrawal an order keeps', () => {
     return orderId;
   }
 
+  // the admin records the send, then marks its parcel delivered: the order follows its parcel
   async function deliver_(orderId: number) {
-    expect((await setStatus(orderId, 'shipped')).statusCode).toBe(200);
-    expect((await setStatus(orderId, 'delivered')).statusCode).toBe(200);
+    expect((await recordSend(app, csrf, admin, orderId)).statusCode).toBe(200);
+    expect((await deliverByHand(app, csrf, admin, orderId)).statusCode).toBe(200);
   }
 
   const endIsAt = (order: { deliveredAt: string; withdrawalEndsAt: string }, days: number) => {

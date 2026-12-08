@@ -70,7 +70,7 @@ describe('mailTagsOf', () => {
     const args = mailTagsOf(12, 345);
 
     expect(read([{ event: 'bounce', ...args }], ENV).toApply).toEqual([
-      { recipientId: 345, event: 'bounced', dropReason: null },
+      { campaignId: 12, recipientId: 345, event: 'bounced', dropReason: null },
     ]);
   });
 });
@@ -89,9 +89,9 @@ describe('the events of a batch', () => {
 
       expect(got).toEqual({
         toApply: [
-          { recipientId: 1, event: 'bounced', dropReason: null },
-          { recipientId: 2, event: 'dropped', dropReason: null },
-          { recipientId: 3, event: 'complained', dropReason: null },
+          { campaignId: 5, recipientId: 1, event: 'bounced', dropReason: null },
+          { campaignId: 5, recipientId: 2, event: 'dropped', dropReason: null },
+          { campaignId: 5, recipientId: 3, event: 'complained', dropReason: null },
         ],
         ignored: 0,
         skipped: 0,
@@ -143,13 +143,13 @@ describe('the events of a batch', () => {
   describe('a bounce', () => {
     it('is a bounce of the address when SendGrid calls it a bounce', () => {
       expect(read([event('bounce', { type: 'bounce' })], ENV).toApply).toEqual([
-        { recipientId: 9, event: 'bounced', dropReason: null },
+        { campaignId: 5, recipientId: 9, event: 'bounced', dropReason: null },
       ]);
     });
 
     it('is a bounce when the event does not say its type', () => {
       expect(read([event('bounce')], ENV).toApply).toEqual([
-        { recipientId: 9, event: 'bounced', dropReason: null },
+        { campaignId: 5, recipientId: 9, event: 'bounced', dropReason: null },
       ]);
     });
 
@@ -158,7 +158,7 @@ describe('the events of a batch', () => {
     // not arrive, which is what the drop reports
     it('is a drop of the mail, not an end of the subscription, when SendGrid calls it a block', () => {
       expect(read([event('bounce', { type: 'blocked' })], ENV).toApply).toEqual([
-        { recipientId: 9, event: 'dropped', dropReason: null },
+        { campaignId: 5, recipientId: 9, event: 'dropped', dropReason: null },
       ]);
     });
 
@@ -166,17 +166,17 @@ describe('the events of a batch', () => {
       'is a bounce of the address for a type %j that is not "blocked"',
       (type) => {
         expect(read([event('bounce', { type })], ENV).toApply).toEqual([
-          { recipientId: 9, event: 'bounced', dropReason: null },
+          { campaignId: 5, recipientId: 9, event: 'bounced', dropReason: null },
         ]);
       },
     );
 
     it('does not make a block of any other event', () => {
       expect(read([event('dropped', { type: 'blocked' })], ENV).toApply).toEqual([
-        { recipientId: 9, event: 'dropped', dropReason: null },
+        { campaignId: 5, recipientId: 9, event: 'dropped', dropReason: null },
       ]);
       expect(read([event('spamreport', { type: 'blocked' })], ENV).toApply).toEqual([
-        { recipientId: 9, event: 'complained', dropReason: null },
+        { campaignId: 5, recipientId: 9, event: 'complained', dropReason: null },
       ]);
     });
   });
@@ -193,7 +193,7 @@ describe('the events of a batch', () => {
       ['BOUNCED ADDRESS', 'address_bounced'],
     ])('tells %j as %s, with the drop', (reason, dropReason) => {
       expect(read([event('dropped', { reason })], ENV).toApply).toStrictEqual([
-        { recipientId: 9, event: 'dropped', dropReason },
+        { campaignId: 5, recipientId: 9, event: 'dropped', dropReason },
       ]);
     });
 
@@ -211,13 +211,13 @@ describe('the events of a batch', () => {
       [''],
     ])('gives no reason for %j, the drop is kept', (reason) => {
       expect(read([event('dropped', { reason })], ENV).toApply).toStrictEqual([
-        { recipientId: 9, event: 'dropped', dropReason: null },
+        { campaignId: 5, recipientId: 9, event: 'dropped', dropReason: null },
       ]);
     });
 
     it('gives no reason to the drop that has no reason field', () => {
       expect(read([event('dropped')], ENV).toApply).toStrictEqual([
-        { recipientId: 9, event: 'dropped', dropReason: null },
+        { campaignId: 5, recipientId: 9, event: 'dropped', dropReason: null },
       ]);
     });
 
@@ -234,9 +234,9 @@ describe('the events of a batch', () => {
           ENV,
         ).toApply,
       ).toStrictEqual([
-        { recipientId: 1, event: 'bounced', dropReason: null },
-        { recipientId: 2, event: 'dropped', dropReason: null },
-        { recipientId: 3, event: 'complained', dropReason: null },
+        { campaignId: 5, recipientId: 1, event: 'bounced', dropReason: null },
+        { campaignId: 5, recipientId: 2, event: 'dropped', dropReason: null },
+        { campaignId: 5, recipientId: 3, event: 'complained', dropReason: null },
       ]);
     });
   });
@@ -277,7 +277,7 @@ describe('the events of a batch', () => {
 
     it('takes the biggest id a column holds', () => {
       expect(read([event('bounce', { recipientId: '2147483647' })], ENV).toApply).toEqual([
-        { recipientId: 2147483647, event: 'bounced', dropReason: null },
+        { campaignId: 5, recipientId: 2147483647, event: 'bounced', dropReason: null },
       ]);
     });
 

@@ -474,8 +474,10 @@ const getUserByIdSchema = {
 // what a deletion does, the same for a root and for the user
 const ACCOUNT_DELETION =
   'The row stays, emptied and marked with `deletedAt`: the email becomes ' +
-  'deleted+<id>+...@<domain of the site>, the name becomes Guest, the password, provider link, ' +
-  'avatar (also the file), locale and phone are removed, the role stays. The account can no ' +
+  'deleted+<id>@<domain of the site>, with nothing of the old address in it (a person who ' +
+  'writes after the deletion is found by an order), the name becomes Guest, the password, ' +
+  'provider link, avatar (also the file), locale and phone are removed, the role stays. The ' +
+  'account can no ' +
   'longer change its own row, and other users get USER_NOT_FOUND for its profile. ' +
   'An order waiting for payment is cancelled, its stock goes back and its payment page is closed; ' +
   'a payment that still comes for it is refunded in full. The cart goes. Paid, shipped and ' +
@@ -553,12 +555,16 @@ const deleteUserAvatarSchema = {
 const deleteUserByIdSchema = {
   operationId: 'deleteUserById',
   summary: 'Delete user by id',
-  description: `Deletes a user account by id. Restricted to root, no confirmation asked. ${ACCOUNT_DELETION}`,
+  description:
+    'Deletes a user account by id. Restricted to root, no confirmation asked; `deleteReviews` ' +
+    'takes the reviews of the account with it when the person asked for it (no body: they stay). ' +
+    ACCOUNT_DELETION,
 
   params: {
     $ref: 'usersGetByIdParamsSchema#',
     examples: [userIdParamsExample],
   },
+  body: { $ref: 'usersDeleteByIdBodySchema#', examples: [{ deleteReviews: true }] },
 
   response: {
     200: {
@@ -587,7 +593,8 @@ const deleteUserByIdSchema = {
     },
     409: {
       description:
-        'A root cannot delete their own account (ROOT_CANNOT_DELETE_SELF), or a waiting order ' +
+        'A root cannot delete their own account (ROOT_CANNOT_DELETE_SELF) nor the account of ' +
+        'another root (USER_IS_ROOT: only the owner of the database removes it), or a waiting order ' +
         'changed at that moment (ACCOUNT_ORDERS_CHANGED, repeat the request).',
       $ref: 'errorResponseSchema#',
     },
@@ -607,7 +614,8 @@ const deleteMeSchema = {
   description:
     'Deletes the account of the signed-in user, only a user (an admin is demoted by root first). ' +
     'A local account sends its password. An account of a provider of accounts has none: ' +
-    'its last login must be at most 10 minutes old, otherwise RECENT_LOGIN_REQUIRED (403) asks ' +
+    'the session of this browser must have been opened by a login at most 10 minutes ago (a login ' +
+    'on another device does not count), otherwise RECENT_LOGIN_REQUIRED (403) asks ' +
     'the page to log out, send the person through the provider again and repeat the request. ' +
     'With an order waiting for payment, paid or shipped, a delivered one the person may still ' +
     'withdraw from, or one with a statement of withdrawal or return open, the first request ' +
@@ -620,7 +628,7 @@ const deleteMeSchema = {
 
   body: {
     $ref: 'usersDeleteMeBodySchema#',
-    examples: [{ password: 'secret123', confirmOpenOrders: true }],
+    examples: [{ password: 'secret123', confirmOpenOrders: true, deleteReviews: true }],
   },
 
   response: {
@@ -638,7 +646,9 @@ const deleteMeSchema = {
     },
     401: {
       description:
-        'The access cookie is invalid or expired and cannot be renewed (LOGIN_REQUIRED).',
+        'The access cookie is invalid or expired and cannot be renewed (LOGIN_REQUIRED), or root made ' +
+        'the account an admin meanwhile (ACCESS_TOKEN_EXPIRED: renew the session; an admin is demoted ' +
+        'by root first).',
       $ref: 'errorResponseSchema#',
     },
     403: {
@@ -671,6 +681,126 @@ const deleteMeSchema = {
 } satisfies FastifySchema;
 
 // Group user routes under the users Swagger tag
+const postMeEmailSchema = {
+  operationId: 'changeCurrentUserEmail',
+  summary: 'Ask to change the email of the account',
+  description:
+    'The signed-in person asks to move the account to another address: from a fresh login only (the ' +
+    'session of this browser, still open, opened by a login at most 10 minutes ago), ' +
+    'RECENT_LOGIN_REQUIRED (403) otherwise. An admin and root send the code of the app of their ' +
+    'second step (`code`) with the request, whatever the browser: a trusted one opened the session ' +
+    'without it. The new address gets a link (`WEB_PAGE_EMAIL_CHANGE`, `#token=`) the page posts ' +
+    'to POST /api/auth/email/confirm; until then the account keeps its email. A new request closes ' +
+    'the links before it. While the link "this is not me" of a change before is open (7 days) no ' +
+    'other change is taken: a second one would close the way back of the first. A blocked account ' +
+    'changes nothing. A line `email.change_request` in the journal of the account.',
+  body: { $ref: 'usersEmailChangeBodySchema#', examples: [{ newEmail: 'new@example.com' }] },
+  response: {
+    200: { description: 'The link went to the new address.', $ref: 'messageResponseSchema#' },
+    400: {
+      description:
+        'Invalid request: no address or not an email (VALIDATION_ERROR, EMAIL_REQUIRED, ' +
+        'INVALID_EMAIL); the address the account has (EMAIL_SAME); `TWO_FACTOR_CODE_REQUIRED`: an ' +
+        'admin or root sent no code.',
+      $ref: 'errorResponseSchema#',
+    },
+    401: {
+      description:
+        'Authentication required; `TWO_FACTOR_CODE_INVALID`: the code of an admin or root is wrong ' +
+        '(it counts toward the pause of this session).',
+      $ref: 'errorResponseSchema#',
+    },
+    403: {
+      description:
+        '`RECENT_LOGIN_REQUIRED`: log in again, then repeat the request; `ACCOUNT_BLOCKED`: root ' +
+        'blocked the account, its email stays.',
+      $ref: 'errorResponseSchema#',
+    },
+    404: {
+      description:
+        'The account is gone (USER_NOT_FOUND); `TWO_FACTOR_NOT_FOUND`: the admin or root has no ' +
+        'second step.',
+      $ref: 'errorResponseSchema#',
+    },
+    409: {
+      description:
+        '`EMAIL_ALREADY_IN_USE`: another account has the address, or it is kept for someone (the ' +
+        'address before a change of another account while its link "this is not me" is open, the ' +
+        'address of a blocked account that was deleted); `EMAIL_CHANGE_UNDO_OPEN`: the link "this ' +
+        'is not me" of the change before is still open.',
+      $ref: 'errorResponseSchema#',
+    },
+    429: {
+      description:
+        'Too many requests; `TWO_FACTOR_PAUSED`: 5 wrong codes in a row paused these steps of the ' +
+        'session for 15 minutes.',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
+const putUserBlockSchema = {
+  operationId: 'blockUser',
+  summary: 'Block an account',
+  description:
+    'Root blocks the account of a buyer with a reason of the list and a note: no session opens for ' +
+    'it any more (a login of any kind and a renewal answer 403 ACCOUNT_BLOCKED), every open one ' +
+    'ends, it places no new order (ACCOUNT_BLOCKED at the confirmation), and its address takes no ' +
+    'new registration; its orders, statements and money already open go on to their end. The ' +
+    'person is mailed the reason and the note. A line `user.block` in the admin log; the card of ' +
+    'the account shows `blockedAt`, `blockReason`, `blockNote`.',
+  params: { $ref: 'usersGetByIdParamsSchema#', examples: [userIdParamsExample] },
+  body: {
+    $ref: 'usersBlockBodySchema#',
+    examples: [{ reason: 'payment_fraud', note: 'Stolen cards.' }],
+  },
+  response: {
+    200: { description: 'The account is blocked.', $ref: 'messageResponseSchema#' },
+    400: {
+      description:
+        'An id that is not a whole number from 1 to 2147483647, or a wrong body (VALIDATION_ERROR); an admin or root is no account to block (USER_NOT_BLOCKABLE).',
+      $ref: 'errorResponseSchema#',
+    },
+    403: { description: 'Root only.', $ref: 'errorResponseSchema#' },
+    404: {
+      description: 'No such account, or it is deleted (USER_NOT_FOUND).',
+      $ref: 'errorResponseSchema#',
+    },
+    409: {
+      description:
+        'The account is blocked already (USER_ALREADY_BLOCKED), or not blocked (USER_NOT_BLOCKED).',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
+const deleteUserBlockSchema = {
+  operationId: 'unblockUser',
+  summary: 'Let a blocked account in again',
+  description:
+    'Root takes the block of an account away: it logs in and orders again. A line `user.unblock` ' +
+    'in the admin log.',
+  params: { $ref: 'usersGetByIdParamsSchema#', examples: [userIdParamsExample] },
+  response: {
+    200: { description: 'The account is not blocked any more.', $ref: 'messageResponseSchema#' },
+    400: {
+      description:
+        'An id that is not a whole number from 1 to 2147483647, or a wrong body (VALIDATION_ERROR); an admin or root is no account to block (USER_NOT_BLOCKABLE).',
+      $ref: 'errorResponseSchema#',
+    },
+    403: { description: 'Root only.', $ref: 'errorResponseSchema#' },
+    404: {
+      description: 'No such account, or it is deleted (USER_NOT_FOUND).',
+      $ref: 'errorResponseSchema#',
+    },
+    409: {
+      description:
+        'The account is blocked already (USER_ALREADY_BLOCKED), or not blocked (USER_NOT_BLOCKED).',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
 const taggedUsersSchema = withOpenApiTag(
   {
     getUsersSchema,
@@ -682,6 +812,9 @@ const taggedUsersSchema = withOpenApiTag(
     deleteUserByIdSchema,
     deleteUserAvatarSchema,
     deleteMeSchema,
+    postMeEmailSchema,
+    putUserBlockSchema,
+    deleteUserBlockSchema,
   },
   'users',
 );

@@ -53,6 +53,11 @@ const PAUSE_TEXT =
   '`TWO_FACTOR_PAUSED`: 5 wrong codes in a row paused the second step of the account for 15 minutes; ' +
   'the wait is in `retry-after` and `details.retryAfterSeconds`.';
 
+const SESSION_PAUSE_TEXT =
+  '`TWO_FACTOR_PAUSED`: 5 wrong codes in a row in this session paused these steps of the session for ' +
+  '15 minutes (the login and the other sessions go on); the wait is in `retry-after` and ' +
+  '`details.retryAfterSeconds`.';
+
 const LIMIT_TEXT =
   '`RATE_LIMITED` with `details.limit: twoFactor`: too many requests of the second step from one ' +
   'address in 10 minutes (the budget of the logins); the wait is in `retry-after`.';
@@ -92,7 +97,8 @@ const twoFactorSetupConfirmSchema = {
   description:
     'The first code of the new app confirms its secret: the second step of the account is on, the ' +
     'session opens (the cookies as after a login) and the answer has ten recovery codes, shown this ' +
-    'once. An admin may trust the browser (`trustDevice`).',
+    'once. An admin may trust the browser (`trustDevice`). The owner gets a mail that the second ' +
+    'step is on (a mail that fails is only logged).',
 
   body: { $ref: 'authTwoFactorConfirmBodySchema#', examples: [{ code: '123456' }] },
 
@@ -190,14 +196,18 @@ const deleteTrustedDeviceSchema = {
   operationId: 'forgetTrustedDevice',
   summary: 'Stop trusting a browser',
   description:
-    'The admin no longer trusts the browser: the code is asked on it at the next login. Forgetting ' +
-    'this browser clears its cookie.',
+    'The admin no longer trusts the browser. It goes as a change of the password goes: every other ' +
+    'session of the account ends and every trusted browser is forgotten, this one too (its cookie is ' +
+    'cleared), so the code is asked on each at its next login; this session goes on.',
   security: openApiSecurity.authCookies,
 
   params: { $ref: 'authTrustedDeviceParamsSchema#' },
 
   response: {
-    204: { description: 'The browser is no longer trusted.', $ref: 'authLogoutResponseSchema#' },
+    204: {
+      description: 'No browser is trusted any more, the other sessions are closed.',
+      $ref: 'authLogoutResponseSchema#',
+    },
     404: {
       description:
         '`TRUSTED_DEVICE_NOT_FOUND`: the account trusts no browser of the id. ' + NO_ROW_TEXT,
@@ -223,11 +233,12 @@ const renewRecoveryCodesSchema = {
       examples: [{ recoveryCodes: recoveryCodesExample }],
     },
     401: {
-      description: '`TWO_FACTOR_CODE_INVALID`: the code is wrong (it counts toward the pause).',
+      description:
+        '`TWO_FACTOR_CODE_INVALID`: the code is wrong (it counts toward the pause of this session).',
       $ref: 'errorResponseSchema#',
     },
     404: { description: NO_ROW_TEXT, $ref: 'errorResponseSchema#' },
-    429: { description: `${PAUSE_TEXT} ${LIMIT_TEXT}`, $ref: 'errorResponseSchema#' },
+    429: { description: `${SESSION_PAUSE_TEXT} ${LIMIT_TEXT}`, $ref: 'errorResponseSchema#' },
   },
 } satisfies FastifySchema;
 
@@ -257,13 +268,13 @@ const twoFactorReplaceStartSchema = {
     },
     401: {
       description:
-        '`TWO_FACTOR_CODE_INVALID`: the code or the recovery code is wrong (it counts toward the pause). ' +
+        '`TWO_FACTOR_CODE_INVALID`: the code or the recovery code is wrong (it counts toward the pause of this session). ' +
         '`TWO_FACTOR_RECOVERY_CODE_USED`: the recovery code was used before.',
       $ref: 'errorResponseSchema#',
     },
     403: { description: NOT_STAFF_TEXT, $ref: 'errorResponseSchema#' },
     404: { description: NO_ROW_TEXT, $ref: 'errorResponseSchema#' },
-    429: { description: `${PAUSE_TEXT} ${LIMIT_TEXT}`, $ref: 'errorResponseSchema#' },
+    429: { description: `${SESSION_PAUSE_TEXT} ${LIMIT_TEXT}`, $ref: 'errorResponseSchema#' },
   },
 } satisfies FastifySchema;
 
@@ -271,8 +282,9 @@ const twoFactorReplaceConfirmSchema = {
   operationId: 'confirmTwoFactorReplace',
   summary: 'Confirm the new authenticator app',
   description:
-    'The first code of the new app makes it the one: the old app stops working, every trusted browser ' +
-    'is forgotten (this one loses its cookie), the session goes on.',
+    'The first code of the new app makes it the one: the old app stops working, every other session of ' +
+    'the account ends and every trusted browser is forgotten (this one loses its cookie); this session ' +
+    'goes on. The owner gets a mail of the new app (a mail that fails is only logged).',
   security: openApiSecurity.authCookies,
 
   body: { $ref: 'authTwoFactorCodeBodySchema#', examples: [{ code: '123456' }] },

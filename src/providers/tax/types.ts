@@ -17,6 +17,9 @@ export const TAX_SALES_STOPPED = 'TAX_SALES_STOPPED';
 // the parcel is within the limit of a country where the shop is not registered for the tax: the
 // buyer can order above the limit, where the tax is paid on receipt
 export const TAX_PARCEL_LIMIT = 'TAX_PARCEL_LIMIT';
+// the record of the country has no rate in force for a line or the delivery (a rate that holds
+// later only, the rates of the groups only): no tax is taken as 0, root completes the record
+export const TAX_RATE_MISSING = 'TAX_RATE_MISSING';
 
 export type TaxLineInput = {
   // the item of the order it is about
@@ -74,6 +77,7 @@ export type TaxTotal = { rate: number | null; net: number; tax: number; gross: n
 
 export type TaxRefusal =
   | { code: typeof TAX_SALES_STOPPED }
+  | { code: typeof TAX_RATE_MISSING; country: string }
   | { code: typeof TAX_PARCEL_LIMIT; limit: number; withDelivery: boolean; withVat: boolean };
 
 export type TaxQuote = {

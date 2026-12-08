@@ -1,5 +1,6 @@
 import { STATUS_CODES } from 'node:http';
 import fastify, { LogController } from 'fastify';
+import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 
 import errorNormalizer from '@middlewares/errorNormalizer.js';
@@ -19,6 +20,21 @@ const BUSY_LOG_DETAILS = { attempts: 4, maxRetries: 3, pgCode: '40P01', prismaCo
 // a bare fastify instance with one route per kind of error, nothing else is loaded
 const app = fastify({ logger: false });
 
+// the error prisma gives for a statement the database refused, the way the pg adapter carries it
+const pgError = (code: string, message: string) =>
+  new Prisma.PrismaClientKnownRequestError(`Raw query failed. Code: ${code}`, {
+    code: 'P2010',
+    clientVersion: '7.10.1',
+    meta: {
+      driverAdapterError: {
+        cause: { originalCode: code, originalMessage: message, kind: 'postgres' },
+      },
+    },
+  });
+
+const CHECK_MESSAGE =
+  'new row for relation "order_deliveries" violates check constraint "order_deliveries_note_chk"';
+
 beforeAll(async () => {
   errorNormalizer(app);
 
@@ -37,6 +53,23 @@ beforeAll(async () => {
   });
   app.get('/crash', async () => {
     throw new Error('something broke inside');
+  });
+  // a check of the database an order service did not name: wrapped by the service, or as it came
+  app.post('/api/orders/:orderId/wrapped-check', async () => {
+    throw new InternalError({ reason: 'ORDERS_TEST_UNEXPECTED' }, pgError('23514', CHECK_MESSAGE));
+  });
+  app.post('/api/orders/:orderId/raw-check', async () => {
+    throw pgError('23514', CHECK_MESSAGE);
+  });
+  app.post('/api/orders/:orderId/raised-check', async () => {
+    throw new InternalError({}, pgError('23514', 'LEGAL_DOCUMENT_NOT_CURRENT'));
+  });
+  // the same refusal outside the orders, and another code of the database in them, stay failures
+  app.post('/api/products/:productId/check', async () => {
+    throw new InternalError({}, pgError('23514', CHECK_MESSAGE));
+  });
+  app.post('/api/orders/:orderId/unique', async () => {
+    throw new InternalError({}, pgError('23505', 'duplicate key value'));
   });
   app.get('/http-error', async () => {
     throw Object.assign(new Error('payload too big'), { statusCode: 413 });
@@ -128,6 +161,42 @@ describe('errorNormalizer', () => {
     expect(body.details).toBeUndefined();
     expect(JSON.stringify(body)).not.toContain('select secret');
     expect(JSON.stringify(body)).not.toContain('db down');
+  });
+
+  // a check of the database (23514) that an order service does not turn into a code of its own is
+  // no failure of the server: a new check of the tables of the orders gives the page a conflict it
+  // can show, with the name of the check, never a 500
+  it.each(['wrapped-check', 'raw-check'])(
+    'answers a check of the database in the orders with 409 and the name of the check (%s)',
+    async (path) => {
+      const res = await app.inject({ method: 'POST', url: `/api/orders/7/${path}` });
+
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toMatchObject({
+        code: 409,
+        errorCode: 'ORDER_CHECK_FAILED',
+        message: 'Conflict',
+        details: { check: 'order_deliveries_note_chk' },
+      });
+    },
+  );
+
+  it('names the code a function of the database raised as a check', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/orders/7/raised-check' });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({
+      errorCode: 'ORDER_CHECK_FAILED',
+      details: { check: 'LEGAL_DOCUMENT_NOT_CURRENT' },
+    });
+  });
+
+  it('keeps a check outside the orders and another refusal of the database a 500', async () => {
+    const products = await app.inject({ method: 'POST', url: '/api/products/7/check' });
+    const unique = await app.inject({ method: 'POST', url: '/api/orders/7/unique' });
+
+    expect(products.statusCode).toBe(500);
+    expect(unique.statusCode).toBe(500);
   });
 
   it('turns an unknown error into a generic 500', async () => {
@@ -380,7 +449,7 @@ describe('errorNormalizer logging', () => {
       errorCode: 'PRODUCT_NOT_FOUND',
       method: 'GET',
       // the query shows which filters the request came with
-      url: '/missing?search=phone&limit=20',
+      url: '/missing?search=[hidden]&limit=20',
     });
     expect(record.err).toBeUndefined();
     expect(JSON.stringify(record)).not.toContain('stack');

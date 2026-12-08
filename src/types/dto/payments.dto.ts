@@ -278,7 +278,9 @@ export interface GetDisputeDto {
   disputeId: number;
 }
 
-export interface DisputeCardDto extends DisputeItemDto {
+export interface DisputeCardDto extends Omit<DisputeItemDto, 'withdrawn'> {
+  // null for an admin without the right of the money (and its lines none)
+  withdrawn: number | null;
   money: {
     id: number;
     event: string;
@@ -294,9 +296,10 @@ export interface DisputeCardDto extends DisputeItemDto {
     id: number;
     code: string;
     reason: string | null;
-    refundedTotal: number;
+    // null for an admin without the right of the money
+    refundedTotal: number | null;
     // what an open statement still owes the buyer (the total of the money left of its card); null
-    // once it is closed
+    // once it is closed, and for an admin without the right of the money
     moneyLeft: number | null;
     closedAt: string | null;
   }[];

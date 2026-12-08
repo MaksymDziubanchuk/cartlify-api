@@ -73,7 +73,7 @@ export default async function authRouter(app: FastifyInstance) {
   // a post and not a get: opening a link (a mail scanner, a preview) must verify nobody. The page of
   // the link reads the token after the # and posts it here
   app.post('/verify', { schema: authSchema.authVerifyEmailSchema }, authController.postVerifyEmail);
-  // open to everyone: a guest changes the cart too, so the token is needed before any login
+  // open to everyone: a guest changes the favorites too, so the token is needed before any login
   app.get('/csrf', { schema: authSchema.setCsrfTokenSchema }, authController.getCsrfToken);
   app.post(
     '/password/forgot',
@@ -82,6 +82,23 @@ export default async function authRouter(app: FastifyInstance) {
       schema: authSchema.setPasswordForgotSchema,
     },
     authController.postPasswordForgot,
+  );
+  // the links of a change of the email (decision 16 of the check of the logic)
+  app.post(
+    '/email/confirm',
+    {
+      preHandler: [authGuard, ...requestLimits.mail],
+      schema: authSchema.setEmailConfirmSchema,
+    },
+    authController.postEmailConfirm,
+  );
+  app.post(
+    '/email/undo',
+    {
+      preHandler: [authGuard, ...requestLimits.mail],
+      schema: authSchema.setEmailUndoSchema,
+    },
+    authController.postEmailUndo,
   );
   app.post(
     '/password/reset',

@@ -9,6 +9,8 @@ import {
 } from '@helpers/newsletterTokens.js';
 import { isAppError } from '@utils/errors.js';
 
+import { clearListsForOwner } from './mailLists.helper.js';
+
 export type RegistrationSubscriptionArgs = {
   userId: number;
   // the address and the browser of the request that made the choice, which the journal keeps
@@ -32,7 +34,9 @@ export type RegistrationSubscriptionLog = { warn: (obj: unknown, msg?: string) =
 // a new subscription all end the same, so the answer of the registration cannot be used to find out
 // whether somebody else's address is subscribed. A subscription that cannot be made never undoes
 // what the registration or the login did: it is logged as a warning with the account, never the
-// address, and the person finds the box unticked in the profile
+// address, and the person finds the box unticked in the profile. A subscription that is made takes
+// the address off the lists of the mail provider, as one from the profile does (clearListsForOwner):
+// the account has just proved the address
 export async function subscribeAtRegistration(
   { userId, ip, userAgent }: RegistrationSubscriptionArgs,
   log: RegistrationSubscriptionLog,
@@ -42,21 +46,27 @@ export async function subscribeAtRegistration(
     const manageHash = manageHashOf(manageTokenOf(salt));
     const unsubscribeHash = manageHashOf(unsubscribeTokenOf(salt));
 
-    await tx(async (db) => {
+    const subscribed = await tx(async (db) => {
       await setAdminContext(db);
 
-      const [account] = await db.$queryRaw<{ locale: string | null }[]>`
-        select locale from cartlify.users where id = ${userId}::int
+      const [account] = await db.$queryRaw<{ email: string; locale: string | null }[]>`
+        select email, locale from cartlify.users where id = ${userId}::int
       `;
       const locale = enabledLocaleOf(account?.locale);
 
-      await db.$queryRaw`
+      const [row] = await db.$queryRaw<{ outcome: 'created' | 'converted' | 'already' }[]>`
         select cartlify.newsletter_subscribe_account(
           ${userId}::int, ${locale}::text, ${salt}::text, ${manageHash}::text,
           ${unsubscribeHash}::text, 'registration'::text, ${ip}::text, ${userAgent}::text
-        )
+        ) as outcome
       `;
+
+      // a subscription that was in force already is left as it is, and its lists with it
+      return account && row && row.outcome !== 'already' ? account.email : null;
     });
+
+    // after the commit; it never throws
+    if (subscribed) await clearListsForOwner(subscribed, log);
   } catch (err) {
     // the message of a refusal of the database is a code (NEWSLETTER_FORBIDDEN and the like); the
     // text of a failed check is not logged, it may name the row

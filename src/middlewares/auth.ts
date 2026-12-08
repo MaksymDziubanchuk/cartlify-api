@@ -15,6 +15,7 @@ import {
 } from '@routes/api/auth/services/helpers/authCookies.helper.js';
 
 import { refreshAccessTokenByRefreshToken } from '@routes/api/auth/services/helpers/resignAccessToken.helper.js';
+import { staffTokenHolds } from '@db/actorRole.helper.js';
 
 type SilentRefreshResult = { ok: true } | { ok: false; reason: 'invalid' };
 
@@ -32,17 +33,20 @@ async function trySilentRefresh(
       user,
       rememberMe,
       refreshMaxAgeSec,
+      sessionId,
     } = await refreshAccessTokenByRefreshToken({ refreshToken });
 
     const accessTtl = getTtl(rememberMe, 'access');
 
-    // set new auth cookies
+    // set new auth cookies; a session another tab renewed a moment ago keeps the refresh cookie
+    // that tab set
     setAccessTokenCookie(reply, accessToken, accessTtl as number);
-    setRefreshTokenCookie(reply, newRefreshToken, refreshMaxAgeSec);
+    if (newRefreshToken) setRefreshTokenCookie(reply, newRefreshToken, refreshMaxAgeSec);
 
     // attach user to request
     req.user = { id: user.id, role: user.role };
-    req.issuedRefreshToken = newRefreshToken;
+    req.sessionId = sessionId;
+    if (newRefreshToken) req.issuedRefreshToken = newRefreshToken;
     return { ok: true };
   } catch (err) {
     // clear cookies on invalid refresh
@@ -76,18 +80,43 @@ async function ensureGuest(req: FastifyRequest, reply: FastifyReply) {
   req.user = { id: guestId, role: 'GUEST' };
 }
 
-// puts the user of a valid access token on the request; false when the token is not one
-function userOfAccessToken(req: FastifyRequest, accessToken: string): boolean {
+// puts the user and the session of a valid access token on the request; false when the token is
+// not one, or when it is the token of an admin or root the database no longer holds
+// (staffTokenHolds: root took the role or reset the second step, the account is deleted, the
+// session was closed). One read of the database for each request of the staff, none for a
+// customer; when the database cannot answer, 503 and the cookies stay
+async function userOfAccessToken(req: FastifyRequest, accessToken: string): Promise<boolean> {
+  let token: ReturnType<typeof verifyAccessToken>;
   try {
-    const { userId, role, type, exp } = verifyAccessToken(accessToken);
-    if (type !== 'access') return false;
-
-    req.user = { id: userId, role };
-    req.accessTokenExpiresAt = exp * 1000;
-    return true;
+    token = verifyAccessToken(accessToken);
   } catch {
     return false;
   }
+  if (token.type !== 'access') return false;
+
+  if (token.role === 'ADMIN' || token.role === 'ROOT') {
+    let holds: boolean;
+    try {
+      holds = await staffTokenHolds({
+        userId: token.userId,
+        role: token.role,
+        sessionId: token.sessionId,
+      });
+    } catch (err) {
+      throw new AppError({
+        statusCode: 503,
+        errorCode: 'AUTH_TEMPORARILY_UNAVAILABLE',
+        message: 'Service Unavailable',
+        cause: err,
+      });
+    }
+    if (!holds) return false;
+  }
+
+  req.user = { id: token.userId, role: token.role };
+  req.sessionId = token.sessionId;
+  req.accessTokenExpiresAt = token.exp * 1000;
+  return true;
 }
 
 // hangs only on api routes; it does not look at req.url: the router matches /%61pi/... and the
@@ -100,21 +129,18 @@ export default async function authGuard(req: FastifyRequest, reply: FastifyReply
   const refreshToken = cookies?.refreshToken;
 
   if (accessToken) {
-    try {
-      if (!userOfAccessToken(req, accessToken)) throw new UnauthorizedError('LOGIN_REQUIRED');
-      return;
-    } catch {
-      // drop invalid access cookie
-      clearAccessTokenCookie(reply);
+    if (await userOfAccessToken(req, accessToken)) return;
 
-      if (refreshToken) {
-        // fallback to silent refresh
-        const res = await trySilentRefresh(req, reply, refreshToken);
-        if (res.ok) return;
-      }
+    // drop invalid access cookie
+    clearAccessTokenCookie(reply);
 
-      throw new UnauthorizedError('LOGIN_REQUIRED');
+    if (refreshToken) {
+      // fallback to silent refresh
+      const res = await trySilentRefresh(req, reply, refreshToken);
+      if (res.ok) return;
     }
+
+    throw new UnauthorizedError('LOGIN_REQUIRED');
   }
 
   if (refreshToken) {
@@ -138,7 +164,7 @@ export default async function authGuard(req: FastifyRequest, reply: FastifyReply
 export async function authGuardWithoutRefresh(req: FastifyRequest, reply: FastifyReply) {
   const cookies = (req.cookies as Record<string, string | undefined>) ?? {};
 
-  if (cookies.accessToken && userOfAccessToken(req, cookies.accessToken)) return;
+  if (cookies.accessToken && (await userOfAccessToken(req, cookies.accessToken))) return;
 
   if (cookies.accessToken || cookies.refreshToken) throw new AccessTokenExpiredError();
 

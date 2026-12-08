@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { isWithdrawalCode } from '@helpers/withdrawalCode.js';
 import {
@@ -23,7 +23,7 @@ export async function routeWithdrawal({
 }: WithdrawalRouteBodyDto): Promise<WithdrawalRouteResponseDto> {
   if (!isWithdrawalCode(orderId, code)) return { where: 'form' };
 
-  return prisma.$transaction(async (tx) => {
+  return tx(async (tx) => {
     await setAdminContext(tx);
 
     const order = await tx.order.findUnique({

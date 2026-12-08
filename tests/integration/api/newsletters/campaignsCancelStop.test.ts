@@ -19,7 +19,7 @@ import {
   createNewsletterStaff,
   type NewsletterStaff,
 } from '../../../helpers/newsletterStaff.js';
-import { inOwnerTx } from '../../../helpers/ownerDb.js';
+import { inOwnerTx, inRoleTx } from '../../../helpers/ownerDb.js';
 
 // POST /api/newsletters/campaigns/:campaignId/cancel and /stop: a manager calls off a campaign that is
 // scheduled, or stops one that is going out. Each write carries the condition of the state it moves
@@ -198,7 +198,7 @@ describe('POST /api/newsletters/campaigns/:campaignId/cancel', () => {
     expect(await campaignLinesOf(id)).toHaveLength(1);
   });
 
-  it('refuses a campaign another manager took back to a draft between the read and the write', async () => {
+  it('refuses a campaign another manager cancelled between the read and the write', async () => {
     const id = await draft();
     await moveTo(staff.manager, id, 'scheduled');
     let request!: Promise<LightMyRequestResponse>;
@@ -207,7 +207,9 @@ describe('POST /api/newsletters/campaigns/:campaignId/cancel', () => {
       async (db) => {
         await db.as({ role: 'ROOT', userId: staff.root.id });
         await db.rows(
-          `update cartlify.newsletter_campaigns set status = 'draft', "updatedById" = $2::int where id = $1`,
+          `update cartlify.newsletter_campaigns
+           set status = 'cancelled', "cancelledAt" = (now() at time zone 'UTC'), "updatedById" = $2::int
+           where id = $1`,
           id,
           staff.root.id,
         );
@@ -221,25 +223,23 @@ describe('POST /api/newsletters/campaigns/:campaignId/cancel', () => {
 
     expect(res.statusCode).toBe(409);
     expect(res.json().errorCode).toBe('NEWSLETTER_CAMPAIGN_NOT_CANCELLABLE');
-    expect((await campaignRowOf(id))?.status).toBe('draft');
+    expect(await campaignRowOf(id)).toMatchObject({
+      status: 'cancelled',
+      updatedById: staff.root.id,
+    });
   });
 
   it('answers 404 when the campaign is deleted between the read and the write', async () => {
-    // a scheduled campaign cannot be deleted by a route, but the database lets root's policy do it
-    // for a draft: the campaign is taken back to a draft and deleted while the request waits
+    // no route and no role deletes a scheduled campaign: the superuser of the database (a person by
+    // hand) deletes it while the request waits
     const id = await draft();
     await moveTo(staff.manager, id, 'scheduled');
     let request!: Promise<LightMyRequestResponse>;
 
-    await inOwnerTx(
+    await inRoleTx(
+      'postgres',
       async (db) => {
-        await db.as({ role: 'ROOT', userId: staff.root.id });
-        await db.rows(
-          `update cartlify.newsletter_campaigns set status = 'draft', "updatedById" = $2::int where id = $1`,
-          id,
-          staff.root.id,
-        );
-        await db.rows('delete from cartlify.newsletter_campaigns where id = $1', id);
+        await db.rows('delete from cartlify.newsletter_campaigns where id = $1 returning id', id);
         request = api.cancel(staff.manager, id);
         await writeWaitsForLock();
       },

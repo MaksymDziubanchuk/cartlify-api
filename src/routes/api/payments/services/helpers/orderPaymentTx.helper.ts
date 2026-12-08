@@ -16,13 +16,19 @@ const PAY_ORDER_RESULTS = [
   'ORDER_NOT_FOUND',
   'ORDER_NOT_PAYABLE',
   'AMOUNT_MISMATCH',
+  'ITEMS_CHANGED',
   'OUT_OF_STOCK',
+  // another delivery of the event recorded the payment as late at the same moment: it goes back
+  'PAYMENT_LATE',
 ] as const;
 
 type PayOrderResult = (typeof PAY_ORDER_RESULTS)[number];
 
 // answers that mean the order cannot take the money, so it must be returned
-type PayOrderRefundReason = Exclude<PayOrderResult, 'PAID' | 'ALREADY_PAID_SAME_PAYMENT'>;
+type PayOrderRefundReason = Exclude<
+  PayOrderResult,
+  'PAID' | 'ALREADY_PAID_SAME_PAYMENT' | 'PAYMENT_LATE'
+>;
 
 type PayOrderArgs = {
   // who took the money and the id of the payment there
@@ -33,6 +39,8 @@ type PayOrderArgs = {
   paidAmount: string;
   // the currency the provider charged in, lower case: every line of the money of the payment keeps it
   currency: string;
+  // the mark of the items the page was opened for, null for a page without one (pay_order)
+  itemsMark: string | null;
 };
 
 type UnconfirmOrderFromWebhookArgs = {
@@ -52,6 +60,7 @@ async function payOrder({
   orderId,
   paidAmount,
   currency,
+  itemsMark,
 }: PayOrderArgs): Promise<PayOrderResult> {
   return tx(
     async (db) => {
@@ -65,13 +74,21 @@ async function payOrder({
       // - an order whose payment is recorded answers whether it is the same payment (the same
       //   provider and id) or another one, also after it was shipped, delivered or cancelled
       // - anything else answers why the order cannot take the money
+      // the status the payment found, for the journal: waiting, or unconfirmed when the reservation
+      // ended before it came. Read without a lock (the admin may not lock an order that waits, its
+      // policy of update is for the orders paid and after); pay_order locks the row next
+      const [before] = await db.$queryRaw<{ status: string }[]>`
+        select o.status::text as status from cartlify.orders as o where o.id = ${orderId}::int
+      `;
+
       const rows = await db.$queryRaw<{ result: string | null }[]>`
         select cartlify.pay_order(
           ${orderId}::int,
           ${provider}::cartlify."PaymentProvider",
           ${paymentId},
           ${paidAmount}::numeric,
-          ${currency}::text
+          ${currency}::text,
+          ${itemsMark}::text
         ) as result
       `;
 
@@ -98,7 +115,7 @@ async function payOrder({
           changes:
             result === 'PAID'
               ? [
-                  { field: 'status', old: 'waiting', new: 'paid' },
+                  { field: 'status', old: before?.status ?? null, new: 'paid' },
                   { field: 'paymentId', old: null, new: paymentId },
                 ]
               : [

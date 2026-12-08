@@ -1,10 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
 
+import { chatWsConnectionManager } from '@routes/api/chat/ws/chatWs.connectionManager.js';
+
 import { setUserContext } from '@db/dbContext.service.js';
 
 import {
   accessCookie,
+  finishLogin,
   logIn,
   refreshWith,
   sessionCookie,
@@ -13,9 +16,11 @@ import {
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { cookieHeader, cookieJar, setCookies } from '../../../helpers/cookies.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
+import { moveClock } from '../../../helpers/payments.js';
 import { asAdmin, testTx } from '../../../helpers/db.js';
 import { closeSessions, createUser, type TestUser } from '../../../helpers/factories.js';
-import { watchMail } from '../../../helpers/mail.js';
+import { takeLogs } from '../../../helpers/logs.js';
+import { refuseMail, watchMail } from '../../../helpers/mail.js';
 import { answerAsGithub, callback, startLogin } from '../../../helpers/oauth.js';
 import {
   codeOf,
@@ -203,6 +208,47 @@ describe('the setup of the app', () => {
     }
   });
 
+  // the admin started the setup in two browsers and confirms both at once: the first app wins, the
+  // other browser is told the app is set up, and the code of the winner opens the next login
+  it('lets one of two browsers that confirm the setup at once win', async () => {
+    const admin = await newUser({ role: 'ADMIN' });
+    const browsers = await Promise.all(
+      [1, 2].map(async () => {
+        const started = await postTwoFactor(
+          app,
+          csrf,
+          '/setup',
+          ticketCookieOf(await firstStep(admin)),
+        );
+        expect(started.statusCode).toBe(200);
+        return { ticket: ticketCookieOf(started), testApp: newTestApp(started.json().secret) };
+      }),
+    );
+
+    const answers = await Promise.all(
+      browsers.map((browser) =>
+        postTwoFactor(app, csrf, '/setup/confirm', browser.ticket, {
+          code: codeOf(browser.testApp),
+        }),
+      ),
+    );
+
+    expect(answers.map((answer) => answer.statusCode).sort()).toEqual([200, 409]);
+    expect(answers.find((answer) => answer.statusCode === 409)!.json()).toMatchObject({
+      errorCode: 'TWO_FACTOR_ALREADY_ENABLED',
+    });
+    expect(await auditEvents(admin.id)).toEqual(['two_factor.enable']);
+    const winner = browsers[answers.findIndex((answer) => answer.statusCode === 200)]!;
+    const login = await postTwoFactor(
+      app,
+      csrf,
+      '/verify',
+      ticketCookieOf(await firstStep(admin)),
+      { code: codeOf(winner.testApp) },
+    );
+    expect(login.statusCode).toBe(200);
+  });
+
   it('refuses the confirmation of a ticket the setup did not start', async () => {
     const admin = await newUser({ role: 'ADMIN' });
     const res = await postTwoFactor(
@@ -224,6 +270,26 @@ describe('the code of a login', () => {
   const verify = async (user: TestUser, payload: Record<string, unknown>, userAgent?: string) =>
     postTwoFactor(app, csrf, '/verify', ticketCookieOf(await firstStep(user)), payload, userAgent);
 
+  // the admin left the page of the code open past the ticket: the code asks for the password again,
+  // and the code of the app is not spent
+  it('refuses a ticket past its ten minutes and takes the same code with a new ticket', async () => {
+    const { user, testApp } = await enrolled();
+    const ticket = ticketCookieOf(await firstStep(user));
+    // the code the app shows now; the ticket runs out while the page stays open
+    const code = codeOf(testApp);
+    const clock = moveClock(11 * 60_000);
+    let late;
+    try {
+      late = await postTwoFactor(app, csrf, '/verify', ticket, { code });
+    } finally {
+      clock.restore();
+    }
+
+    expect(late.statusCode).toBe(401);
+    expect(late.json()).toMatchObject({ errorCode: 'TWO_FACTOR_TICKET_INVALID' });
+    expect((await verify(user, { code: codeOf(testApp) })).statusCode).toBe(200);
+  });
+
   it('opens the session for a code of the app, once: the same code does not open another', async () => {
     const { user, testApp } = await enrolled();
     const code = codeOf(testApp);
@@ -237,6 +303,20 @@ describe('the code of a login', () => {
     const again = await verify(user, { code });
     expect(again.statusCode).toBe(401);
     expect(again.json()).toMatchObject({ errorCode: 'TWO_FACTOR_CODE_INVALID' });
+  });
+
+  // the ticket holds no state of the server: a copy of a ticket that opened a session opens one more
+  // within its ten minutes, with the next code of the app (the code is the guard, docs/two-factor.md)
+  it('takes a ticket that opened a session once more with the next code of the app', async () => {
+    const { user, testApp } = await enrolled();
+    const ticket = ticketCookieOf(await firstStep(user));
+
+    const first = await postTwoFactor(app, csrf, '/verify', ticket, { code: codeOf(testApp) });
+    const second = await postTwoFactor(app, csrf, '/verify', ticket, { code: codeOf(testApp) });
+
+    expect(first.statusCode).toBe(200);
+    expect(second.statusCode).toBe(200);
+    expect(await loginLines(user.id)).toBe(2);
   });
 
   it('opens the session for a recovery code, mails the owner and writes the journal; the code works once', async () => {
@@ -341,6 +421,30 @@ describe('a ticket the account no longer fits', () => {
 });
 
 describe('a trusted browser', () => {
+  it('ends every other session of the account when the admin forgets a browser; this one goes on', async () => {
+    const { user, testApp, recoveryCodes } = await enrolled();
+    const { res, device } = await trustedLogin(user, testApp);
+    const here = sessionOf(res);
+    const cookie = `${sessionCookie(here)}; ${cookieHeader({ trustedDevice: device!.value })}`;
+    const other = sessionOf(
+      await postTwoFactor(app, csrf, '/verify', ticketCookieOf(await firstStep(user)), {
+        recoveryCode: recoveryCodes[2],
+      }),
+    );
+    const [{ id }] = (await get(cookie)).json().devices;
+    const closed = jest.spyOn(chatWsConnectionManager, 'closeActor');
+
+    expect((await signedIn('DELETE', `/devices/${id}`, cookie)).statusCode).toBe(204);
+    // the chat sockets close with the other sessions; the one of this browser connects again
+    // (answer 50 of the check of the logic)
+    expect(closed).toHaveBeenCalledWith(user.id, 'SESSION_CLOSED');
+    closed.mockRestore();
+
+    expect((await refreshWith(app, csrf, other.refreshToken)).statusCode).toBe(401);
+    expect((await refreshWith(app, csrf, here.refreshToken)).statusCode).toBe(204);
+    expect((await rowOf(user))!.trustedDevices).toEqual([]);
+  });
+
   async function trustedLogin(user: TestUser, testApp: TestApp) {
     const res = await postTwoFactor(
       app,
@@ -419,6 +523,82 @@ describe('a trusted browser', () => {
 });
 
 describe('the second step of a signed-in account', () => {
+  // a stolen session that guesses pauses only itself: the owner logs in and works in another
+  it('pauses only the session that typed five wrong codes: the login and the other sessions go on', async () => {
+    const { user, testApp, recoveryCodes } = await enrolled();
+    const guessing = accessCookie(user);
+    for (let n = 0; n < 5; n++) {
+      const wrong = await signedIn('POST', '/recovery-codes', guessing, {
+        code: staleCodeOf(testApp),
+      });
+      expect(wrong.statusCode).toBe(401);
+    }
+    const paused = await signedIn('POST', '/recovery-codes', guessing, { code: codeOf(testApp) });
+    expect(paused.statusCode).toBe(429);
+    expect(paused.json()).toMatchObject({ errorCode: 'TWO_FACTOR_PAUSED' });
+    expect((await rowOf(user))!.failedCodes).toBe(0);
+
+    const owner = await signIn(app, csrf, user);
+    const moved = await signedIn('POST', '/replace', sessionCookie(owner), {
+      recoveryCode: recoveryCodes[0],
+    });
+    expect(moved.statusCode).toBe(200);
+  });
+
+  it('leaves a signed-in session alone when the login is paused', async () => {
+    const { user, testApp } = await enrolled();
+    const session = accessCookie(user);
+    for (let n = 0; n < 5; n++) {
+      await postTwoFactor(app, csrf, '/verify', ticketCookieOf(await firstStep(user)), {
+        code: staleCodeOf(testApp),
+      });
+    }
+    const login = await postTwoFactor(app, csrf, '/verify', ticketCookieOf(await firstStep(user)), {
+      code: codeOf(testApp),
+    });
+    expect(login.statusCode).toBe(429);
+
+    const res = await signedIn('POST', '/recovery-codes', session, { code: codeOf(testApp) });
+    expect(res.statusCode).toBe(200);
+  });
+
+  // the phone of the old app may be in other hands
+  it('ends every other session of the account when the new app is confirmed; this one goes on', async () => {
+    const { user, recoveryCodes } = await enrolled();
+    const here = await signIn(app, csrf, user);
+    const otherLogin = await postTwoFactor(
+      app,
+      csrf,
+      '/verify',
+      ticketCookieOf(await firstStep(user)),
+      {
+        recoveryCode: recoveryCodes[1],
+      },
+    );
+    const other = sessionOf(otherLogin);
+    const cookie = sessionCookie(here);
+
+    const started = await signedIn('POST', '/replace', cookie, { recoveryCode: recoveryCodes[0] });
+    expect(started.statusCode).toBe(200);
+    const closed = jest.spyOn(chatWsConnectionManager, 'closeActor');
+    const done = await signedIn(
+      'POST',
+      '/replace/confirm',
+      `${cookie}; ${ticketCookieOf(started)}`,
+      {
+        code: codeOf(newTestApp(started.json().secret)),
+      },
+    );
+    expect(done.statusCode).toBe(204);
+    expect(closed).toHaveBeenCalledWith(user.id, 'SESSION_CLOSED');
+    closed.mockRestore();
+
+    const otherRenewed = await refreshWith(app, csrf, other.refreshToken);
+    expect(otherRenewed.statusCode).toBe(401);
+    expect(otherRenewed.json()).toMatchObject({ errorCode: 'REFRESH_TOKEN_REVOKED' });
+    expect((await refreshWith(app, csrf, here.refreshToken)).statusCode).toBe(204);
+  });
+
   it('is for an admin or root only', async () => {
     const buyer = await newUser();
     const res = await get(accessCookie(buyer));
@@ -634,5 +814,80 @@ describe('a login with a provider', () => {
       }),
     );
     expect(line).toEqual({ event: 'login.github' });
+  });
+});
+
+// a person who did not do it learns of it: whoever set the second step up knew the password, and the
+// phone of the old app may be in other hands
+describe('the mails of the setup and of a new app', () => {
+  it('mails the owner once the first code confirms the setup, nothing for a wrong code', async () => {
+    const admin = await newUser({ role: 'ADMIN' });
+    const started = await postTwoFactor(
+      app,
+      csrf,
+      '/setup',
+      ticketCookieOf(await firstStep(admin)),
+    );
+    const testApp = newTestApp(started.json().secret);
+    const mails = watchMail();
+
+    const wrong = await postTwoFactor(app, csrf, '/setup/confirm', ticketCookieOf(started), {
+      code: staleCodeOf(testApp),
+    });
+    expect(wrong.statusCode).toBe(401);
+    expect(mails).toEqual([]);
+
+    const done = await postTwoFactor(app, csrf, '/setup/confirm', ticketCookieOf(started), {
+      code: codeOf(testApp),
+    });
+    expect(done.statusCode).toBe(200);
+    expect(mails.map((mail) => mail.to)).toEqual([[admin.email]]);
+    expect(mails[0]!.text).toContain('An authenticator app was set up as the second step');
+  });
+
+  it('mails the owner once a code of the new app makes it the one, nothing for a wrong code', async () => {
+    const { user, testApp } = await enrolled();
+    const cookie = accessCookie(user);
+    const started = await signedIn('POST', '/replace', cookie, { code: codeOf(testApp) });
+    expect(started.statusCode).toBe(200);
+    const withTicket = `${cookie}; ${ticketCookieOf(started)}`;
+    const mails = watchMail();
+
+    const wrong = await signedIn('POST', '/replace/confirm', withTicket, { code: codeOf(testApp) });
+    expect(wrong.statusCode).toBe(401);
+    expect(mails).toEqual([]);
+
+    const done = await signedIn('POST', '/replace/confirm', withTicket, {
+      code: codeOf(newTestApp(started.json().secret)),
+    });
+    expect(done.statusCode).toBe(204);
+    expect(mails.map((mail) => mail.to)).toEqual([[user.email]]);
+    expect(mails[0]!.text).toContain('A new authenticator app became the second step');
+  });
+
+  // the mail goes after the commit: a mail that fails is only logged, the step stands
+  it('keeps the setup and the new app when the mail fails, and logs it', async () => {
+    refuseMail();
+
+    const admin = await newUser({ role: 'ADMIN' });
+    const setUp = await finishLogin(app, csrf, admin, await firstStep(admin));
+    expect(setUp.statusCode).toBe(200);
+    expect(await auditEvents(admin.id)).toEqual(['two_factor.enable']);
+    expect(takeLogs({ msg: 'two factor notice mail failed' })).toHaveLength(1);
+
+    const { user, testApp } = await enrolled();
+    const cookie = accessCookie(user);
+    const started = await signedIn('POST', '/replace', cookie, { code: codeOf(testApp) });
+    const done = await signedIn(
+      'POST',
+      '/replace/confirm',
+      `${cookie}; ${ticketCookieOf(started)}`,
+      {
+        code: codeOf(newTestApp(started.json().secret)),
+      },
+    );
+    expect(done.statusCode).toBe(204);
+    expect(await auditEvents(user.id)).toEqual(['two_factor.replace']);
+    expect(takeLogs({ msg: 'two factor notice mail failed' })).toHaveLength(1);
   });
 });

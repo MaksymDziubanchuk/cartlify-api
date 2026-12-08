@@ -1,7 +1,7 @@
 import { avatarIsDefaultField, avatarUrlsField } from '@schemas/avatarFields.js';
 import { canManageMoneyField } from '@schemas/moneyManagerField.js';
 import { canManageNewslettersField } from '@schemas/newsletterManagerField.js';
-import { idPathParam } from '@schemas/idPathParam.js';
+import { MAX_ID, idPathParam } from '@schemas/idPathParam.js';
 
 const rootAdminsGetQuerySchema = {
   $id: 'rootAdminsGetQuerySchema',
@@ -92,7 +92,7 @@ const rootAdminsGetResponseSchema = {
     nextCursor: {
       anyOf: [{ type: 'string', minLength: 1, pattern: '^[A-Za-z0-9_-]+$' }, { type: 'null' }],
     },
-    total: { type: 'number' },
+    total: { 'x-money': 'shop', type: 'number' },
   },
   required: ['items', 'limit', 'total'],
 } as const;
@@ -102,7 +102,7 @@ const rootAdminsAddBodySchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    userId: { type: 'number' },
+    userId: { type: 'integer', minimum: 1, maximum: MAX_ID },
   },
   required: ['userId'],
 } as const;
@@ -303,7 +303,78 @@ const rootAccessLogResponseSchema = {
   required: ['items', 'limit', 'nextCursor'],
 } as const;
 
+// what root erases on the word of a person without an account: one key that finds the data
+const rootPersonErasureBodySchema = {
+  $id: 'rootPersonErasureBodySchema',
+  type: 'object',
+  additionalProperties: false,
+  minProperties: 1,
+  maxProperties: 1,
+  description:
+    'Exactly one key: the email the person wrote in their statements of return, the number of ' +
+    'one statement, or the id of a chat of a guest.',
+  properties: {
+    email: {
+      type: 'string',
+      format: 'email',
+      maxLength: 320,
+      description:
+        'The email of the contact of the statements of return (the case does not count).',
+    },
+    returnId: {
+      type: 'integer',
+      minimum: 1,
+      maximum: MAX_ID,
+      description: 'The number of one statement of return.',
+    },
+    chatId: {
+      type: 'string',
+      format: 'uuid',
+      description:
+        'The id of a chat of a guest (or of a deleted account): every chat of the same guest goes.',
+    },
+  },
+} as const;
+
+const rootPersonErasureResponseSchema = {
+  $id: 'rootPersonErasureResponseSchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    returns: {
+      type: 'integer',
+      minimum: 0,
+      description: 'How many closed statements of return were made anonymous now.',
+    },
+    openReturns: {
+      type: 'integer',
+      minimum: 0,
+      description:
+        'How many statements found are still open and kept their data: their mails go to the contact; erase them again once they are closed.',
+    },
+    chats: {
+      type: 'integer',
+      minimum: 0,
+      description: 'How many chats went, with their messages.',
+    },
+    favorites: {
+      type: 'integer',
+      minimum: 0,
+      description: 'How many favorites of the guest went.',
+    },
+    openChats: {
+      type: 'integer',
+      minimum: 0,
+      description:
+        'How many chats stayed because they were handed over to a statement still open: they go with a request again once it is closed.',
+    },
+  },
+  required: ['returns', 'openReturns', 'chats', 'favorites', 'openChats'],
+} as const;
+
 export const rootAdminsDtoSchemas = [
+  rootPersonErasureBodySchema,
+  rootPersonErasureResponseSchema,
   rootAccessLogQuerySchema,
   rootAccessLogItemSchema,
   rootAccessLogResponseSchema,

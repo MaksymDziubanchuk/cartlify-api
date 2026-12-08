@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
 import type { Actor, DbSession, Outcome } from './db.js';
+import { BOX_EVERY_UNIT } from './dbOrders.js';
+import { allowMoneyInSession } from './moneyManager.js';
 
 // The money of an order in the database, for the tests of the payments (the disputes of
 // a payment, the holds of an order, the refunds made by hand in the dashboard of the provider and
@@ -198,20 +200,59 @@ export async function orderOf(db: DbSession, adminId: number, orderId: number) {
   return row!;
 }
 
-// an admin takes the step to shipped (and on to delivered), the way the route does
+// an admin takes the step to shipped (and on to delivered) the way the app does: a pickup by its
+// status (paid: a ready pickup taken back), any other order by its parcels (shipped: a send by hand
+// recorded, which a paid order follows unless something holds it; delivered: its sends on their way
+// marked delivered); an order sent by parcels has no step back
 export async function stepOf(
   db: DbSession,
   adminId: number,
   orderId: number,
-  // paid: the send taken back
   status: 'paid' | 'shipped' | 'delivered',
-) {
+): Promise<Outcome> {
   await db.as({ role: 'ADMIN', userId: adminId });
-  return db.attempt(
-    `update cartlify.orders set status = $2::cartlify."OrderStatus" where id = $1 returning id`,
+  const [{ pickup } = { pickup: false }] = await db.rows<{ pickup: boolean }>(
+    `select exists (
+       select 1 from cartlify.order_deliveries
+       where "orderId" = $1 and method = 'pickup'::cartlify."DeliveryMethod"
+     ) as pickup`,
     orderId,
-    status,
   );
+  if (pickup) {
+    return db.attempt(
+      `update cartlify.orders set status = $2::cartlify."OrderStatus" where id = $1 returning id`,
+      orderId,
+      status,
+    );
+  }
+  if (status === 'paid') throw new Error('an order sent by parcels has no step back');
+  const step =
+    status === 'shipped'
+      ? await db.attempt<{ id: number; sendId: number }>(
+          `insert into cartlify.order_shipments ("orderId", "shippedAt")
+           values ($1, date_trunc('milliseconds', now() at time zone 'UTC'))
+           returning "orderId" as id, id as "sendId"`,
+          orderId,
+        )
+      : await db.attempt(
+          `update cartlify.order_shipments
+           set state = 'delivered'::cartlify."ParcelState", "stateByHand" = true
+           where "orderId" = $1 and "returnId" is null and direction = 'to_buyer'
+             and "providerParcelId" is null and state = 'sent'::cartlify."ParcelState"
+           returning "orderId" as id`,
+          orderId,
+        );
+  // the one box of every unit a send by hand holds, as the route writes it
+  if (status === 'shipped' && step.ok) {
+    await db.rows(BOX_EVERY_UNIT, (step.rows[0] as { sendId: number }).sendId, orderId);
+  }
+  // the mail of the move the database wrote is taken, as the route sends it
+  await db.rows(
+    `update cartlify.orders set "statusMails" = '[]'::jsonb
+     where id = $1 and "statusMails" <> '[]'::jsonb returning id`,
+    orderId,
+  );
+  return step;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -381,12 +422,17 @@ export async function rowsOf(db: DbSession, adminId: number, returnId: number) {
 const BEGIN = `select cartlify.begin_return_refund($1::int, $2::int[], null::jsonb) as result`;
 
 // an admin starts a transfer of the rows named of a statement (all it can refund when none is named)
-export const beginOf = (
+// (the admin is given the right of the money first: the money of rows whose goods wait is for root
+// and such an admin)
+export const beginOf = async (
   db: DbSession,
   adminId: number,
   returnId: number,
   itemIds: number[] | null = null,
-) => call<{ result: Answer }>(db, { role: 'ADMIN', userId: adminId }, BEGIN, returnId, itemIds);
+) => {
+  await allowMoneyInSession(db, adminId);
+  return call<{ result: Answer }>(db, { role: 'ADMIN', userId: adminId }, BEGIN, returnId, itemIds);
+};
 
 // the same, and it has to work
 export async function begun(

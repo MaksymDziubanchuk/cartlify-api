@@ -24,6 +24,32 @@ const asSystem = <T>(fn: (db: Tx) => Promise<T>, opts?: Parameters<typeof tx>[1]
     return fn(db);
   }, opts);
 
+// the campaigns that are going out (of the ones named, when some are) with what their cards are
+// made of: a pass takes their products again (refreshSnapshot)
+export const sendingCampaigns = (ids?: number[]) =>
+  asSystem((db) =>
+    db.newsletterCampaign.findMany({
+      where: { status: 'sending', ...(ids ? { id: { in: ids } } : {}) },
+      select: { id: true, content: true },
+      orderBy: { id: 'asc' },
+    }),
+  );
+
+// the products of a campaign that is going out, taken again: the mails of a later day show the cards
+// as they are then (a price changed, a sale taken off, a product hidden or sold out since the start
+// is no advert of what the shop no longer offers). The system writes it, while the campaign goes out
+export async function refreshSnapshot(
+  campaignId: number,
+  snapshot: NewsletterSnapshotDto,
+): Promise<void> {
+  await asSystem((db) =>
+    db.newsletterCampaign.updateMany({
+      where: { id: campaignId, status: 'sending' },
+      data: { productsSnapshot: snapshot as unknown as Prisma.InputJsonValue },
+    }),
+  );
+}
+
 // a mail that waits, taken for the pass: what the sender needs to make it and send it
 export type ClaimedRecipient = {
   recipientId: number;

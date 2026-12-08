@@ -27,6 +27,10 @@ import type {
   UpdateOrderStatusParamsDto,
   UpdateOrderStatusBodyDto,
   UpdateOrderStatusDto,
+  RecordSendBodyDto,
+  RecordSendDto,
+  StepParcelBodyDto,
+  StepParcelDto,
   OrderResponseDto,
   OrderItemParamsDto,
   UpdateShipmentParamsDto,
@@ -40,6 +44,8 @@ import type {
   DecideOrderHoldBodyDto,
   DecideOrderHoldParamsDto,
   RecordCarrierMoneyBodyDto,
+  OrderMoneyLineParamsDto,
+  CorrectCarrierMoneyBodyDto,
 } from 'types/dto/orders.dto.js';
 import type { UserEntity } from 'types/user.js';
 import pickDefined from '@helpers/parameterNormalize.js';
@@ -52,7 +58,17 @@ import {
   parcelCustomsInvoice,
   parcelsDraft,
 } from './services/parcels.service.js';
-import { confirmParcelVoid, voidOrderParcels } from './services/voidParcels.service.js';
+import {
+  confirmParcelVoid,
+  confirmUnkeptParcel,
+  voidOrderParcels,
+} from './services/voidParcels.service.js';
+import { cancelReserve, type ReserveCancelResult } from './services/reserveCancel.service.js';
+import {
+  clearBouncedMails,
+  listBouncedMails,
+  type BouncedMailItem,
+} from './services/bouncedMails.service.js';
 import { confirmReceiptByHand } from './services/receipts.service.js';
 
 const getCurrentOrder: ControllerRouter<{}, {}, {}, OrderResponseDto> = async (req, reply) => {
@@ -122,10 +138,10 @@ const postConfirm: ControllerRouter<{}, ConfirmCurrentOrderBodyDto, {}, OrderRes
   reply,
 ) => {
   const { id: actorId, role: actorRole } = req.user as UserEntity;
-  const { orderId, delivery, expectedDeliveryPrice, invoice } = req.body;
+  const { orderId, delivery, expectedItemsTotal, expectedDeliveryPrice, invoice } = req.body;
 
   const args = pickDefined<ConfirmCurrentOrderDto>(
-    { actorId, actorRole, orderId, expectedDeliveryPrice, log: req.log },
+    { actorId, actorRole, orderId, expectedItemsTotal, expectedDeliveryPrice, log: req.log },
     { delivery, invoice },
   );
 
@@ -220,6 +236,78 @@ const postParcelVoidConfirmation: ControllerRouter<
   return reply.code(200).send(result);
 };
 
+// POST /api/orders/:orderId/unkept-parcels/:parcelId/confirmation
+const postUnkeptParcelConfirmation: ControllerRouter<
+  { orderId: string; parcelId: string },
+  {},
+  {},
+  OrderResponseDto
+> = async (req, reply) => {
+  const { id: actorId, role: actorRole } = req.user as UserEntity;
+  assertStaff(actorRole);
+  const result = await confirmUnkeptParcel({
+    actorId,
+    actorRole,
+    orderId: Number(req.params.orderId),
+    parcelId: req.params.parcelId,
+  });
+  return reply.code(200).send(result);
+};
+
+// GET /api/orders/bounced-mails: the mails of the buyers that did not arrive
+const getBouncedMails: ControllerRouter<
+  {},
+  {},
+  { orderId?: number; from?: string; page?: number; limit?: number },
+  { items: BouncedMailItem[]; total: number; page: number; limit: number }
+> = async (req, reply) => {
+  const { id: actorId, role: actorRole } = req.user as UserEntity;
+  assertStaff(actorRole);
+  const result = await listBouncedMails(
+    { actorId, actorRole },
+    {
+      ...(req.query.orderId !== undefined ? { orderId: req.query.orderId } : {}),
+      ...(req.query.from !== undefined ? { from: req.query.from } : {}),
+      page: req.query.page ?? 1,
+      limit: req.query.limit ?? 20,
+    },
+  );
+  return reply.code(200).send(result);
+};
+
+// DELETE /api/orders/:orderId/bounced-mails: the admin reached the buyer another way
+const deleteBouncedMails: ControllerRouter<{ orderId: string }, {}, {}, OrderResponseDto> = async (
+  req,
+  reply,
+) => {
+  const { id: actorId, role: actorRole } = req.user as UserEntity;
+  assertStaff(actorRole);
+  const result = await clearBouncedMails({
+    actorId,
+    actorRole,
+    orderId: Number(req.params.orderId),
+  });
+  return reply.code(200).send(result);
+};
+
+// POST /api/orders/:orderId/reserve-cancel: the reserve of an order that waits for its payment ends
+const postReserveCancel: ControllerRouter<
+  { orderId: string },
+  {},
+  {},
+  ReserveCancelResult
+> = async (req, reply) => {
+  const { id: actorId, role: actorRole } = req.user as UserEntity;
+  assertStaff(actorRole);
+  const result = await cancelReserve({
+    actorId,
+    actorRole,
+    orderId: Number(req.params.orderId),
+    log: req.log,
+  });
+  return reply.code(200).send(result);
+};
+
 // GET /api/orders/:orderId/shipments/:shipmentId/customs-invoice: the commercial invoice of a parcel
 // with the tax number of the shop, to print
 const getParcelCustomsInvoice: ControllerRouter<
@@ -297,6 +385,7 @@ const getOrders: ControllerRouter<{}, {}, GetOrdersQueryDto, GetOrdersResponseDt
     receiptsMadeTo,
     parcels,
     parcelsMadeTo,
+    pickups,
     sortBy,
     sortDir,
   } = req.query;
@@ -340,6 +429,7 @@ const getOrders: ControllerRouter<{}, {}, GetOrdersQueryDto, GetOrdersResponseDt
       receiptsMadeTo: receiptsMadeTo ? new Date(receiptsMadeTo) : undefined,
       parcels,
       parcelsMadeTo: parcelsMadeTo ? new Date(parcelsMadeTo) : undefined,
+      pickups,
     },
   );
 
@@ -405,6 +495,7 @@ const confirmReceipt: ControllerRouter<
     documentId: Number(req.params.documentId),
     number: req.body.number.trim(),
     url: req.body.url ?? null,
+    log: req.log,
   });
   return reply.code(200).send(result);
 };
@@ -454,14 +545,60 @@ const putOrderStatus: ControllerRouter<
 > = async (req, reply) => {
   const { id: actorId, role: actorRole } = req.user as UserEntity;
   const orderId = Number(req.params.orderId);
-  const { status, shipments, keepShippingCost, deliveredAt } = req.body;
+  const { status, from, deliveredAt } = req.body;
 
   const args = pickDefined<UpdateOrderStatusDto>(
-    { actorId, actorRole, orderId, status },
-    { shipments, keepShippingCost, deliveredAt, bulk: undefined },
+    { actorId, actorRole, orderId, status, from },
+    { deliveredAt, bulk: undefined },
   );
 
   const result = await ordersServices.updateOrderStatus(args, req.log);
+  return reply.code(200).send(result);
+};
+
+// POST /api/orders/:orderId/shipments: the send by hand of a paid manual order
+const postSend: ControllerRouter<
+  UpdateOrderStatusParamsDto,
+  RecordSendBodyDto,
+  {},
+  OrderResponseDto
+> = async (req, reply) => {
+  const { id: actorId, role: actorRole } = req.user as UserEntity;
+
+  const result = await ordersServices.recordSend(
+    pickDefined<RecordSendDto>(
+      { actorId, actorRole, orderId: Number(req.params.orderId) },
+      { shipments: req.body?.shipments },
+    ),
+    req.log,
+  );
+  return reply.code(200).send(result);
+};
+
+// POST /api/orders/:orderId/shipments/:shipmentId/state: a step of a parcel to the buyer
+const postParcelState: ControllerRouter<
+  UpdateShipmentParamsDto,
+  StepParcelBodyDto,
+  {},
+  OrderResponseDto
+> = async (req, reply) => {
+  const { id: actorId, role: actorRole } = req.user as UserEntity;
+  const { from, state, deliveredAt } = req.body;
+
+  const result = await ordersServices.stepParcel(
+    pickDefined<StepParcelDto>(
+      {
+        actorId,
+        actorRole,
+        orderId: Number(req.params.orderId),
+        shipmentId: Number(req.params.shipmentId),
+        from,
+        state,
+      },
+      { deliveredAt },
+    ),
+    req.log,
+  );
   return reply.code(200).send(result);
 };
 
@@ -480,6 +617,24 @@ const postCarrierMoney: ControllerRouter<
     actorRole,
     orderId: Number(req.params.orderId),
     shipmentId: Number(req.params.shipmentId),
+  });
+  return reply.code(200).send(result);
+};
+
+const postCarrierMoneyCorrection: ControllerRouter<
+  OrderMoneyLineParamsDto,
+  CorrectCarrierMoneyBodyDto,
+  {},
+  OrderResponseDto
+> = async (req, reply) => {
+  const { id: actorId, role: actorRole } = req.user as UserEntity;
+
+  const result = await ordersServices.correctCarrierMoney({
+    ...req.body,
+    actorId,
+    actorRole,
+    orderId: Number(req.params.orderId),
+    moneyLogId: Number(req.params.moneyLogId),
   });
   return reply.code(200).send(result);
 };
@@ -662,14 +817,21 @@ export const ordersController = {
   postParcelsBulk,
   postParcelsVoid,
   postParcelVoidConfirmation,
+  postUnkeptParcelConfirmation,
+  getBouncedMails,
+  deleteBouncedMails,
+  postReserveCancel,
   getParcelCustomsInvoice,
 
   getOrders,
   getOrderById,
   putOrderStatus,
   postOrdersStatus,
+  postSend,
+  postParcelState,
   patchShipment,
   postCarrierMoney,
+  postCarrierMoneyCorrection,
   patchOrderDelivery,
   postHoldDecision,
 

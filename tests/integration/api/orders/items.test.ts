@@ -21,6 +21,8 @@ import {
   placeOrderOf,
   placeUnconfirmedOrder,
   shippingData,
+  seenItemsTotal,
+  recordSend,
 } from '../../../helpers/orders.js';
 import { lockVariantRow } from '../../../helpers/variants.js';
 
@@ -165,12 +167,7 @@ describe('the name of the item', () => {
     await rename(product.id, 'Kettle New');
     const mails = watchMail();
 
-    await app.inject({
-      method: 'PATCH',
-      url: `/api/orders/${orderId}/status`,
-      headers: withCsrf(csrf, accessCookie(admin)),
-      payload: { status: 'shipped' },
-    });
+    await recordSend(app, csrf, admin, orderId);
 
     expect(mails[0]!.text).toContain('Kettle Old');
     expect(mails[0]!.text).not.toContain('Kettle New');
@@ -186,12 +183,16 @@ describe('POST /api/orders/current/confirm and the last unit', () => {
       payload: { variantId, quantity: 1 },
     });
 
-  const confirm = (user: TestUser, orderId: number) =>
+  const confirm = async (user: TestUser, orderId: number) =>
     app.inject({
       method: 'POST',
       url: '/api/orders/current/confirm',
       headers: withCsrf(csrf, accessCookie(user)),
-      payload: { orderId, ...shippingData },
+      payload: {
+        orderId,
+        expectedItemsTotal: await seenItemsTotal(app, user, orderId),
+        ...shippingData,
+      },
     });
 
   // both buyers find the unit free; the product row is held a moment, so both get to the reserve

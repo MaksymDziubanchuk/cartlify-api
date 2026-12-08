@@ -1,6 +1,6 @@
 import { Prisma, type LegalDocumentKind as DbKind } from '@prisma/client';
 
-import { getPgMessage, prisma } from '@db/client.js';
+import { getPgMessage, tx } from '@db/client.js';
 import { ConflictError } from '@utils/errors.js';
 
 import { MAX_ID } from '@schemas/idPathParam.js';
@@ -53,6 +53,8 @@ export const legalDocumentSelect = {
   retentionNewsletterConsentDays: true,
   retentionNewsletterRecipientsDays: true,
   retentionTaxDocumentsDays: true,
+  retentionUnverifiedAccountsDays: true,
+  retentionBlockedEmailsDays: true,
 } as const;
 
 type LegalDocumentRow = Prisma.LegalDocumentGetPayload<{ select: typeof legalDocumentSelect }>;
@@ -81,7 +83,9 @@ const retentionOf = (row: LegalDocumentRow): PrivacyRetentionDto | null =>
   row.retentionRecipientDays !== null &&
   row.retentionNewsletterConsentDays !== null &&
   row.retentionNewsletterRecipientsDays !== null &&
-  row.retentionTaxDocumentsDays !== null
+  row.retentionTaxDocumentsDays !== null &&
+  row.retentionUnverifiedAccountsDays !== null &&
+  row.retentionBlockedEmailsDays !== null
     ? {
         loginAddressesDays: row.retentionLoginAddressesDays,
         guestDataDays: row.retentionGuestDataDays,
@@ -92,6 +96,8 @@ const retentionOf = (row: LegalDocumentRow): PrivacyRetentionDto | null =>
         newsletterConsentDays: row.retentionNewsletterConsentDays,
         newsletterRecipientsDays: row.retentionNewsletterRecipientsDays,
         taxDocumentsDays: row.retentionTaxDocumentsDays,
+        unverifiedAccountsDays: row.retentionUnverifiedAccountsDays,
+        blockedEmailsDays: row.retentionBlockedEmailsDays,
       }
     : null;
 
@@ -253,9 +259,7 @@ export async function recordConsents(
   } catch (err) {
     if (String(getPgMessage(err) ?? '').includes('LEGAL_DOCUMENT_NOT_CURRENT')) {
       // the transaction stopped with the refusal: the versions in force are read outside it
-      throw outdatedVersions(
-        versionsOf(await prisma.$transaction((tx) => currentConsentDocuments(tx))),
-      );
+      throw outdatedVersions(versionsOf(await tx((tx) => currentConsentDocuments(tx))));
     }
     throw err;
   }

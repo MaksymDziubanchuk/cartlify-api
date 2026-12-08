@@ -164,7 +164,14 @@ const LINK_INVALID = 'NEWSLETTER_LINK_INVALID';
 
 describe('the link of a request', () => {
   const confirm = (db: DbSession, actor: Actor | null, hash: string | null) =>
-    attemptAs<{ outcome: string; locale: string | null }>(db, actor, SQL.confirm, hash, IP, AGENT);
+    attemptAs<{ outcome: string; locale: string | null; email: string | null }>(
+      db,
+      actor,
+      SQL.confirm,
+      hash,
+      IP,
+      AGENT,
+    );
 
   it.each(ACTORS)('confirms the subscription for %s who follows it', async (_who, actor) => {
     await inRolledBackTx(async (db) => {
@@ -172,7 +179,10 @@ describe('the link of a request', () => {
       const now = await dbNow(db);
 
       const outcome = await confirm(db, actor(), LINKS.valid);
-      expect(outcome).toEqual({ ok: true, rows: [{ outcome: 'confirmed', locale: 'es' }] });
+      expect(outcome).toEqual({
+        ok: true,
+        rows: [{ outcome: 'confirmed', locale: 'es', email: emailOfLink.valid }],
+      });
 
       const [after] = await subscriptionsOf(db, emailOfLink.valid);
       // the link is spent with the state it opened: in force, no token, no deadline
@@ -221,7 +231,10 @@ describe('the link of a request', () => {
       const second = await confirm(db, GUEST(), LINKS.valid);
 
       expect(first).toMatchObject({ ok: true, rows: [{ outcome: 'confirmed' }] });
-      expect(second).toEqual({ ok: true, rows: [{ outcome: 'invalid', locale: null }] });
+      expect(second).toEqual({
+        ok: true,
+        rows: [{ outcome: 'invalid', locale: null, email: null }],
+      });
 
       const [row] = await subscriptionsOf(db, emailOfLink.valid);
       expect(await journalOf(db, row!.id)).toHaveLength(2);
@@ -233,7 +246,10 @@ describe('the link of a request', () => {
       const [before] = await subscriptionsOf(db, emailOfLink.expired);
       const outcome = await confirm(db, GUEST(), LINKS.expired);
 
-      expect(outcome).toEqual({ ok: true, rows: [{ outcome: 'invalid', locale: null }] });
+      expect(outcome).toEqual({
+        ok: true,
+        rows: [{ outcome: 'invalid', locale: null, email: null }],
+      });
       expect(await subscriptionsOf(db, emailOfLink.expired)).toEqual([before]);
       expect(await journalOf(db, before!.id)).toHaveLength(1);
     });
@@ -248,7 +264,10 @@ describe('the link of a request', () => {
   ])('is no link: %s', async (_what, hash) => {
     const outcome = await inRolledBackTx((db) => confirm(db, GUEST(), hash));
 
-    expect(outcome).toEqual({ ok: true, rows: [{ outcome: 'invalid', locale: null }] });
+    expect(outcome).toEqual({
+      ok: true,
+      rows: [{ outcome: 'invalid', locale: null, email: null }],
+    });
   });
 
   it('is found however the sender padded it: the token is trimmed', async () => {
@@ -295,7 +314,7 @@ describe('"this was not me"', () => {
       await notMe(db, GUEST(), LINKS.forNotMe);
 
       const confirmed = await callAs(db, GUEST(), SQL.confirm, LINKS.forNotMe, IP, AGENT);
-      expect(confirmed).toEqual([{ outcome: 'invalid', locale: null }]);
+      expect(confirmed).toEqual([{ outcome: 'invalid', locale: null, email: null }]);
       expect(await notMe(db, GUEST(), LINKS.forNotMe)).toEqual({
         ok: true,
         rows: [{ done: false }],

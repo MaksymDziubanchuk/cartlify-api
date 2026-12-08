@@ -236,6 +236,18 @@ describe('PATCH /api/products/:productId', () => {
     expect(res.json()).toMatchObject({ errorCode: 'PRODUCT_STOCK_NOT_ALLOWED' });
   });
 
+  // the name of a product goes into the name of every variant, the lines of the orders, the mails, the
+  // documents and the lines of the payment page: 200 signs at most
+  it('refuses a name over 200 signs', async () => {
+    const product = await newProduct();
+
+    const long = await patch(product.id, { name: 'N'.repeat(201) });
+    const fits = await patch(product.id, { name: 'N'.repeat(200) });
+
+    expect(long.statusCode).toBe(400);
+    expect(fits.statusCode).toBe(200);
+  });
+
   it('refuses an empty change and a blank name', async () => {
     const product = await newProduct();
 

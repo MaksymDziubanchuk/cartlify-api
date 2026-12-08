@@ -7,16 +7,15 @@ import { markChatThreadReadService } from '../services/markChatThreadRead.servic
 import { sendChatMessageService } from '../services/sendChatMessage.service.js';
 import type { ChatBotLogger } from '../services/bot/chatBotAi.service.js';
 import { chatWsBroadcaster } from './chatWs.broadcaster.js';
-import { chatWsConnectionManager } from './chatWs.connectionManager.js';
+import { SESSION_CLOSE_CODE, chatWsConnectionManager } from './chatWs.connectionManager.js';
 import { ChatWsParseError } from './chatWs.errors.js';
 import { parseChatWsEvent, peekChatWsEventType } from './chatWs.parser.js';
 import { limitKindOf } from './chatWs.limits.js';
-import { readActorRole } from '@db/actorRole.helper.js';
+import { readActorRole, staffTokenHolds } from '@db/actorRole.helper.js';
 import { writeCardAccess } from '../../../../plugins/personAccess.plugin.js';
 
-// the codes a socket closes with: over a limit, and a session to renew (as chatWs.controller.ts)
+// the code a socket closes with over a limit (a session to renew: SESSION_CLOSE_CODE)
 const LIMIT_CLOSE_CODE = 1008;
-const SESSION_CLOSE_CODE = 4401;
 
 const closeSocket = (socketId: string, code: number, reason: string) =>
     chatWsConnectionManager.getSocket(socketId)?.close(code, reason);
@@ -159,7 +158,11 @@ async function handleMessageSend(
 }
 
 // handle thread read
-async function handleThreadRead(socketId: string, threadId: string): Promise<void> {
+async function handleThreadRead(
+    socketId: string,
+    threadId: string,
+    upToMessageId: number | null,
+): Promise<void> {
     const context = joinedContextOf(socketId, threadId);
     if (!context) return;
 
@@ -168,6 +171,7 @@ async function handleThreadRead(socketId: string, threadId: string): Promise<voi
         actorId: context.actorId,
         actorRole: context.actorRole,
         threadId,
+        upToMessageId,
     });
 
     // broadcast read state
@@ -217,12 +221,29 @@ async function handleMessage({ socketId, raw, log }: HandleWsMessageDto): Promis
     }
 
     try {
-        // the role of an admin socket is read again before each step: root may have taken it
-        // away, the access token still names it until it runs out
-        if (context && (context.actorRole === 'ADMIN' || context.actorRole === 'ROOT')) {
-            const role = await readActorRole(Number(context.actorId));
-            if (role !== context.actorRole) {
-                closeSocket(socketId, SESSION_CLOSE_CODE, 'ROLE_CHANGED');
+        // a socket of an admin or root is checked again before each step, as each request of the
+        // staff is (staffTokenHolds): root may have taken the role away, or the session the socket
+        // was opened in was closed since (a logout of every device, a reset of the second step by
+        // root); the access token still names them until it runs out
+        const staffRole =
+            context && (context.actorRole === 'ADMIN' || context.actorRole === 'ROOT')
+                ? context.actorRole
+                : null;
+        if (context && staffRole) {
+            const holds =
+                context.sessionId !== null &&
+                (await staffTokenHolds({
+                    userId: Number(context.actorId),
+                    role: staffRole,
+                    sessionId: context.sessionId,
+                }));
+            if (!holds) {
+                const role = await readActorRole(Number(context.actorId));
+                closeSocket(
+                    socketId,
+                    SESSION_CLOSE_CODE,
+                    role === staffRole ? 'SESSION_CLOSED' : 'ROLE_CHANGED',
+                );
                 return;
             }
         }
@@ -246,7 +267,11 @@ async function handleMessage({ socketId, raw, log }: HandleWsMessageDto): Promis
                 return;
 
             case 'thread:read':
-                await handleThreadRead(socketId, event.payload.threadId);
+                await handleThreadRead(
+                    socketId,
+                    event.payload.threadId,
+                    event.payload.upToMessageId,
+                );
                 return;
 
             case 'typing:start':

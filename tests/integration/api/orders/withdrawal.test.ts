@@ -6,14 +6,20 @@ import { shopSettings } from '@config/shopSettings.js';
 
 import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
-import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
+import { getCsrf, type Csrf } from '../../../helpers/csrf.js';
 import {
   closeSessions,
   createProduct,
   createUser,
   type TestUser,
 } from '../../../helpers/factories.js';
-import { placeOrderOf } from '../../../helpers/orders.js';
+import {
+  deliverByHand,
+  parcelsSeenBy,
+  placeOrderOf,
+  recordSend,
+  stepParcel,
+} from '../../../helpers/orders.js';
 import { moveClock } from '../../../helpers/payments.js';
 
 // when a buyer may withdraw from an order, as the answers of the orders give it: deliveredAt and
@@ -24,7 +30,7 @@ import { moveClock } from '../../../helpers/payments.js';
 // the last day of the time zone of the shop: withdrawalEndsAt tells it. The days of grace of the
 // shop (WITHDRAWAL_GRACE_DAYS) are not told, they keep the button working after it. What a contract
 // in force changes is in api/legal/legal.shopwide.test.ts, the arithmetic of the end in
-// db/withdrawal.test.ts
+// db/withdrawal.shopwide.test.ts
 
 let app: FastifyInstance;
 let csrf: Csrf;
@@ -54,13 +60,15 @@ afterAll(async () => {
 let clock: ReturnType<typeof moveClock> | undefined;
 afterEach(() => clock?.restore());
 
-const setStatus = (orderId: number, status: string) =>
-  app.inject({
-    method: 'PATCH',
-    url: `/api/orders/${orderId}/status`,
-    headers: withCsrf(csrf, accessCookie(admin)),
-    payload: { status },
-  });
+// the admin records the send of the order, it follows its parcels to shipped; marks every parcel
+// delivered, it follows them to delivered; takes the delivery of the first back, shipped again
+const ship = (orderId: number, shipments?: Record<string, unknown>[]) =>
+  recordSend(app, csrf, admin, orderId, shipments);
+const deliver = (orderId: number) => deliverByHand(app, csrf, admin, orderId);
+const undeliver = async (orderId: number) => {
+  const [parcel] = await parcelsSeenBy(app, admin, orderId);
+  return stepParcel(app, csrf, admin, orderId, parcel!.id, 'sent');
+};
 
 const read = async (orderId: number, actor: TestUser) => {
   const res = await app.inject({
@@ -77,8 +85,8 @@ const orderOf = async (buyer: TestUser, stage: 'cart' | 'waiting' | 'paid') =>
 
 const deliveredOrderOf = async (buyer: TestUser) => {
   const orderId = await orderOf(buyer, 'paid');
-  expect((await setStatus(orderId, 'shipped')).statusCode).toBe(200);
-  expect((await setStatus(orderId, 'delivered')).statusCode).toBe(200);
+  expect((await ship(orderId)).statusCode).toBe(200);
+  expect((await deliver(orderId)).statusCode).toBe(200);
   return orderId;
 };
 
@@ -118,7 +126,7 @@ describe('the withdrawal in the answers of an order', () => {
   it('is open on a shipped order, which has no end of the period yet', async () => {
     const buyer = await newUser();
     const orderId = await orderOf(buyer, 'paid');
-    await setStatus(orderId, 'shipped');
+    await ship(orderId);
 
     const order = await read(orderId, buyer);
 
@@ -177,6 +185,46 @@ describe('the withdrawal in the answers of an order', () => {
     expect(after.withdrawalEndsAt).toBe(last.withdrawalEndsAt);
   });
 
+  // the period counts from the parcel that reached the buyer last, whatever parcel the admin
+  // marked last (fable-final-1, the check of the logic, 6)
+  it('counts the period of an order of two parcels from the latest delivery of them', async () => {
+    const buyer = await newUser();
+    const orderId = await placeOrderOf(
+      app,
+      csrf,
+      buyer,
+      [{ item: await createProduct({ price: 10, stock: 5 }), quantity: 2 }],
+      'paid',
+    );
+    const [item] = (await read(orderId, admin)).items as { id: number }[];
+    const box = { items: [{ orderItemId: item!.id, quantity: 1 }] };
+    const sent = await ship(orderId, [{ boxes: [box] }, { boxes: [box] }]);
+    expect(sent.statusCode).toBe(200);
+    const [first, second] = (sent.json().shipments as { id: number; shippedAt: string }[]).sort(
+      (a, b) => a.id - b.id,
+    );
+    // the second parcel reached the buyer later, the admin marks it first
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    const later = new Date(Date.now() - 100).toISOString();
+    const marked = await stepParcel(app, csrf, admin, orderId, second!.id, 'delivered', {
+      deliveredAt: later,
+    });
+    const shipped = await read(orderId, buyer);
+    const last = await stepParcel(app, csrf, admin, orderId, first!.id, 'delivered', {
+      deliveredAt: first!.shippedAt,
+    });
+    const order = await read(orderId, buyer);
+
+    expect(marked.statusCode).toBe(200);
+    expect(shipped).toMatchObject({ status: 'shipped', withdrawalOpen: true });
+    expect(shipped).not.toHaveProperty('withdrawalEndsAt');
+    expect(last.statusCode).toBe(200);
+    expect(order).toMatchObject({ status: 'delivered', deliveredAt: later });
+    expect(localDate(new Date(order.withdrawalEndsAt))).toBe(
+      plusDays(localDate(new Date(later)), 14),
+    );
+  });
+
   it('is open for a long time: the period is more than two weeks', async () => {
     const buyer = await newUser();
     const orderId = await deliveredOrderOf(buyer);
@@ -191,9 +239,9 @@ describe('the withdrawal in the answers of an order', () => {
     const buyer = await newUser();
     const orderId = await deliveredOrderOf(buyer);
 
-    expect((await setStatus(orderId, 'shipped')).statusCode).toBe(200);
+    expect((await undeliver(orderId)).statusCode).toBe(200);
     const back = await read(orderId, buyer);
-    expect((await setStatus(orderId, 'delivered')).statusCode).toBe(200);
+    expect((await deliver(orderId)).statusCode).toBe(200);
     const again = await read(orderId, buyer);
 
     expect(back).toMatchObject({ status: 'shipped', withdrawalOpen: true });
@@ -206,9 +254,9 @@ describe('the withdrawal in the answers of an order', () => {
   it('gives the admin the same, in the order, in the list and in the answer of a step', async () => {
     const buyer = await newUser();
     const orderId = await orderOf(buyer, 'paid');
-    await setStatus(orderId, 'shipped');
+    await ship(orderId);
 
-    const step = await setStatus(orderId, 'delivered');
+    const step = await deliver(orderId);
     const own = await read(orderId, admin);
     const list = await app.inject({
       method: 'GET',

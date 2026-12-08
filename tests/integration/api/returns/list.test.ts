@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/glob
 import { encodeCursor } from '@helpers/codeCursor.js';
 
 import { accessCookie } from '../../../helpers/actors.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import {
@@ -165,8 +166,11 @@ const newBuyer = async (opts: Parameters<typeof createUser>[0] = {}) => {
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
-  admin = await newBuyer({ role: 'ADMIN' });
+  admin = await newBuyer({ role: 'ADMIN', money: false });
   root = await newBuyer({ role: 'ROOT' });
+  // the sums of the list are for an admin with the right of the money (the one without it:
+  // api/admin/financeAccess.test.ts)
+  await giveMoneyRight(root.id, admin.id);
   buyer = await newBuyer({ name: 'Anna Koval', email: `anna.${tag}@example.com` });
 
   product = await createProduct({ price: 10, stock: 100 });
@@ -988,6 +992,9 @@ describe('the periods', () => {
 describe('the filters of days, with the clock moved', () => {
   const ALL = [...KEYS].sort();
 
+  // the statement of the form without the code nobody accepted (J) has no days yet: its person is
+  // told to send nothing until an admin accepts it, its days start then (decision 4 of the check of
+  // the logic)
   it('takes the statements stated more than so many days ago (olderThanDays)', async () => {
     expect(await setOf({ olderThanDays: 2 })).toEqual([]);
 
@@ -996,7 +1003,7 @@ describe('the filters of days, with the clock moved', () => {
     clock.restore();
 
     clock = moveClock(2 * DAY + HOUR);
-    expect(await setOf({ olderThanDays: 2 })).toEqual(ALL);
+    expect(await setOf({ olderThanDays: 2 })).toEqual(ALL.filter((key) => key !== 'J'));
     expect(await setOf({ olderThanDays: 3 })).toEqual([]);
   });
 
@@ -1116,10 +1123,10 @@ describe('the filters of days, with the clock moved', () => {
     expect(await setOf({ olderThanDays: 20, goods: 'waiting_no_proof', state: 'open' })).toEqual([
       'A',
       'B',
-      'J',
       'K',
     ]);
-    expect(await setOf({ olderThanDays: 20, source: 'form_manual' })).toEqual(['J']);
+    // the statement without the code nobody accepted has no days
+    expect(await setOf({ olderThanDays: 20, source: 'form_manual' })).toEqual([]);
   });
 });
 

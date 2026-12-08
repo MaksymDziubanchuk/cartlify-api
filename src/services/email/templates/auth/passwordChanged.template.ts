@@ -3,6 +3,7 @@ import { shopSettings } from '@config/shopSettings.js';
 import { greetingOf } from '@services/email/greeting.js';
 import { renderTemplate } from '@services/email/renderTemplate.js';
 import { sellerLineOf } from '@services/email/seller.js';
+import { mailMoment } from '../mailTime.js';
 
 export type PasswordChangedTemplateArgs = {
   loginUrl: string;
@@ -13,9 +14,6 @@ export type PasswordChangedTemplateArgs = {
   // the language of the mail (mailLocaleOf, src/helpers/locale.ts)
   locale: string;
 };
-
-// "2026-10-23 09:05 UTC"
-const utcMinute = (date: Date) => `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
 // the mail itself is passwordChanged.html and passwordChanged.txt next to this file
 export function buildPasswordChangedTemplate(args: PasswordChangedTemplateArgs): {
@@ -29,7 +27,7 @@ export function buildPasswordChangedTemplate(args: PasswordChangedTemplateArgs):
 
   if (!loginUrl) throw new Error('LOGIN_URL_REQUIRED');
 
-  const changedAt = utcMinute(args.changedAt);
+  const changedAt = mailMoment(args.changedAt, locale);
 
   const values = {
     lang: locale,

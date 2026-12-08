@@ -15,7 +15,7 @@ import {
 } from '../../../helpers/factories.js';
 import { moveClock } from '../../../helpers/payments.js';
 import { priceRowOf } from '../../../helpers/variants.js';
-import { inOwnerTx } from '../../../helpers/ownerDb.js';
+import { inOwnerTx, inRoleTx, inSuperuserTx } from '../../../helpers/ownerDb.js';
 
 // a sale names the lowest price of the 30 days before it (salePriorPrice): the price the variant
 // sold at, a sale price of that time too, read from the log of prices of the variant (each variant
@@ -214,6 +214,51 @@ describe('the lowest price of the 30 days before a sale', () => {
       headers: { cookie: accessCookie(admin) },
     });
     expect(admins.json().variant).toMatchObject({ salePrice: 15, salePriorPrice: 20 });
+  });
+
+  // the term of the log of prices (cleanup_price_change_log) never takes what this price needs:
+  // a price of the 30 days stays after a term shorter than them
+  it('keeps a price of the 30 days after a term of the log of prices shorter than them', async () => {
+    const product = await createProduct({ price: 100 });
+    await setPrice(product.id, product.variantId, 70);
+    await setPrice(product.id, product.variantId, 120);
+    // the two changes were made 20 and 10 days ago
+    await inRoleTx(
+      'postgres',
+      (db) =>
+        db.rows(
+          `update cartlify.product_price_change_logs
+           set "createdAt" = "createdAt" - case "newPrice" when 70 then interval '20 days'
+                                                           else interval '10 days' end
+           where "variantId" = $1 and "newPrice" in (70, 120)`,
+          product.variantId,
+        ),
+      { commit: true },
+    );
+    // the term of a week runs as the system; what it takes of this variant goes for good
+    const gone = await inSuperuserTx(async (db) => {
+      const idsOf = async () =>
+        (
+          await db.rows<{ id: number }>(
+            'select id from cartlify.product_price_change_logs where "variantId" = $1',
+            product.variantId,
+          )
+        ).map((row) => row.id);
+      const before = await idsOf();
+      await db.as({ role: 'ADMIN' });
+      await db.rows('select cartlify.cleanup_price_change_log(7) as removed');
+      const after = await idsOf();
+      return before.filter((id) => !after.includes(id));
+    });
+    await inOwnerTx(
+      (db) =>
+        db.rows('delete from cartlify.product_price_change_logs where id = any($1::int[])', gone),
+      { commit: true },
+    );
+
+    const res = await patchSale(product.id, { percent: 10, endsAt: inMs(DAY) });
+
+    expect(priorOf(res)).toMatchObject({ price: 120, salePrice: 108, salePriorPrice: 70 });
   });
 });
 

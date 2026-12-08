@@ -31,7 +31,7 @@ const products: TestProduct[] = [];
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
-  admin = await createUser({ role: 'ADMIN' });
+  admin = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
   userIds.push(admin.id, root.id);
 });
@@ -57,10 +57,11 @@ async function sentOrder() {
   products.push(product);
   const { orderId } = await placePaidOrder(app, csrf, buyer, product, { quantity: 1 });
   const shipped = await send(
-    'PATCH',
-    `/api/orders/${orderId}/status`,
-    { status: 'shipped', shipments: [{ carrier: 'DHL', cost: 6 }] },
-    admin,
+    'POST',
+    `/api/orders/${orderId}/shipments`,
+    { shipments: [{ carrier: 'DHL', cost: 6 }] },
+    // the cost of a send is a sum: root writes it (CLAUDE.md, the right of the money, 2)
+    root,
   );
   expect(shipped.statusCode).toBe(200);
   const [shipment] = shipped.json().shipments as { id: number }[];
@@ -119,6 +120,27 @@ describe('money a carrier paid for a send', () => {
     expect(audit).toEqual([{ actorId: root.id }]);
   });
 
+  // a double click writes the money once; other money of the same send is a line of its own
+  it('refuses the same money of a send twice and takes other money of it', async () => {
+    const order = await sentOrder();
+    const at = await dbNow();
+
+    const first = await carrierMoney(order.orderId, order.shipmentId, { at });
+    const again = await carrierMoney(order.orderId, order.shipmentId, { at });
+    const other = await carrierMoney(order.orderId, order.shipmentId, { at, amount: 5 });
+
+    expect(first.statusCode).toBe(200);
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({ errorCode: 'MONEY_RECEIVED_REPEATED' });
+    expect(other.statusCode).toBe(200);
+    const lines = await asAdmin((tx) =>
+      tx.moneyLog.count({
+        where: { orderShipmentId: order.shipmentId, event: 'money.received' },
+      }),
+    );
+    expect(lines).toBe(2);
+  });
+
   it('refuses a send of another order, an admin without the right, and a sum of nothing', async () => {
     const order = await sentOrder();
     const other = await sentOrder();
@@ -138,5 +160,34 @@ describe('money a carrier paid for a send', () => {
     expect(zero.json()).toMatchObject({ errorCode: 'VALIDATION_ERROR' });
     expect(future.statusCode).toBe(400);
     expect(future.json()).toMatchObject({ errorCode: 'MONEY_RECEIVED_AT_INVALID' });
+  });
+});
+
+// a sum written wrong (decision 18 of the check of the logic): its correction names the line and
+// is no cost of the send
+describe('POST /api/orders/:orderId/carrier-money/:moneyLogId/correction', () => {
+  it('corrects what the carrier paid with a line of the difference, and the cost of the send stays', async () => {
+    const order = await sentOrder();
+    const first = await carrierMoney(order.orderId, order.shipmentId);
+    const line = (first.json().money as { id: number; event: string }[]).find(
+      (one) => one.event === 'money.received',
+    )!;
+
+    const res = await send(
+      'POST',
+      `/api/orders/${order.orderId}/carrier-money/${line.id}/correction`,
+      { amount: 20, note: 'The carrier paid 20.' },
+      root,
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().shipments).toEqual([
+      expect.objectContaining({ id: order.shipmentId, cost: 6 }),
+    ]);
+    expect(res.json().money).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ event: 'money.correction', purpose: 'shipping', amount: -5 }),
+      ]),
+    );
   });
 });

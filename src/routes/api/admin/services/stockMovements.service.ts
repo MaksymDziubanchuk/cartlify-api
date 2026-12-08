@@ -2,8 +2,10 @@ import { Prisma } from '@prisma/client';
 
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
+import { seesShopMoney } from '@db/moneyManager.helper.js';
 import { decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
 import { decimalToNumber } from '@helpers/safeNormalizer.js';
+import { actorOf } from '@helpers/rootHidden.js';
 import { textInSql } from '@helpers/texts.js';
 import { shopCurrency } from '@providers/payments/index.js';
 import { BadRequestError } from '@utils/errors.js';
@@ -165,12 +167,16 @@ const MOVEMENTS = Prisma.sql`
         when 'stock.sale' then 'sale'
         when 'stock.return' then 'return'
         when 'stock.return_write_off' then 'returnWriteOff'
+        when 'stock.return_undo' then 'returnUndo'
+        when 'stock.batch_correct' then 'batchCorrection'
       end as kind,
       l."createdAt" as at,
       case l.event
         when 'stock.sale' then 1
         when 'stock.return' then 2
         when 'stock.return_write_off' then 3
+        when 'stock.return_undo' then 4
+        when 'stock.batch_correct' then 5
         else 0
       end as rank,
       l.id as a,
@@ -186,16 +192,23 @@ const MOVEMENTS = Prisma.sql`
       ${metaText('document')} as document,
       ${metaText('note')} as note,
       case
-        when l.event in ('stock.delivery', 'stock.write_off', 'stock.return', 'stock.return_write_off')
+        when l.event in (
+          'stock.delivery', 'stock.write_off', 'stock.return', 'stock.return_write_off', 'stock.return_undo',
+          'stock.batch_correct'
+        )
           then l."actorId"
       end as "actorId",
       case
-        when l.event in ('stock.delivery', 'stock.write_off', 'stock.return', 'stock.return_write_off')
+        when l.event in (
+          'stock.delivery', 'stock.write_off', 'stock.return', 'stock.return_write_off', 'stock.return_undo',
+          'stock.batch_correct'
+        )
           then l."actorRole"::text
       end as "actorRole"
     from cartlify.stock_log as l
     where l.event in (
-      'stock.delivery', 'stock.write_off', 'stock.sale', 'stock.return', 'stock.return_write_off'
+      'stock.delivery', 'stock.write_off', 'stock.sale', 'stock.return', 'stock.return_write_off',
+      'stock.return_undo', 'stock.batch_correct'
     )
   )
 `;
@@ -233,7 +246,10 @@ function afterCursor(cursor: Cursor | null, sortOrder: AdminReportSortOrder): Pr
 }
 
 // a delivery and a return bring units in, a write-off, a sale and a return write-off take them out
-const SIGNED = Prisma.raw(`case when m.kind in ('delivery', 'return') then 1 else -1 end`);
+// a correction of a batch moves no units, and the value of its new cost less the old one
+const SIGNED = Prisma.raw(
+  `case when m.kind in ('delivery', 'return', 'batchCorrection') then 1 else -1 end`,
+);
 
 const toBatch = (line: MovementRow['batches'][number]): AdminStockMovementBatchDto => ({
   batchId: line.batchId,
@@ -263,12 +279,16 @@ const toItem = (row: MovementRow): AdminStockMovementDto => ({
   supplier: row.supplier,
   document: row.document,
   note: row.note,
-  actor: row.actorId === null ? null : { id: row.actorId as UserId, role: row.actorRole as Role },
+  actor: row.actorId === null ? null : actorOf(row.actorId, row.actorRole as Role),
 });
 
 export async function listStockMovements(
   args: StockMovementsArgs,
 ): Promise<GetAdminStockMovementsResponseDto> {
+  // what the goods cost the shop is money of the shop: an admin without the right of the money
+  // gets the movements without it
+  const money = await seesShopMoney({ actorId: Number(args.actorId), actorRole: args.actorRole });
+
   const cursor = args.cursor ? readCursor(args.cursor, args.sortOrder) : null;
   const where = filtersOf(args);
   const dir = Prisma.raw(args.sortOrder === 'desc' ? 'desc' : 'asc');
@@ -326,7 +346,16 @@ export async function listStockMovements(
 
   return {
     currency: shopCurrency(),
-    items: pageRows.map(toItem),
+    items: pageRows.map((row) => {
+      const item = toItem(row);
+      return money
+        ? item
+        : {
+            ...item,
+            value: null,
+            batches: item.batches.map((batch) => ({ ...batch, unitCost: null })),
+          };
+    }),
     limit: args.limit,
     nextCursor:
       hasNext && last

@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { sendOrderMoveMails } from './helpers/orderMoveMails.helper.js';
 
 import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
@@ -8,7 +9,10 @@ import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { returnLogIds, takeReturnSteps, writeReturnAuditLog } from '@db/returnLog.helper.js';
 import { failureOf } from '@helpers/failureOf.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
-import { returnErrorOf } from '@routes/api/returns/services/helpers/returnErrors.helper.js';
+import {
+  nothingToSendNow,
+  returnErrorOf,
+} from '@routes/api/returns/services/helpers/returnErrors.helper.js';
 import { sendReturnByShopEmail } from '@routes/api/returns/services/helpers/sendReturnByShopEmail.helper.js';
 import { sendWaitingStatements } from '@routes/api/payments/services/helpers/statementsByThemselves.helper.js';
 import { giveMoneyBack } from '@routes/api/returns/services/refundReturn.service.js';
@@ -73,11 +77,7 @@ const restOfOrderSql = (orderId: number) => Prisma.sql`
     '[]'::jsonb
   ) as items
   from cartlify.order_items as oi
-  cross join lateral (
-    select coalesce(sum(i.quantity), 0)::int as taken
-    from cartlify.return_items as i
-    where i."orderItemId" = oi.id and i.money <> 'refused'::cartlify."ReturnMoney"
-  ) as t
+  cross join lateral (select cartlify.item_units_stated(oi.id) as taken) as t
   where oi."orderId" = ${orderId}::int and oi.quantity > t.taken
 `;
 
@@ -149,12 +149,20 @@ export async function decideOrderHold(
     try {
       await giveMoneyBack({ returnId, actor: { id: actorId, role: actorRole }, log });
     } catch (err) {
-      log.error({ ...failureOf(err), returnId }, 'return refund was not started');
+      // nothing to send now (a dispute, money that waits for root) is no failure
+      log[nothingToSendNow(err) ? 'info' : 'error'](
+        { ...failureOf(err), returnId },
+        'return refund was not started',
+      );
     }
   }
 
   // the statements of the order whose money goes by itself waited for the decision: they go on
   await sendWaitingStatements(orderId, log, { id: Number(actorId), role: actorRole });
+
+  // nothing holds the order any more: it followed the parcels the carrier took meanwhile, and its
+  // buyer is told (orderMoveMails.helper.ts)
+  await sendOrderMoveMails(orderId, log);
 
   return findById({ actorId, actorRole, orderId });
 }

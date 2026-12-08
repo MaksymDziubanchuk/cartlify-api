@@ -1,5 +1,5 @@
 import { shopSettings } from '@config/shopSettings.js';
-import { normalizePostalCode } from '@config/deliveryCountries.js';
+import { inSpecialTerritory, normalizePostalCode } from '@config/deliveryCountries.js';
 import { methodGoesTo, shopZoneOf } from '@helpers/deliveryPrice.js';
 import type { DeliveryMethodName } from '@config/deliveryMethods.js';
 import { freeUnits } from '@db/expiredStock.helper.js';
@@ -112,6 +112,13 @@ export function buildAddressData(address: NonNullable<ConfirmDeliveryBodyDto['ad
 
   const postalCode = normalizePostalCode(address.country, address.postalCode);
   if (postalCode === null) throw new BadRequestError('DELIVERY_POSTAL_CODE_INVALID');
+  // a territory with another tax and other customs within the code of the country
+  if (inSpecialTerritory(address.country, postalCode)) {
+    throw new BadRequestError('DELIVERY_REGION_NOT_SERVED', {
+      country: address.country,
+      postalCode,
+    });
+  }
 
   const city = address.city.trim();
   if (!LETTER.test(city)) throw new BadRequestError('DELIVERY_CITY_INVALID');

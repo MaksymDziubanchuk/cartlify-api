@@ -7,6 +7,7 @@ import {
   logVariant,
   normalizeFindProductByIdInput,
 } from './helpers/index.js';
+import { waitingOrderIdsOf } from './helpers/waitingOrders.helper.js';
 
 import type { DeleteVariantDto, DeleteVariantResponseDto } from 'types/dto/variants.dto.js';
 
@@ -54,7 +55,11 @@ export async function deleteVariant(dto: DeleteVariantDto): Promise<DeleteVarian
         changes: [{ field: 'deletedAt', old: null, new: deletedAt }],
       });
 
-      return { id: after.id, deletedAt };
+      return {
+        id: after.id,
+        deletedAt,
+        waitingOrderIds: await waitingOrderIdsOf(tx, { variantId }),
+      };
     },
     knownVariantDbError,
   );

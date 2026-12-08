@@ -2,9 +2,11 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 
 import { accessCookie } from '../../../helpers/actors.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { closeChatSockets, openChatSocket } from '../../../helpers/chatSocket.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
+import { asAdmin } from '../../../helpers/db.js';
 import {
   closeSessions,
   createChatThread,
@@ -91,10 +93,14 @@ describe('the access log', () => {
     const buyer = await newUser();
     const chat = await createChatThread(buyer.id);
 
+    const [shown] = await asAdmin((tx) =>
+      tx.chatMessage.findMany({ where: { threadId: chat.id }, orderBy: { id: 'desc' }, take: 1 }),
+    );
     const res = await app.inject({
       method: 'POST',
       url: `/api/chat/admin/threads/${chat.id}/read`,
       headers: withCsrf(csrf, accessCookie(admin)),
+      payload: { upToMessageId: shown!.id },
     });
     expect(res.statusCode).toBe(200);
 
@@ -128,6 +134,8 @@ describe('the access log', () => {
   // statement and of a chat
   it('finds the buyer in the lists and the cards of the orders, the returns, the money and the chats', async () => {
     const admin = await newUser({ role: 'ADMIN' });
+    // the list of the refunds is of the finances: an admin with the right of the money reads it
+    await giveMoneyRight(root.id, admin.id);
     const buyer = await newUser();
     const product = await createProduct({ price: 9, stock: 2 });
     const orderId = await placeOrder(app, csrf, buyer, product, 'shipped', 1);

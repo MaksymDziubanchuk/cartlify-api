@@ -4,6 +4,7 @@ import { moneyFormat } from '@helpers/money.js';
 import { greetingOf } from '@services/email/greeting.js';
 import { renderTemplate } from '@services/email/renderTemplate.js';
 import { sellerLineOf } from '@services/email/seller.js';
+import { mailZoneOf } from '../mailTime.js';
 
 export type ReturnByShopItem = { name: string; quantity: number };
 
@@ -31,6 +32,9 @@ export type ReturnByShopTemplateArgs = {
   shippingPaidBy?: 'buyer' | 'shop' | null;
   // the words of the admin
   description?: string | null;
+  // the goods came back to the shelf at once (the order was not sent): nothing to send back, the
+  // money follows
+  beforeShipment?: boolean;
   // the moment the statement states
   statedAt: Date;
   // where the buyer writes with a question: the address the shop answers from
@@ -62,7 +66,7 @@ export function buildReturnByShopTemplate(args: ReturnByShopTemplateArgs): {
   if (!args.items?.length) throw new Error('ORDER_ITEMS_REQUIRED');
 
   // the time in the time zone of the shop, which the mail names
-  const zone = args.timeZone || 'UTC';
+  const zone = mailZoneOf(args.timeZone);
   const dateLocale = locale === 'en' ? 'en-GB' : locale;
   const statedAt = `${new Intl.DateTimeFormat(dateLocale, {
     dateStyle: 'long',
@@ -79,7 +83,7 @@ export function buildReturnByShopTemplate(args: ReturnByShopTemplateArgs): {
 
   // what comes next: the money for goods the buyer does not have, or the goods first
   const amount = moneyFormat(locale, args.currency).format(Number(args.amount));
-  const moneyFollows = MONEY_FOLLOWS.includes(args.reason ?? '');
+  const moneyFollows = args.beforeShipment === true || MONEY_FOLLOWS.includes(args.reason ?? '');
   const address = args.returnAddress?.trim() || '';
 
   const values = {

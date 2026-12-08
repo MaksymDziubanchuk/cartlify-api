@@ -50,7 +50,7 @@ afterAll(async () => {
 });
 
 type Thread = { id: string; type: string; status: string };
-type Message = { senderType: string; content: string };
+type Message = { id: number; senderType: string; content: string };
 
 // the model hands the chat over when the customer asks for a person
 const handsOverOnRequest = () =>
@@ -80,8 +80,16 @@ describe('the help of the chat', () => {
     expect((opened.json().messages as Message[]).map(({ content }) => content)).toContain(
       'Order 5, the glass is cracked',
     );
-    const read = await j.post(admin.admin, `/api/chat/admin/threads/${chat.threadId}/read`);
-    expect(read.json().thread).toMatchObject({ unreadCount: 0, adminRequestedAt: null });
+    // the page read the chat up to the last message it shows
+    const shown = (opened.json().messages as Message[]).at(-1)!;
+    const read = await j.post(admin.admin, `/api/chat/admin/threads/${chat.threadId}/read`, {
+      upToMessageId: shown.id,
+    });
+    // read, not answered: the chat still waits for an admin
+    expect(read.json().thread).toMatchObject({
+      unreadCount: 0,
+      adminRequestedAt: expect.any(String),
+    });
     await admin.socket.join(chat.threadId);
     admin.socket.send({
       type: 'message:send',

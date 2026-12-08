@@ -3,6 +3,7 @@ import type { FastifySchema } from 'fastify';
 import { openApiSecurity } from '@config/openapi.js';
 import { withOpenApiSecurity } from '@helpers/withOpenApiSecurity.js';
 import { withOpenApiTag } from '@helpers/withOpenApiTag.js';
+import { MAX_ID, idPathParam } from '@schemas/idPathParam.js';
 
 const orderProductExample = {
   id: 10,
@@ -161,6 +162,7 @@ const confirmCurrentOrderBodyExample = {
     },
     note: 'Leave near the door.',
   },
+  expectedItemsTotal: 49.98,
   expectedDeliveryPrice: 4.99,
 };
 
@@ -169,6 +171,7 @@ const orderIdParamsExample = {
 };
 
 const updateOrderStatusBodyExample = {
+  from: 'paid',
   status: 'shipped',
 };
 
@@ -391,7 +394,7 @@ const postCurrentConfirmSchema = {
     'The `delivery` says where and to whom the order goes: the method the shop has enabled (`manual`: the shop sends it to an address; `pickup`: the buyer collects it at the shop; `carrier`: a carrier of the delivery provider, `carrier` names the line of POST /api/orders/current/delivery-options picked; GET /api/delivery/methods lists them), the recipient and, for `manual` and `carrier`, the address (a country of a zone of the shop, the postal code in the form of its country, the city, the street, the house, the apartment if there is one). A buyer is a person, not a company. It is whole when sent and replaces what the order has; an order that lost its reservation (`unconfirmed`) keeps it, so confirming it again needs only `orderId`. A confirmation that fails stores nothing. ' +
     'A page can take the first name and the phone from the profile, the last name is asked from the person, and the cart offers the delivery of the last order (`deliverySuggestion`) to start from. `note` is optional. After the confirmation the order keeps the delivery as it is. ' +
     'The confirmation fixes the price of the delivery: for `manual` the price of the zone of the country, for `carrier` the price the delivery provider gives now, both free from the `freeFrom` of the zone, nothing for `pickup`; `total` is the items and that price. `expectedDeliveryPrice` (required) is the price the page showed: another price now refuses the confirmation (`DELIVERY_PRICE_CHANGED`), the page shows the price now and the buyer confirms again. ' +
-    'When an item price differs from the current price of its variant, the order is not confirmed and `ORDER_PRICES_CHANGED` is returned: reload the order to get fresh prices and confirm again.',
+    'The read of an order keeps nothing: the cart shows the prices of now and loses the items a buyer does not see only in the answer. The confirmation brings the order there itself and compares the sum of its items with `expectedItemsTotal` (required, `itemsTotal` the page showed): another sum is `ORDER_PRICES_CHANGED` and nothing is confirmed, read the order again and confirm again.',
 
   body: {
     $ref: 'ordersCurrentConfirmBodySchema#',
@@ -416,6 +419,7 @@ const postCurrentConfirmSchema = {
         '`DELIVERY_COUNTRY_NOT_ALLOWED`: the country is in no zone of the shop, or in a zone the manual delivery does not go to, `details.country`. ' +
         '`DELIVERY_CUSTOMS_DATA_MISSING`: the country is not free of customs and a product of the order has no customs code or country of origin, `details.products` `[{ productId, name }]`. ' +
         '`DELIVERY_POSTAL_CODE_INVALID`: not a postal code of that country (a typo, a code of another country). ' +
+        '`DELIVERY_REGION_NOT_SERVED`: the address is in a territory of another tax and other customs within the code of its country (the Canary Islands, Ceuta, Melilla, the overseas parts of France, Jersey, Guernsey, the Isle of Man, Northern Ireland and more, docs/delivery.md), `details.country`, `details.postalCode`. ' +
         '`DELIVERY_CITY_INVALID`, `DELIVERY_STREET_INVALID`: no letter in it. `DELIVERY_HOUSE_INVALID`: a house of only spaces. ' +
         '`ORDER_ITEMS_REQUIRED`: the order is empty. ' +
         '`ORDER_TOTAL_BELOW_MINIMUM`: the total, the items at the prices of the tax rule of the country and the delivery, is below the smallest payment any payment provider takes, nothing is reserved; `details` has the smallest total (`minimum`) and its `currency`. ' +
@@ -427,7 +431,8 @@ const postCurrentConfirmSchema = {
       $ref: 'errorResponseSchema#',
     },
     403: {
-      description: 'The authenticated user is not allowed to confirm this order.',
+      description:
+        'The authenticated user is not allowed to confirm this order; `ACCOUNT_BLOCKED`: root blocked the account, it places no new order.',
       $ref: 'errorResponseSchema#',
     },
     404: {
@@ -441,13 +446,16 @@ const postCurrentConfirmSchema = {
         '`ORDER_ITEMS_UNAVAILABLE`: some items cannot be confirmed, `details.items` names each: ' +
         '`{ itemId, variantId, reason: deleted | out_of_stock, available, requested }` (deleted: the variant is not for sale any more, taken out of sale, its product removed or without a picture); the owner removes or changes them and confirms again. ' +
         'The same code names the items when another buyer took the last free units at the same moment. ' +
-        '`ORDER_PRICES_CHANGED`: the price of an item is not the price its variant sells at now, `details.items` names them `[{ itemId, variantId, unitPrice, price }]` (`price` is the one now); reload the order and confirm again. ' +
+        '`ORDER_PRICES_CHANGED`: the sum of the items now (`details.itemsTotal`) is not `expectedItemsTotal` (a price changed, an item a buyer does not see went), or a price changed while the confirmation ran; `details.items` names the items whose price changed `[{ itemId, variantId, unitPrice, price }]` (`price` is the one now); read the order again and confirm again. ' +
         '`DELIVERY_PRICE_CHANGED`: the price of the delivery the page showed (`expectedDeliveryPrice`) is not the price now (for a carrier: the price the delivery provider gives now for the cart), `details.price` is the price now; the page shows it and the buyer confirms again. `ORDER_ALREADY_CONFIRMED`: the order is confirmed already, it waits for its payment or is paid, shipped, delivered or cancelled. ' +
         '`DELIVERY_SERVICE_UNAVAILABLE`: the carrier picked is not among the prices of the delivery provider for the cart and the address now; the page asks the prices again. ' +
         '`TAX_SALES_STOPPED`: the delivery to the country is not available now (the sales there passed the threshold of the tax of a country where the shop is not registered; root is told). ' +
+        '`TAX_RATE_MISSING`: the record of the tax of `details.country` has no rate in force now for an item or the delivery (a rate that holds later only, the rates of the groups only): no tax is taken as 0, root completes the record. ' +
         '`TAX_PARCEL_LIMIT`: the parcel is within the limit of a country where the shop is not registered for its tax: an order above `details.limit` (`currency`, with the delivery or without, `withDelivery`, with the tax or without, `withVat`) can go, the buyer paying the tax on receipt (docs/taxes.md). ' +
         '`ORDER_ITEMS_NOT_DELIVERABLE`: a carrier and a variant without its weight or sizes, `details.items` `[{ itemId, variantId }]`; the owner takes them out or picks another way. ' +
         '`ORDER_STATUS_NOT_ALLOWED`: the order is not a cart nor an unconfirmed order. ' +
+        '`SHOP_VAT_CHANGE_PENDING`: the shop changes whether it takes the tax in its own country and the change waits for the orders that wait for their payment (their tax was fixed by the rule in force): nothing is reserved; the order is confirmed once the change took effect (the server checks every minute). ' +
+        '`ORDER_WAITING_LIMIT`: the buyer has `details.limit` orders that wait for their payment already (LIMIT_WAITING_ORDERS_PER_USER), nothing is reserved; once one of them is paid, its payment cancelled (POST /api/orders/{orderId}/cancel-payment) or its reservation over, the order is confirmed. ' +
         '`LEGAL_ACCEPTANCE_REQUIRED`: the customer did not accept a version in force of the terms ' +
         'or of the contract; `details.kinds` the kinds missing, `details.current` the versions in ' +
         'force `{ id, kind, version, title }`: the page shows a checkbox for each, opens its text ' +
@@ -565,6 +573,7 @@ const postDeliveryOptionsSchema = {
       description:
         'Invalid request. `VALIDATION_ERROR`: a part of the address breaks the schema. ' +
         '`DELIVERY_COUNTRY_NOT_ALLOWED`: the country is in no zone of the shop, `details.country`. ' +
+        '`DELIVERY_REGION_NOT_SERVED`: the address is in a territory of another tax and other customs within the code of its country (the Canary Islands, Ceuta, Melilla, the overseas parts of France, Jersey, Guernsey, the Isle of Man, Northern Ireland and more, docs/delivery.md), `details.country`, `details.postalCode`. ' +
         '`DELIVERY_POSTAL_CODE_INVALID`, `DELIVERY_CITY_INVALID`, `DELIVERY_STREET_INVALID`, ' +
         '`DELIVERY_HOUSE_INVALID`: a part of the address is not what it should be. ' +
         '`ORDER_ITEMS_REQUIRED`: there is no cart, or it is empty. ' +
@@ -670,8 +679,10 @@ const postParcelsSchema = {
     'number of the order and its place, and a repeat finds a parcel the provider made before an ' +
     'answer got lost; two admins never make them twice (PARCELS_BEING_MADE while one does). When ' +
     'one of several parcels is not made, the ones made stay and `failed` says which and why; a ' +
-    'new request makes the rest. The order becomes shipped once the carrier took every parcel (its ' +
-    'events), or by hand (PATCH /api/orders/{orderId}/status). Admin and root only.',
+    'new request makes the rest. The order follows its parcels: shipped once the carrier took the ' +
+    'first (its events), delivered once all are delivered (its events, or an admin for a parcel the ' +
+    'carrier says nothing more of: POST /api/orders/{orderId}/shipments/{shipmentId}/state). Admin ' +
+    'and root only.',
   params: orderIdOnlyParams,
   body: { $ref: 'ordersParcelsBodySchema#' },
   response: {
@@ -682,8 +693,8 @@ const postParcelsSchema = {
         'hold every unit left, no more and no less, `details.items` `[{ orderItemId, units, packed }]`. ' +
         '`SHIPMENT_BOX_SIZES_INVALID`: a box with some of its sizes. `PARCEL_BOX_SIZES_REQUIRED`: a ' +
         'box without its weight and sizes (a carrier needs them). `DELIVERY_CUSTOMS_DATA_MISSING`: ' +
-        'the order goes to a country with customs and a product has no customs code or country of ' +
-        'origin, `details.products` `[{ productId, name }]`.',
+        'the order goes to a country with customs and a product has no customs code, country of ' +
+        'origin or weight of a unit, `details.products` `[{ productId, name }]`.',
       $ref: 'errorResponseSchema#',
     },
     401: { description: 'Authentication is required.', $ref: 'errorResponseSchema#' },
@@ -757,6 +768,7 @@ const postParcelsVoidSchema = {
       shipmentId: {
         type: 'integer',
         minimum: 1,
+        maximum: MAX_ID,
         description: 'The one parcel to void; without it every parcel only made.',
       },
     },
@@ -800,6 +812,162 @@ const postParcelVoidConfirmationSchema = {
       $ref: 'errorResponseSchema#',
     },
     500: { description: 'Unexpected server error.', $ref: 'errorResponseSchema#' },
+  },
+} satisfies FastifySchema;
+
+const postUnkeptParcelConfirmationSchema = {
+  operationId: 'confirmUnkeptParcel',
+  summary: 'Confirm a label the shop could not keep was cancelled in the dashboard of its carrier',
+  description:
+    'A label the delivery provider made that the shop could not keep (the order changed while it ' +
+    'was made) and whose carrier cannot be asked to void it (unkeptParcels of the order): the ' +
+    'admin cancelled it in the dashboard of the carrier, the order forgets it and the alert ' +
+    'parcels_void_pending lets the order go. Admin and root only.',
+  params: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      orderId: idPathParam('the order'),
+      parcelId: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 100,
+        pattern: '^[A-Za-z0-9_.:-]+$',
+        description: 'The number of the parcel at the provider (unkeptParcels[].parcelId).',
+      },
+    },
+    required: ['orderId', 'parcelId'],
+  },
+  response: {
+    200: { description: 'The order as the admin sees it.', $ref: 'ordersOrderResponseSchema#' },
+    401: { description: 'Authentication is required.', $ref: 'errorResponseSchema#' },
+    403: { description: 'Admin and root only.', $ref: 'errorResponseSchema#' },
+    404: {
+      description:
+        '`ORDER_UNKEPT_PARCEL_NOT_FOUND`: the order keeps no label not kept of this number.',
+      $ref: 'errorResponseSchema#',
+    },
+    500: { description: 'Unexpected server error.', $ref: 'errorResponseSchema#' },
+  },
+} satisfies FastifySchema;
+
+const getBouncedMailsSchema = {
+  operationId: 'listBouncedMails',
+  summary: 'List the mails of the buyers that did not arrive',
+  description:
+    'Each mail of a buyer whose bounce is watched (the money and the documents of an order, the ' +
+    'statements of return, a pickup ready and its reminder) that the mail provider took and the ' +
+    'mailbox gave back for good (a bounce or a drop the Event Webhook reported), each apart, the ' +
+    'oldest first: the list the alert buyer_mails_bounced names. A mail is kept on its order or ' +
+    'statement (bouncedMails of their cards) until the next mail of its kind arrives, the email ' +
+    'changes, or an admin reached the buyer another way (DELETE ' +
+    '/api/orders/{orderId}/bounced-mails). No address: the kind, the time and the text of the ' +
+    'provider. Admin and root only.',
+  querystring: { $ref: 'ordersBouncedMailsQuerySchema#' },
+  response: {
+    200: {
+      description: 'A page of the mails.',
+      $ref: 'ordersBouncedMailsResponseSchema#',
+      examples: [
+        {
+          items: [
+            {
+              orderId: 1042,
+              returnId: null,
+              mail: 'orderPaid',
+              at: '2026-12-07T10:15:00.000Z',
+              reason: '550 5.1.1 <address>: Recipient address rejected: User unknown',
+            },
+          ],
+          total: 1,
+          page: 1,
+          limit: 20,
+        },
+      ],
+    },
+    401: { description: 'Authentication is required.', $ref: 'errorResponseSchema#' },
+    403: { description: 'Admin and root only.', $ref: 'errorResponseSchema#' },
+    500: { description: 'Unexpected server error.', $ref: 'errorResponseSchema#' },
+  },
+} satisfies FastifySchema;
+
+const deleteBouncedMailsSchema = {
+  operationId: 'clearBouncedMails',
+  summary:
+    'Forget the mails of a buyer that did not arrive: the admin reached the buyer another way',
+  description:
+    'The admin told the buyer of the order, another way than the mail (a phone, a chat), what the ' +
+    'mails that did not arrive said: the order and its statements forget them (bouncedMails), the ' +
+    'alert buyer_mails_bounced no longer counts them. A line `order.mails_reached` in the admin ' +
+    'log names them; nothing to forget writes none. Admin and root only.',
+  params: {
+    type: 'object',
+    additionalProperties: false,
+    properties: { orderId: idPathParam('the order') },
+    required: ['orderId'],
+  },
+  response: {
+    200: { description: 'The order as the admin sees it.', $ref: 'ordersOrderResponseSchema#' },
+    401: { description: 'Authentication is required.', $ref: 'errorResponseSchema#' },
+    403: { description: 'Admin and root only.', $ref: 'errorResponseSchema#' },
+    404: {
+      description: '`ORDER_NOT_FOUND`: there is no such order.',
+      $ref: 'errorResponseSchema#',
+    },
+    500: { description: 'Unexpected server error.', $ref: 'errorResponseSchema#' },
+  },
+} satisfies FastifySchema;
+
+const postReserveCancelSchema = {
+  operationId: 'cancelOrderReserve',
+  summary: 'Cancel the reserve of an order that waits for its payment',
+  description:
+    'An admin or root ends the reserve of an order that waits for its payment, as when a variant ' +
+    'or a product of it was taken out of sale (their removal names such orders, `waitingOrderIds`): ' +
+    'its payment page closes first (no payment can come for it after), then the order goes back ' +
+    'to the cart of the buyer (unconfirmed) and its units are free. The buyer gets no mail: the ' +
+    'order was never paid. A page that took the money already keeps the order ' +
+    '(ORDER_ALREADY_PAID: the payment event marks it paid), a bank still deciding too ' +
+    '(ORDER_PAYMENT_IN_PROGRESS), and nothing changes while the provider cannot be asked to close ' +
+    'the page (PAYMENT_PROVIDER_UNAVAILABLE). A line `order.reserve_cancel` in the admin log.',
+  params: {
+    type: 'object',
+    additionalProperties: false,
+    properties: { orderId: idPathParam('the order') },
+    required: ['orderId'],
+  },
+  response: {
+    200: {
+      description: 'The reserve ended.',
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        orderId: { type: 'integer' },
+        status: { type: 'string', enum: ['unconfirmed'] },
+      },
+      required: ['orderId', 'status'],
+      examples: [{ orderId: 512, status: 'unconfirmed' }],
+    },
+    401: { description: 'Authentication is required.', $ref: 'errorResponseSchema#' },
+    403: { description: 'Admin and root only.', $ref: 'errorResponseSchema#' },
+    404: {
+      description: '`ORDER_NOT_FOUND`: there is no such order.',
+      $ref: 'errorResponseSchema#',
+    },
+    409: {
+      description:
+        '`ORDER_STATUS_NOT_WAITING`: the order does not wait for its payment (paid, a cart, ' +
+        'cancelled); `ORDER_ALREADY_PAID`: its page took the money, the payment event marks the ' +
+        'order paid; `ORDER_PAYMENT_IN_PROGRESS`: the bank still decides on the payment.',
+      $ref: 'errorResponseSchema#',
+    },
+    500: { description: 'Unexpected server error.', $ref: 'errorResponseSchema#' },
+    503: {
+      description:
+        '`PAYMENT_PROVIDER_UNAVAILABLE`: the provider could not be asked to close the page, ' +
+        'nothing changed.',
+      $ref: 'errorResponseSchema#',
+    },
   },
 } satisfies FastifySchema;
 
@@ -848,7 +1016,7 @@ const getOrdersSchema = {
     },
     403: {
       description:
-        'The authenticated user is not allowed to read these orders; a filter of the desk of an admin for a buyer (`FILTER_FORBIDDEN`, `details.filter`).',
+        'The authenticated user is not allowed to read these orders; a filter of the desk of an admin for a buyer (`FILTER_FORBIDDEN`, `details.filter`); `MONEY_MANAGER_REQUIRED`: a sort by `total` asked by an admin without the right of the money (the list gives such an admin `total` and `itemsTotal` null, the csv an empty Total; the card of an order keeps its money).',
       $ref: 'errorResponseSchema#',
     },
     500: {
@@ -909,9 +1077,9 @@ const orderDocumentsResponse = {
             type: ['integer', 'null'],
             description: 'The document a receipt registers.',
           },
-          net: { type: 'number' },
-          tax: { type: 'number' },
-          gross: { type: 'number' },
+          net: { 'x-money': 'buyer', type: 'number' },
+          tax: { 'x-money': 'buyer', type: 'number' },
+          gross: { 'x-money': 'buyer', type: 'number' },
           currency: { type: 'string' },
           createdAt: { type: 'string', format: 'date-time' },
           receipt: {
@@ -991,9 +1159,10 @@ const postReceiptConfirmationSchema = {
   summary: 'Confirm a fiscal receipt registered by hand',
   description:
     'A fiscal receipt of the order that waits or that the provider refused (docs/taxes.md): the ' +
-    'admin registered it by hand at the fiscal service and gives the number it got there, and the ' +
+    'root or a money admin registered it by hand at the fiscal service and gives the number it got there, and the ' +
     'link to check it when there is one. The receipt is `manual` from then on and is not sent ' +
-    'again; the buyer gets no mail of it. Admin and root only.',
+    'again; the buyer gets its mail now ("Your receipt", "Your return receipt" or "Corrected ' +
+    'receipt", once), with the number and the link given. Root and a money admin only.',
   params: documentParams,
   body: {
     type: 'object',
@@ -1089,16 +1258,17 @@ const getOrderByIdSchema = {
   },
 } satisfies FastifySchema;
 
-// Schema for admin order status update
+// Schema for admin order status update: the steps of a pickup
 const patchOrderStatusSchema = {
   operationId: 'updateOrderStatus',
-  summary: 'Update order status',
+  summary: 'Update the status of a pickup',
   description:
-    'Takes an order one step: a paid order becomes shipped, a shipped one delivered, and one step back: a delivered order shipped, a shipped one paid. A step over (paid straight to delivered) is not one. ' +
-    'Shipping a manual order records its parcels (`shipments`: each with the carrier, the tracking number, the link, what the shop pays the carrier, each only if known, a number and a link each need the carrier, a link may come without a number; and its boxes with the units of each item, every unit in one box; the one parcel given without boxes gets one box of every unit); an order of a carrier of the delivery provider is shipped by hand only with the parcels made for it (`PARCELS_REQUIRED`), which then count as taken, and delivered marks them delivered; a pickup is shipped when it is ready to be collected, delivered when it is collected, and has no send. ' +
-    'What the shop pays the carrier is a line of the money journal, written in the same transaction (a cost of 0 writes none). An order something holds (`holds`: a dispute of its payment, a refund made by hand root has not decided on, a warning or a review of the provider) is not sent (`ORDER_ON_HOLD`). ' +
-    'The step back of a manual order takes every parcel back (they stay as history) and needs `keepShippingCost`: true keeps its cost as owed to the carrier, false makes it 0 (a mistake: a line of the money journal corrects the cost it had to nothing, the admin log keeps it). ' +
-    'Every step is written to the admin log with what it did. The buyer is mailed after each step, unless the account is deleted: a shipped order (a pickup: ready for pickup), a delivered one (a pickup: collected), and a short notice for a step back that says nothing of the reason, the admin explains it in the chat; a mail that fails is only logged and never undoes the status. ' +
+    'Takes a pickup one step: a paid pickup becomes ready to be collected (shipped), a ready one collected (delivered), and one step back: a collected pickup ready again, a ready one paid. A step over (paid straight to delivered) is not one. ' +
+    'An order sent by parcels (by hand or by a carrier) has no step of its own: it follows the state of its parcels (`ORDER_STATUS_FOLLOWS_PARCELS`): shipped once its first parcel is gone, delivered once all are delivered, at the latest delivery; an admin records the send by hand (POST /api/orders/{orderId}/shipments) and steps a parcel (POST /api/orders/{orderId}/shipments/{shipmentId}/state). ' +
+    'A pickup something would hold were it waiting (`holds`: a dispute of its payment, a refund made by hand root has not decided on, a warning or a review of the provider) is not made ready (`ORDER_ON_HOLD`), nor handed over once ready (`ORDER_ON_HOLD`: the step back to paid holds it for root and the system). ' +
+    'A step back to paid puts the goods on the shelf again: the rows of the open statements of the order that wait for their goods come back to the stock in the same step (a line `return.receive` of the admin log for each statement) and their money goes back right after (a refund that cannot start is logged, the rows wait for `POST /api/returns/{returnId}/refund`); a statement of the form without the code no admin accepted yet waits for the check. ' +
+    'The body names the status the page saw the order in (`from`): the step goes only from it. An order in another status now (another admin moved it meanwhile, or the page was loaded before it was collected) is `ORDER_STATUS_CHANGED` with the status now, checked before any other refusal of the step, and nothing changes. ' +
+    'Every step is written to the admin log. The buyer is mailed after each step, unless the account is deleted: ready for pickup, collected, and a short notice for a step back that says nothing of the reason, the admin explains it in the chat; a mail that fails is only logged and never undoes the status. ' +
     'This operation is restricted to privileged users. A cancel is a statement of return: POST /api/returns with the reason `shop_cancel` for a paid order not sent (or a pickup not collected), `refused` for a parcel the buyer refused.',
 
   params: {
@@ -1120,13 +1290,9 @@ const patchOrderStatusSchema = {
 
     400: {
       description:
-        'Invalid order status update request. `VALIDATION_ERROR`: a field breaks the request schema (a link that is not https, a cost with a fraction of a cent, a text too long). ' +
+        'Invalid order status update request. `VALIDATION_ERROR`: a field breaks the request schema (no `from` or one that is no status of an order, a field it does not know). ' +
         '`STATUS_INVALID`: not a status an admin sets (the request schema refuses it first). ' +
-        '`SHIPMENT_NOT_ALLOWED`: parcels with any step but shipped, or for a pickup or an order of a carrier of the delivery provider (its parcels are made by POST /api/orders/{orderId}/parcels). ' +
-        '`PARCEL_ITEMS_MISMATCH`: the boxes of the parcels do not hold every unit that travels, no more and no less (several parcels each need their boxes), `details.items` `[{ orderItemId, units, packed }]`. `SHIPMENT_BOX_SIZES_INVALID`: a box with some of its weight and sizes but not all four. ' +
-        '`SHIPMENT_CARRIER_REQUIRED`: a number or a link without the carrier. `SHIPMENT_CARRIER_INVALID`, `SHIPMENT_NUMBER_INVALID`: a text of only spaces. ' +
-        '`KEEP_SHIPPING_COST_REQUIRED`: the step back of a manual order that was shipped needs the choice. `KEEP_SHIPPING_COST_NOT_ALLOWED`: the choice with any other step, or for a pickup. ' +
-        '`DELIVERED_AT_NOT_ALLOWED`: the moment of the delivery with any other step. `ORDER_DELIVERED_AT_INVALID`: a moment before the order was sent (a pickup: paid) or of the future.',
+        '`DELIVERED_AT_NOT_ALLOWED`: the moment of the hand-over with any other step. `ORDER_DELIVERED_AT_INVALID`: a moment before the payment or of the future.',
       $ref: 'errorResponseSchema#',
     },
     401: {
@@ -1143,8 +1309,9 @@ const patchOrderStatusSchema = {
     },
     409: {
       description:
-        '`ORDER_STATUS_TRANSITION_INVALID`: the order is there, its status does not allow the step, `details: { status, requested }` ' +
-        '(shipped from paid, or back from delivered; delivered from shipped; paid back from shipped). `PARCELS_REQUIRED`: an order of a carrier sent by hand without parcels of the delivery provider that hold every unit; make them first, or change the method to manual (PATCH /api/orders/{orderId}/delivery). `ORDER_ON_HOLD`: something holds the paid order from its sending, `details: { orderId, holds }` with the reasons (dispute, hand_refund, fraud_warning, payment_review), each once; the order stays paid. `ORDER_HAS_OPEN_REFUSAL`: the buyer refused the parcel and the statement of it is open, the order does not become delivered while the parcel is on its way back. `PARCEL_STATE_INVALID`: the step back of an order of a carrier a parcel of which the carrier moved further than sent (delivered, going back, back, lost), `details: { shipmentId, state }`. `ORDER_STATUS_CHANGED`: another request changed the order meanwhile, reload it. `RESOURCE_BUSY`: try again.',
+        '`ORDER_STATUS_FOLLOWS_PARCELS`, `details: { orderId }`: the order is sent by parcels, it follows them. ' +
+        '`ORDER_STATUS_TRANSITION_INVALID`: the pickup is there, its status does not allow the step, `details: { status, requested }` ' +
+        '(shipped from paid, or back from delivered; delivered from shipped; paid back from shipped). `ORDER_ON_HOLD`: something holds the paid pickup from being made ready, `details: { orderId, holds }` with the reasons (dispute, hand_refund, fraud_warning, payment_review), each once; it stays paid. The same for a pickup ready at the shop taken to delivered while something would hold it were it waiting (dispute open or lost, hand_refund, fraud_warning root has not decided on): it stays shipped, the step back to paid holds it there. `ORDER_HAS_OPEN_REFUSAL`: the refusal of the pickup is open, it is not collected meanwhile. `ORDER_STATUS_CHANGED`, `details: { orderId, status }`: the order is not in the status the page saw (`from`), another request moved it meanwhile; checked before every other refusal of the step but the two above, nothing changed, `status` is the status now, reload the order. `RESOURCE_BUSY`: try again.',
       $ref: 'errorResponseSchema#',
     },
     500: {
@@ -1154,17 +1321,15 @@ const patchOrderStatusSchema = {
   },
 } satisfies FastifySchema;
 
-// Schema for one step of shipping for many orders
+// Schema for one step of many pickups
 const postOrdersStatusSchema = {
   operationId: 'updateOrdersStatus',
-  summary: 'Update the status of many orders',
+  summary: 'Update the status of many pickups',
   description:
-    'Moves many orders one step: shipped (from paid), delivered (from shipped), or one step back. ' +
-    'Each order comes with its own parcels (`shipments`) when it is shipped and its own `keepShippingCost` ' +
-    'when it goes back to paid, the way `PATCH /api/orders/{orderId}/status` takes them. Each ' +
+    'Moves many pickups one step: ready (shipped, from paid), collected (delivered, from shipped), or one step back, the way `PATCH /api/orders/{orderId}/status` takes them. An order sent by parcels follows them and answers `ORDER_STATUS_FOLLOWS_PARCELS`. Each ' +
     'order goes on its own, in a transaction of its own: the admin log and the mail of each. A mail ' +
     'cannot be taken back, so an order that cannot take the step does not stop the others: each ' +
-    'order gets its answer. An order named twice is answered twice: the first takes the step, the second answers that the order has taken it already (`ORDER_STATUS_TRANSITION_INVALID`). An order something holds from its sending answers `ORDER_ON_HOLD` with `details.holds` (the reasons) and the others take the step. Admin and root only.',
+    'order gets its answer. Each order names the status the page saw it in (`from`): an order in another status now answers `ORDER_STATUS_CHANGED` with `details: { orderId, status }` (the status now) and takes no step. An order named twice with the same `from` is answered twice: the first takes the step, the second answers that the order is in another status now (`ORDER_STATUS_CHANGED`). A pickup something holds (from being made ready, or from its hand-over) answers `ORDER_ON_HOLD` with `details.holds` (the reasons) and the others take the step. Admin and root only.',
 
   body: {
     $ref: 'ordersBulkStatusBodySchema#',
@@ -1172,11 +1337,8 @@ const postOrdersStatusSchema = {
       {
         status: 'shipped',
         orders: [
-          {
-            orderId: 41,
-            shipments: [{ carrier: 'DHL', trackingNumber: 'JD0146000123', cost: 7.5 }],
-          },
-          { orderId: 42 },
+          { orderId: 41, from: 'paid' },
+          { orderId: 42, from: 'paid' },
         ],
       },
     ],
@@ -1193,8 +1355,8 @@ const postOrdersStatusSchema = {
             {
               orderId: 42,
               ok: false,
-              errorCode: 'ORDER_STATUS_TRANSITION_INVALID',
-              details: { status: 'waiting', requested: 'shipped' },
+              errorCode: 'ORDER_STATUS_CHANGED',
+              details: { orderId: 42, status: 'shipped' },
             },
           ],
         },
@@ -1202,8 +1364,8 @@ const postOrdersStatusSchema = {
     },
     400: {
       description:
-        'Invalid request (VALIDATION_ERROR): no orders or more than 100, a status an admin does not set, ' +
-        'a send, a cost choice or an id that breaks the request schema.',
+        'Invalid request (VALIDATION_ERROR): no orders or more than 100, a status an admin does not set, an order without `from`, ' +
+        'a moment or an id that breaks the request schema.',
       $ref: 'errorResponseSchema#',
     },
     401: {
@@ -1216,6 +1378,124 @@ const postOrdersStatusSchema = {
     },
     500: {
       description: 'Unexpected server error while updating the orders.',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
+// Schema for the send by hand of a paid manual order
+const postSendSchema = {
+  operationId: 'recordOrderSend',
+  summary: 'Record the send of a manual order',
+  description:
+    'Records the send by hand of a paid manual order, or of the units a shipped manual order still has with no live parcel (an order made manual after the carrier took a parcel of it: the order stays shipped and is delivered only once those units are): its parcels (`shipments`: each with the carrier, the tracking number, the link, what the shop pays the carrier, each only if known, a number and a link each need the carrier, a link may come without a number; and its boxes with the units of each item, every unit in one box; the one parcel given without boxes, or none given, gets one box of every unit). The order follows its parcels: it is shipped with them, delivered once an admin marks every parcel delivered (POST /api/orders/{orderId}/shipments/{shipmentId}/state). ' +
+    'What the shop pays the carrier is a line of the money journal, written in the same transaction (a cost of 0 writes none); a cost above 0 is money of the shop: root and an admin with the right of the money only (`MONEY_MANAGER_REQUIRED`). An order something holds (`holds`: a dispute of its payment, a refund made by hand root has not decided on, a warning or a review of the provider) is not sent (`ORDER_ON_HOLD`). ' +
+    'The send is written to the admin log (`order.ship`) with its parcels, and the status of the order when it moved; the buyer is mailed that the order is shipped when it moved, unless the account is deleted (a mail that fails is only logged). Admin and root only. A pickup has no send (PATCH /api/orders/{orderId}/status), the parcels of a carrier are made by POST /api/orders/{orderId}/parcels.',
+
+  params: {
+    $ref: 'ordersUpdateStatusParamsSchema#',
+    examples: [orderIdParamsExample],
+  },
+
+  body: {
+    $ref: 'ordersSendBodySchema#',
+    examples: [{ shipments: [{ carrier: 'DHL', trackingNumber: 'JD0146000123', cost: 7.5 }] }],
+  },
+
+  response: {
+    200: {
+      description: 'The order, shipped, with its parcels.',
+      $ref: 'ordersUpdateStatusResponseSchema#',
+      examples: [shippedOrderExample],
+    },
+    400: {
+      description:
+        '`VALIDATION_ERROR`: a field breaks the request schema (a link that is not https, a cost with a fraction of a cent, a text too long). ' +
+        '`SHIPMENT_NOT_ALLOWED`: the order is a pickup or goes by a carrier of the delivery provider (its parcels are made by POST /api/orders/{orderId}/parcels). ' +
+        '`PARCEL_ITEMS_MISMATCH`: the boxes of the parcels do not hold every unit that travels, no more and no less (several parcels each need their boxes), `details.items` `[{ orderItemId, units, packed }]`. `SHIPMENT_BOX_SIZES_INVALID`: a box with some of its weight and sizes but not all four. ' +
+        '`SHIPMENT_CARRIER_REQUIRED`: a number or a link without the carrier. `SHIPMENT_CARRIER_INVALID`, `SHIPMENT_NUMBER_INVALID`: a text of only spaces.',
+      $ref: 'errorResponseSchema#',
+    },
+    401: {
+      description: 'Authentication is required.',
+      $ref: 'errorResponseSchema#',
+    },
+    403: {
+      description:
+        '`INSUFFICIENT_ROLE`: not admin or root. `MONEY_MANAGER_REQUIRED`: a cost above 0 from an admin without the right of the money.',
+      $ref: 'errorResponseSchema#',
+    },
+    404: {
+      description: '`ORDER_NOT_FOUND`: no order with this id.',
+      $ref: 'errorResponseSchema#',
+    },
+    409: {
+      description:
+        '`ORDER_STATUS_NOT_ALLOWED`: the order has nothing left to send (sent already, a second request of the same send, or neither paid nor shipped), `details.status`. `ORDER_ON_HOLD`: something holds the order from its sending, `details: { orderId, holds }` with the reasons (dispute, hand_refund, fraud_warning, payment_review), each once; the order stays paid. `PARCELS_EXIST`: the send names units a parcel of the delivery provider the carrier took holds already (the order was made manual while that parcel waited for its void), `details: { orderId }`. `RESOURCE_BUSY`: try again.',
+      $ref: 'errorResponseSchema#',
+    },
+    500: {
+      description: 'Unexpected server error while recording the send.',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
+// Schema for a step of a parcel to the buyer
+const postParcelStateSchema = {
+  operationId: 'stepOrderParcel',
+  summary: 'Step a parcel of an order',
+  description:
+    'Marks a parcel of a carrier of the delivery provider that is only made sent (from created: the carrier took it and says nothing of it), at the moment of the database, never while something holds the order from its sending (`ORDER_ON_HOLD`: the event of the carrier still moves the parcel, a fact, and the order waits); marks a parcel of a carrier on its way back (returning) the carrier says nothing more of back at the shop (returned) or lost, which any admin does (no sum is written), the order following its parcels as after such an event of the carrier, or takes such an end marked by mistake back to returning while no statement made since the parcel went has a result on its units (`PARCEL_STATEMENT_SETTLED`); marks a parcel to the buyer delivered (from sent: a send by hand, or a parcel of a carrier the carrier says nothing more of), at the moment given (`deliveredAt`, now when none), or takes such a delivery back to sent. Only a delivery an admin marked goes back (`stateByHand`); one the carrier told is a fact (`PARCEL_STATE_INVALID`). An event of the carrier writes its state over the one of the admin: a parcel the admin sent moves on with the events further on; on a parcel the admin ended, the same end of the carrier takes it over (a delivery its own moment), a different one only when it is later by the clock of the carrier than the step of the admin (an event of its way back tells nothing new of an end back or lost). ' +
+    'The order follows its parcels: shipped once its first parcel is gone (unless something holds it from its sending), delivered once every parcel is (one at least delivered, the others back or lost with what they hold in statements, no refusal open), at the latest delivery, from which the period of withdrawal counts; shipped again once a parcel is on its way again. ' +
+    'The body names the state the page saw the parcel in (`from`): the step goes only from it. A parcel in another state now (another admin or the carrier moved it meanwhile) is `PARCEL_STATE_CHANGED` with the state now, checked before any other refusal of the step but the order and the parcel not found, and nothing changes. ' +
+    'The step is written to the admin log (`order.parcel_send`, `order.parcel_deliver`, `order.parcel_deliver_back`, `order.parcel_return`, `order.parcel_lose`, `order.parcel_end_undo`) with the status of the order when it moved. The buyer is mailed when the order moved, unless the account is deleted: shipped, delivered, or a short notice to ignore that mail; a mail that fails is only logged. Admin and root only.',
+
+  params: {
+    $ref: 'ordersShipmentParamsSchema#',
+    examples: [{ orderId: '1', shipmentId: '3' }],
+  },
+
+  body: {
+    $ref: 'ordersParcelStateBodySchema#',
+    examples: [
+      { from: 'sent', state: 'delivered' },
+      { from: 'created', state: 'sent' },
+      { from: 'returning', state: 'lost' },
+    ],
+  },
+
+  response: {
+    200: {
+      description: 'The order, with its parcels and its status now.',
+      $ref: 'ordersUpdateStatusResponseSchema#',
+      examples: [shippedOrderExample],
+    },
+    400: {
+      description:
+        '`VALIDATION_ERROR`: a field breaks the request schema. `PARCEL_STEP_INVALID`: the step goes to the state the page saw. `DELIVERED_AT_NOT_ALLOWED`: the moment with the step to sent. `PARCEL_DELIVERED_AT_INVALID`: a moment before the send of the parcel or of the future, `details.shipmentId`.',
+      $ref: 'errorResponseSchema#',
+    },
+    401: {
+      description: 'Authentication is required.',
+      $ref: 'errorResponseSchema#',
+    },
+    403: {
+      description: '`INSUFFICIENT_ROLE`: not admin or root.',
+      $ref: 'errorResponseSchema#',
+    },
+    404: {
+      description:
+        '`ORDER_NOT_FOUND`: no order with this id. `SHIPMENT_NOT_FOUND`: no parcel to the buyer of this order with this id.',
+      $ref: 'errorResponseSchema#',
+    },
+    409: {
+      description:
+        '`PARCEL_STATE_CHANGED`, `details: { shipmentId, state }`: the parcel is not in the state the page saw (`from`), nothing changed, `state` is the state now, reload the order. `PARCEL_STATE_INVALID`, `details: { shipmentId, state }`: the parcel does not take the step: to delivered from sent only (a parcel going back, back, lost or voided is for the carrier to move), to sent only a parcel of the delivery provider only made and a delivery an admin marked, to returned or lost only a parcel on its way back (returning), to returning only an end back or lost an admin marked. `PARCEL_STATEMENT_SETTLED`, `details: { shipmentId }`: a statement made since the parcel went has a result on its units (goods taken, written off, money decided), the end stays. `ORDER_ON_HOLD`, `details: { orderId, holds }`: something holds the order from its sending (dispute, hand_refund, fraud_warning, payment_review), each reason once; the parcel is not sent by hand. `RESOURCE_BUSY`: try again.',
+      $ref: 'errorResponseSchema#',
+    },
+    500: {
+      description: 'Unexpected server error while stepping the parcel.',
       $ref: 'errorResponseSchema#',
     },
   },
@@ -1606,7 +1886,7 @@ const patchShipmentSchema = {
   description:
     'An admin or root writes what the shop pays the carrier when the invoice comes and corrects the carrier, the number and the link of a send. ' +
     'The details change only on the send on its way of a shipped order (`SHIPMENT_NOT_EDITABLE` otherwise) and the buyer is mailed all of them, never the cost. ' +
-    'The cost is written while the shop owes the carrier for the send, whatever became of the order (`SHIPMENT_COST_NOT_OWED` when it does not: a step back with the cost cleared, a cancel that said the carrier was not paid), and it is not mailed. ' +
+    'The cost is written while the shop owes the carrier for the send, whatever became of the order (`SHIPMENT_COST_NOT_OWED` for a voided parcel of the delivery provider, whose cost the carrier gave back), and it is not mailed. ' +
     'It is a line of the money journal in the same transaction: the first cost above 0, then each other cost a new line of the difference that names the first one (a past period of the reports does not change); a cost written is corrected, never cleared, and 0 while none is written writes nothing. ' +
     'A request that changes nothing writes no line to the admin log and sends no mail. The answer is the order with its sends.',
 
@@ -1642,7 +1922,7 @@ const patchShipmentSchema = {
     },
     409: {
       description:
-        '`SHIPMENT_NOT_EDITABLE`: the details of a send change only while the order is shipped and the send is on its way. `SHIPMENT_COST_NOT_OWED`: the shop owes the carrier nothing for this send. `RESOURCE_BUSY`: try again.',
+        '`SHIPMENT_NOT_EDITABLE`: the details of a send change only while the order is shipped; the carrier of a parcel of the delivery provider never changes. `SHIPMENT_COST_NOT_OWED`: the shop owes the carrier nothing for this send: a voided parcel of the delivery provider. `RESOURCE_BUSY`: try again.',
       $ref: 'errorResponseSchema#',
     },
     500: {
@@ -1690,7 +1970,7 @@ const patchOrderDeliverySchema = {
     400: {
       description:
         '`VALIDATION_ERROR`: a field breaks the request schema, nothing is sent. `NO_FIELDS_TO_UPDATE`: only fields the schema does not name. `RECIPIENT_FIRST_NAME_INVALID`, `RECIPIENT_LAST_NAME_INVALID`: a name without a letter or with a digit. `RECIPIENT_PHONE_INVALID`: a phone of another form (the request schema refuses it first, so over HTTP it is `VALIDATION_ERROR`). ' +
-        '`DELIVERY_ADDRESS_NOT_ALLOWED`: an address for a pickup. `DELIVERY_CARRIER_NOT_ALLOWED`: a carrier or the method for an order that goes by no carrier. `DELIVERY_COUNTRY_NOT_ALLOWED`: the shop does not deliver to the country. `DELIVERY_POSTAL_CODE_INVALID`, `DELIVERY_CITY_INVALID`, `DELIVERY_STREET_INVALID`, `DELIVERY_HOUSE_INVALID`: a part of the address that is not one. `DELIVERY_CUSTOMS_DATA_MISSING`: the new country has customs and a product of the order has no customs code or country of origin, `details.products` `[{ productId, name }]`.',
+        '`DELIVERY_ADDRESS_NOT_ALLOWED`: an address for a pickup. `DELIVERY_CARRIER_NOT_ALLOWED`: a carrier or the method for an order that goes by no carrier. `DELIVERY_COUNTRY_NOT_ALLOWED`: the shop does not deliver to the country. `DELIVERY_REGION_NOT_SERVED`: the address is in a territory of another tax and other customs within the code of its country (the Canary Islands, Ceuta, Melilla, the overseas parts of France, Jersey, Guernsey, the Isle of Man, Northern Ireland and more, docs/delivery.md), `details.country`, `details.postalCode`. `DELIVERY_POSTAL_CODE_INVALID`, `DELIVERY_CITY_INVALID`, `DELIVERY_STREET_INVALID`, `DELIVERY_HOUSE_INVALID`: a part of the address that is not one. `DELIVERY_CUSTOMS_DATA_MISSING`: the new country has customs and a product of the order has no customs code or country of origin, `details.products` `[{ productId, name }]`.',
       $ref: 'errorResponseSchema#',
     },
     401: {
@@ -1707,7 +1987,7 @@ const patchOrderDeliverySchema = {
     },
     409: {
       description:
-        '`ORDER_DELIVERY_NOT_EDITABLE`: only a paid order changes, `details.status` is the status it has. `PARCELS_EXIST`: the order of a carrier has a parcel of the provider that is not voided, and its label carries the person, the address and the carrier: only the note changes until the parcels are voided (POST /api/orders/{orderId}/parcels/void). `DELIVERY_SERVICE_UNAVAILABLE`: the carrier is not among the prices of the delivery provider for the order and the address now. `RESOURCE_BUSY`: try again.',
+        '`ORDER_DELIVERY_NOT_EDITABLE`: only a paid order changes, `details.status` is the status it has. `ORDER_DELIVERY_COUNTRY_LOCKED`: the tax of the order is fixed for the country of the confirmation (`details.country`), its documents with it: another country is a new order. `PARCELS_EXIST`: the order of a carrier has a parcel of the provider that is not voided, and its label carries the person, the address and the carrier: only the note changes until the parcels are voided (POST /api/orders/{orderId}/parcels/void); the carrier alone changes once no parcel is only made (the parcels the carrier took keep theirs, the units left go with the new one). `DELIVERY_SERVICE_UNAVAILABLE`: the carrier is not among the prices of the delivery provider for the order and the address now. `RESOURCE_BUSY`: try again.',
       $ref: 'errorResponseSchema#',
     },
     500: {
@@ -1775,7 +2055,62 @@ const postCarrierMoneySchema = {
       $ref: 'errorResponseSchema#',
     },
     409: {
-      description: '`RESOURCE_BUSY`: try again.',
+      description:
+        '`MONEY_RECEIVED_NOT_SENT`: a parcel the carrier never had (made, waiting for its void, ' +
+        'voided). `MONEY_RECEIVED_REPEATED`: the same money of the send is recorded already (the ' +
+        'same sum, way, day and note). `RESOURCE_BUSY`: try again.',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
+const postCarrierMoneyCorrectionSchema = {
+  operationId: 'correctCarrierMoney',
+  summary: 'Correct money a carrier paid, written wrong',
+  description:
+    'A root (or an admin root allowed to handle the money, `canManageMoney`) corrects the sum of a ' +
+    'line `money.received` of a send of the order a person wrote wrong. The line keeps its sum: ' +
+    'the money journal gets one line `money.correction` that names it (`coversId`), the ' +
+    'difference, with the note; the reports count it apart in the period it is written (a past ' +
+    'period does not change), and it is no cost of the send; the journal of the admins gets ' +
+    '`order.carrier_money_correct`. No mail. The answer is the order.',
+
+  params: {
+    $ref: 'ordersMoneyLineParamsSchema#',
+    examples: [{ orderId: '41', moneyLogId: '512' }],
+  },
+  body: {
+    $ref: 'ordersCarrierMoneyCorrectionBodySchema#',
+    examples: [{ amount: 20, note: 'The carrier paid 20, not 25: the bank statement.' }],
+  },
+
+  response: {
+    200: {
+      description: 'The correction was recorded: the order.',
+      $ref: 'ordersOrderResponseSchema#',
+      examples: [shippedOrderExample],
+    },
+    400: {
+      description:
+        '`VALIDATION_ERROR`: a wrong field. `MONEY_RECEIVED_INVALID`: a sum below 0 or finer than ' +
+        'the cent. `MONEY_RECEIVED_NOTE_REQUIRED`: a note of spaces only.',
+      $ref: 'errorResponseSchema#',
+    },
+    401: { description: 'Authentication is required.', $ref: 'errorResponseSchema#' },
+    403: {
+      description:
+        '`INSUFFICIENT_ROLE`: only an admin or root; `MONEY_MANAGER_REQUIRED`: only root and an ' +
+        'admin root allowed to handle the money; `MONEY_RECEIVED_FORBIDDEN`: the database refused ' +
+        'the actor the same way.',
+      $ref: 'errorResponseSchema#',
+    },
+    404: {
+      description: '`MONEY_RECEIVED_NOT_FOUND`: the order has no money of a carrier with this id.',
+      $ref: 'errorResponseSchema#',
+    },
+    409: {
+      description:
+        '`MONEY_RECEIVED_UNCHANGED`: the sum stays what it was. `RESOURCE_BUSY`: try again.',
       $ref: 'errorResponseSchema#',
     },
   },
@@ -1909,13 +2244,20 @@ const taggedOrdersSchema = withOpenApiTag(
     postParcelsBulkSchema,
     postParcelsVoidSchema,
     postParcelVoidConfirmationSchema,
+    postUnkeptParcelConfirmationSchema,
+    getBouncedMailsSchema,
+    deleteBouncedMailsSchema,
+    postReserveCancelSchema,
     getParcelCustomsInvoiceSchema,
     getOrdersSchema,
     getOrderByIdSchema,
     patchOrderStatusSchema,
     postOrdersStatusSchema,
+    postSendSchema,
+    postParcelStateSchema,
     patchShipmentSchema,
     postCarrierMoneySchema,
+    postCarrierMoneyCorrectionSchema,
     patchOrderDeliverySchema,
     postOrderItemsSchema,
     patchOrderItemsSchema,

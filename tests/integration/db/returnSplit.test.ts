@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { prisma } from '@db/client.js';
 
 import { inRolledBackTx, type DbSession } from '../../helpers/db.js';
-import { paidOrderOf } from '../../helpers/dbOrders.js';
+import { paidOrderOf, shipIn } from '../../helpers/dbOrders.js';
 import {
   closeSessions,
   createProduct,
@@ -11,6 +11,7 @@ import {
   type TestProduct,
   type TestUser,
 } from '../../helpers/factories.js';
+import { giveMoneyRight } from '../../helpers/moneyManager.js';
 
 // A statement splits when its goods go back in more than one parcel: the units the buyer's parcel
 // does not carry, or the units an admin names, leave it for a new statement of the same order
@@ -27,6 +28,8 @@ let other: TestProduct;
 beforeAll(async () => {
   buyer = await createUser({ name: 'Anna Koval' });
   admin = await createUser({ role: 'ADMIN' });
+  // the money of rows whose goods wait is for root and an admin with the right (decision 10)
+  await giveMoneyRight((await createUser({ role: 'ROOT' })).id, admin.id);
   root = await createUser({ role: 'ROOT' });
   plain = await createProduct({ price: 10, stock: 40 });
   other = await createProduct({ price: 15, stock: 40 });
@@ -92,10 +95,7 @@ async function statement(
 ) {
   const orderId = await paidOrderOf(db, buyer.id, admin.id, lines, {});
   await asAdmin(db);
-  await db.rows(
-    `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-    orderId,
-  );
+  await shipIn(db, orderId);
   const items = await db.rows<{ id: number; quantity: number }>(
     `select id, quantity from cartlify.order_items where "orderId" = $1 order by id`,
     orderId,

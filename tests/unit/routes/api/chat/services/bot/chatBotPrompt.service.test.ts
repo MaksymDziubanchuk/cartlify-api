@@ -123,6 +123,7 @@ const build = (patch: Partial<BuildChatBotPromptDto> = {}) =>
     orders: [],
     currency: 'eur',
     paymentProviders: ['Stripe'],
+    paymentMethods: ['a card (Google Pay and Apple Pay too)', 'PayPal', 'Bizum'],
     delivery: shopOf([BY_HAND]),
     ...patch,
   });
@@ -178,21 +179,24 @@ describe('buildChatBotPrompt', () => {
     expect(messages[0]?.content).toContain('price: 9.99 EUR;');
   });
 
-  // the model promised paypal when it was not told how the shop takes payments
-  it('tells the model that payment is by card on the page of the one provider only', () => {
+  // the model promised paypal when it was not told how the shop takes payments, and then denied
+  // the paypal the page offers when it was told "card only": it names the ways the page offers
+  it('tells the model the ways to pay the page offers, on the page of the one provider', () => {
     const { instructions } = build();
 
     expect(instructions).toContain(
-      'Payment is by card only, on a Stripe payment page the customer opens after confirming the order.',
+      'Payment is by a card (Google Pay and Apple Pay too), PayPal or Bizum, on a Stripe payment page the customer opens after confirming the order; the page shows a way only where it can take the payment.',
     );
-    expect(instructions).toContain('no PayPal');
+    expect(instructions).toContain('There is no cash and no bank transfer.');
+    expect(instructions).not.toContain('no PayPal');
+    expect(instructions).not.toContain('card only');
   });
 
   it('names every payment provider as a choice of the customer', () => {
     const { instructions } = build({ paymentProviders: ['Stripe', 'Adyen'] });
 
     expect(instructions).toContain(
-      'on a payment page of Stripe or Adyen, the one the customer picks after confirming the order.',
+      'on a payment page of Stripe or Adyen, the one the customer picks after confirming the order;',
     );
   });
 

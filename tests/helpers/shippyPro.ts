@@ -118,6 +118,10 @@ const orders: MockOrder[] = [];
 let nextId =
   Number(`${process.pid % 100_000}${String(Date.now() % 1_000_000).padStart(6, '0')}`) * 1000;
 let outage: ShippyProOutage | null = null;
+// the fields the mock leaves empty in its answers: the price of a rate, the cost and the weight of
+// the boxes of a parcel it lists
+type BlankField = 'rate' | 'shipment_cost' | 'weight';
+const blanks = new Set<BlankField>();
 let refusals: (string | null)[] = [];
 const watchers = new Set<ShippyProCall[]>();
 // what a test does while a request of a method is on its way, once
@@ -228,7 +232,7 @@ function ratesOf(params: Record<string, unknown>, list: MockCarrier[] = carriers
       carrier_id: String(carrier.id),
       carrier_label: carrier.label,
       order_id: '',
-      rate: price,
+      rate: blanks.has('rate') ? '' : price,
       rate_id: String(17_947_000_000_000 + carrier.id),
       delivery_days: carrier.days,
       service: carrier.service,
@@ -435,7 +439,7 @@ function shippedOrders(params: Record<string, unknown>) {
       carrier_id: String(order.carrier.id),
       tracking_code: order.trackingNumber,
       label_pdf_url: order.labelUrl,
-      shipment_cost: String(order.cost),
+      shipment_cost: blanks.has('shipment_cost') ? '' : String(order.cost),
       shipment_cost_currency: order.carrier.currency,
       created_at: String(order.createdAt),
       archived: '0',
@@ -443,7 +447,7 @@ function shippedOrders(params: Record<string, unknown>) {
         length: 30,
         width: 20,
         height: 10,
-        weight: order.kg / order.boxes,
+        weight: blanks.has('weight') ? '' : order.kg / order.boxes,
       })),
       items: [],
     })),
@@ -857,6 +861,13 @@ export function resetShippyPro(): void {
   refusals = [];
   watchers.clear();
   meanwhile.clear();
+  blanks.clear();
+}
+
+// the mock leaves these fields empty in its answers until the test ends, the way a provider that
+// does not know them would
+export function blankShippyPro(...fields: BlankField[]): void {
+  for (const field of fields) blanks.add(field);
 }
 
 // a copy of every request the app sends to ShippyPro from now until the test ends

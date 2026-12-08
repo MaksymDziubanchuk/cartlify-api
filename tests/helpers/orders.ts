@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 
 import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
 
 import { accessCookie } from './actors.js';
 import { withCsrf, type Csrf } from './csrf.js';
+import { BOX_EVERY_UNIT } from './dbOrders.js';
 import { asAdmin } from './db.js';
 import {
   createUser,
@@ -115,6 +117,21 @@ export const placeOrder = (
   delivery: Record<string, unknown> = deliveryBody,
 ): Promise<number> => placeOrderOf(app, csrf, user, [{ item: product, quantity }], stage, delivery);
 
+// the sum of the items an unconfirmed order of the user shows on the page, as its read gives it:
+// the page sends it with the confirmation (expectedItemsTotal)
+export async function seenItemsTotal(
+  app: FastifyInstance,
+  user: TestUser,
+  orderId: unknown,
+): Promise<number> {
+  const res = await app.inject({
+    method: 'GET',
+    url: `/api/orders/${String(orderId)}`,
+    headers: { cookie: accessCookie(user) },
+  });
+  return res.statusCode === 200 ? (res.json().itemsTotal as number) : 0;
+}
+
 // what an order holds: a variant (or a product, meaning its first variant) and how many of it
 export type OrderLine = { item: Buyable; quantity?: number };
 
@@ -160,6 +177,7 @@ export async function placeOrderOf(
       payload: {
         orderId,
         delivery,
+        expectedItemsTotal: await seenItemsTotal(app, user, orderId),
         expectedDeliveryPrice: await quotedDeliveryPrice(app, headers, delivery),
       },
     });
@@ -189,8 +207,74 @@ export async function placeOrderOf(
   await payOrder(orderId);
   if (stage === 'paid') return orderId;
 
-  await asAdmin((tx) => tx.order.update({ where: { id: orderId }, data: { status: 'shipped' } }));
+  await shipOrder(orderId);
   return orderId;
+}
+
+// the mails of the moves of an order the database wrote with them (orders.statusMails), taken the
+// way the app takes them after the commit of its step (orderMoveMails.helper.ts): an order a test
+// moves leaves no mail for a later step or the worker to send
+async function takeMoveMails(tx: Prisma.TransactionClient, orderId: number) {
+  await tx.$executeRaw`
+    update cartlify.orders set "statusMails" = '[]'::jsonb
+    where id = ${orderId}::int and "statusMails" <> '[]'::jsonb
+  `;
+}
+
+const isPickup = async (tx: Prisma.TransactionClient, orderId: number) =>
+  (await tx.orderDelivery.findUnique({ where: { orderId }, select: { method: true } }))?.method ===
+  'pickup';
+
+// a paid order shipped the way the app ships it, written straight into the database (no mail): a
+// pickup made ready by its step, any other order by a send by hand of nothing known that the order
+// follows to shipped (follow_order_parcels, decision 6 of the final check of the logic); the status
+// of an order sent by parcels is never stepped by itself. In the transaction given (an admin acts in
+// it), or in one of its own
+export async function shipOrder(orderId: number, tx?: Prisma.TransactionClient): Promise<void> {
+  if (!tx) return asAdmin((own) => shipOrder(orderId, own));
+  if (await isPickup(tx, orderId)) {
+    await tx.order.update({ where: { id: orderId }, data: { status: 'shipped' } });
+    return;
+  }
+  // sent at the moment of the database: a delivery in the same transaction is never before it
+  const [send] = await tx.$queryRaw<{ id: number }[]>`
+    insert into cartlify.order_shipments ("orderId", "shippedAt")
+    values (${orderId}::int, date_trunc('milliseconds', now() at time zone 'UTC'))
+    returning id
+  `;
+  // the one box of every unit a send by hand holds, as the route writes it
+  await tx.$queryRawUnsafe(BOX_EVERY_UNIT, send!.id, orderId);
+  await takeMoveMails(tx, orderId);
+}
+
+// a shipped order delivered the way the app delivers it, written straight into the database (no
+// mail): a pickup collected by its step, any other order by its sends on their way marked delivered
+// by an admin (at the moment given, now when none), which the order follows to delivered. In the
+// transaction given (an admin acts in it), or in one of its own
+export async function deliverOrder(
+  orderId: number,
+  tx?: Prisma.TransactionClient,
+  deliveredAt?: Date,
+): Promise<void> {
+  if (!tx) return asAdmin((own) => deliverOrder(orderId, own, deliveredAt));
+  if (await isPickup(tx, orderId)) {
+    await tx.order.update({
+      where: { id: orderId },
+      data: { status: 'delivered', ...(deliveredAt ? { deliveredAt } : {}) },
+    });
+    return;
+  }
+  await tx.orderShipment.updateMany({
+    where: {
+      orderId,
+      returnId: null,
+      direction: 'to_buyer',
+      providerParcelId: null,
+      state: 'sent',
+    },
+    data: { state: 'delivered', stateByHand: true, deliveredAt: deliveredAt ?? null },
+  });
+  await takeMoveMails(tx, orderId);
 }
 
 // the payment the stripe webhook records for an order that waits for it, a made-up payment id in
@@ -204,7 +288,7 @@ export async function payOrder(orderId: number): Promise<void> {
     });
 
     return tx.$queryRaw<{ result: string }[]>`
-      select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${`pi_test_${orderId}`}, ${total}::numeric, 'eur') as result
+      select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${`pi_test_${orderId}`}, ${total}::numeric, 'eur', cartlify.order_items_mark(${orderId}::int)) as result
     `;
   });
   if (paid[0]?.result !== 'PAID') throw new Error(`paying the order answered ${paid[0]?.result}`);
@@ -233,10 +317,10 @@ export async function placeUnconfirmedOrder(
 let costAdmin: Promise<TestUser> | null = null;
 const costAdminOf = () => (costAdmin ??= createUser({ role: 'ADMIN' }));
 
-// a send of the order the way an admin records it, written straight into the database: the order is
-// shipped already or the test moves it. Its cost is a line of the money journal, written by the
-// function the routes call (record_order_shipment_cost) in the name of an admin (by, or one of the
-// helper); a cost of 0 writes no line
+// a send of the order the way an admin records it, written straight into the database: a paid order
+// follows it to shipped (the mail of the move taken, as the route sends it). Its cost is a line of
+// the money journal, written by the function the routes call (record_order_shipment_cost) in the
+// name of an admin (by, or one of the helper); a cost of 0 writes no line
 export const addShipment = async (
   orderId: number,
   fields: {
@@ -244,9 +328,6 @@ export const addShipment = async (
     trackingNumber?: string | null;
     trackingUrl?: string | null;
     cost?: number | null;
-    expense?: boolean;
-    // the status went back from shipped: the send stays as history
-    rolledBack?: boolean;
     // the admin who writes the cost
     by?: number;
   } = {},
@@ -268,21 +349,113 @@ export const addShipment = async (
       await tx.$queryRaw`select cartlify.record_order_shipment_cost(${send.id}::int, ${fields.cost}::numeric) as result`;
       await setAdminContext(tx);
     }
-    if (fields.expense === false || fields.rolledBack) {
-      return tx.orderShipment.update({
-        where: { id: send.id },
-        data: {
-          ...(fields.expense === false ? { expense: false } : {}),
-          ...(fields.rolledBack ? { rolledBackAt: new Date(Date.now() + 60_000) } : {}),
-        },
-      });
-    }
+    // the order shipped by its send writes the mail of the move: the route sends it, a test does not
+    await takeMoveMails(tx, orderId);
     return send;
   });
 };
 
 export const orderRowOf = (orderId: number) =>
   asAdmin((tx) => tx.order.findUniqueOrThrow({ where: { id: orderId }, include: { items: true } }));
+
+// a send by hand of a paid manual order as an admin records it (POST /api/orders/:orderId/shipments):
+// the parcels, each with what is known of it (none given: one parcel of every unit, nothing known);
+// the order follows its parcels to shipped
+export const recordSend = (
+  app: FastifyInstance,
+  csrf: Csrf,
+  actor: TestUser,
+  orderId: number | string,
+  shipments?: Record<string, unknown>[],
+) =>
+  app.inject({
+    method: 'POST',
+    url: `/api/orders/${orderId}/shipments`,
+    headers: withCsrf(csrf, accessCookie(actor)),
+    payload: shipments === undefined ? {} : { shipments },
+  });
+
+// the state the page of an admin shows for a parcel right now: the `from` of a step of the parcel,
+// read just before the step the way the page read the order before its button was pressed. An id of
+// no parcel gives sent, so a request for it still reaches the refusal it tests
+export async function seenParcelStateOf(shipmentId: number | string): Promise<string> {
+  const id = Number(shipmentId);
+  if (!Number.isInteger(id) || id < 1 || id > 2_147_483_647) return 'sent';
+  const row = await asAdmin((tx) =>
+    tx.orderShipment.findUnique({ where: { id }, select: { state: true } }),
+  );
+  return row?.state ?? 'sent';
+}
+
+// a step of a parcel an admin takes (POST /api/orders/:orderId/shipments/:shipmentId/state): sent to
+// delivered, or a delivery the admin marked back to sent, from the state the page shows now unless the
+// test gives the one an older page saw
+export const stepParcel = async (
+  app: FastifyInstance,
+  csrf: Csrf,
+  actor: TestUser,
+  orderId: number | string,
+  shipmentId: number | string,
+  state: string,
+  extra: Record<string, unknown> = {},
+) =>
+  app.inject({
+    method: 'POST',
+    url: `/api/orders/${orderId}/shipments/${shipmentId}/state`,
+    headers: withCsrf(csrf, accessCookie(actor)),
+    payload: { state, ...extra, from: extra.from ?? (await seenParcelStateOf(shipmentId)) },
+  });
+
+// the parcels of an order as the card of an admin shows them (GET /api/orders/:orderId)
+export async function parcelsSeenBy(
+  app: FastifyInstance,
+  actor: TestUser,
+  orderId: number,
+): Promise<{ id: number; state: string; stateByHand: boolean }[]> {
+  const res = await app.inject({
+    method: 'GET',
+    url: `/api/orders/${orderId}`,
+    headers: { cookie: accessCookie(actor) },
+  });
+  if (res.statusCode !== 200) throw new Error(`reading the order answered ${res.statusCode}`);
+  return res.json().shipments;
+}
+
+// an admin marks every parcel of the order the carrier has delivered, one after another, from the
+// card of the order, at the moment given (none: now); the order follows its parcels to delivered.
+// The answer of the last step
+export async function deliverByHand(
+  app: FastifyInstance,
+  csrf: Csrf,
+  actor: TestUser,
+  orderId: number,
+  deliveredAt?: string,
+) {
+  const parcels = (await parcelsSeenBy(app, actor, orderId)).filter((one) => one.state === 'sent');
+  if (!parcels.length) throw new Error(`order ${orderId} has no parcel on its way`);
+  let last;
+  for (const parcel of parcels) {
+    last = await stepParcel(app, csrf, actor, orderId, parcel.id, 'delivered', {
+      from: parcel.state,
+      ...(deliveredAt !== undefined ? { deliveredAt } : {}),
+    });
+    if (last.statusCode !== 200) return last;
+  }
+  return last!;
+}
+
+// the status the page of an admin shows for an order right now: the `from` of a step of a pickup
+// (PATCH /api/orders/:orderId/status, each order of POST /api/orders/status), read just before the
+// step the way the page read the order before its button was pressed. An id of no order gives paid,
+// so a request for it still reaches the refusal it tests (404, 400)
+export async function seenStatusOf(orderId: number | string): Promise<string> {
+  const id = Number(orderId);
+  if (!Number.isInteger(id) || id < 1 || id > 2_147_483_647) return 'paid';
+  const row = await asAdmin((tx) =>
+    tx.order.findUnique({ where: { id }, select: { status: true } }),
+  );
+  return row?.status ?? 'paid';
+}
 
 // the lines of the money journal of what the shop pays the carrier for a send, the oldest first:
 // the first cost, then each correction with the difference

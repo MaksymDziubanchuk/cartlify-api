@@ -11,12 +11,14 @@ import {
   orderTimeoutRetryDelayMs,
   processClaimedOrderReservationBase,
   processClaimedOrderReservationExpiries,
+  processMissedOrderReservationExpiries,
 } from '@routes/api/orders/services/helpers/orderTimeoutJobs.helper.js';
 import { scheduleOrderReservationExpiry } from '@routes/api/orders/services/helpers/orderTimeoutQueue.helper.js';
 
 import { startApp, stopApp } from '../../helpers/app.js';
 import { getCsrf, type Csrf } from '../../helpers/csrf.js';
 import { inCommittedTx } from '../../helpers/db.js';
+import { inRoleTx } from '../../helpers/ownerDb.js';
 import { cartOf, confirm } from '../../helpers/dbOrders.js';
 import {
   closeSessions,
@@ -106,6 +108,42 @@ afterAll(async () => {
   } finally {
     await stopApp();
   }
+});
+
+// Redis lost its data (restarted without saving it): the timer and the link of the page are gone.
+// The sweep of the database finds the reservation that is over and closes its page the way the timer
+// does, from the link the order keeps, so no payment comes for it unseen
+describe('the sweep of the database after Redis lost its data', () => {
+  it('closes the page of a reservation that is over from the link the order keeps', async () => {
+    const { orderId, sessionId } = await orderWithPage();
+    const kept = await inRoleTx('postgres', (db) =>
+      db.rows<{ page: string | null }>(
+        'select "paymentPage" as page from cartlify.orders where id = $1',
+        orderId,
+      ),
+    );
+    expect(kept[0]!.page).toBe(`stripe:${sessionId}`);
+    await inRoleTx(
+      'postgres',
+      (db) =>
+        db.rows(
+          `update cartlify.orders set "reservationExpiresAt" = (now() at time zone 'UTC') - interval '1 hour' where id = $1`,
+          orderId,
+        ),
+      { commit: true },
+    );
+    const redis = await getRedis();
+    await redis.hDel(redisKeys.orderPaymentSessionMap, String(orderId));
+    await redis.zRem(redisKeys.orderTimeoutBaseZset, String(orderId));
+    await redis.zRem(redisKeys.orderTimeoutZset, String(orderId));
+
+    const log = workerLog();
+    await processMissedOrderReservationExpiries(log, 1000);
+
+    expect(log.error).not.toHaveBeenCalled();
+    expect((await readSession(sessionId)).status).toBe('expired');
+    expect(await orderStateOf(orderId)).toMatchObject({ status: 'unconfirmed', confirmed: false });
+  });
 });
 
 describe('the base job: the payment page at the end of the reservation', () => {

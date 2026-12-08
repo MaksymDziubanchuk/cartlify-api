@@ -1,3 +1,4 @@
+import { seesShopMoney } from '@db/moneyManager.helper.js';
 import type { Prisma, ReturnStatus } from '@prisma/client';
 
 import { shopSettings } from '@config/shopSettings.js';
@@ -25,6 +26,8 @@ import type {
   OrderMoneyLineDto,
   OrderResponseDto,
   OrderShipmentAdminDto,
+  UnkeptParcelDto,
+  BouncedMailDto,
 } from 'types/dto/orders.dto.js';
 import type {
   BuyerReturnDto,
@@ -249,8 +252,8 @@ const itemsTotalOf = (row: OrderResponseRow): number =>
   100;
 
 // where and to whom the row goes. The price is the one fixed at the confirmation; an order that is
-// not confirmed has none yet, it shows the price of now. The buyer is given the send on its way,
-// the one that was not rolled back, once the order is shipped
+// not confirmed has none yet, it shows the price of now. The buyer is given the parcels on their
+// way once the carrier has them
 function mapDelivery(row: OrderResponseRow, itemsTotal: number): OrderDeliveryDto | null {
   const d = row.delivery;
   if (!d) return null;
@@ -258,19 +261,20 @@ function mapDelivery(row: OrderResponseRow, itemsTotal: number): OrderDeliveryDt
   // an order of several parcels shows each from the moment the carrier took it, while the order
   // itself still waits for the others
   const sent = row.status === 'paid' || row.status === 'shipped' || row.status === 'delivered';
-  // the parcels on their way, the first one first: the ones the carrier has or had, not taken back
+  // the parcels on their way, the first one first: the ones the carrier has or had
   const onTheirWay = row.shipments
-    .filter((s) => s.rolledBackAt === null && SHOWN_STATES.includes(s.state))
+    .filter((s) => SHOWN_STATES.includes(s.state))
     .sort((a, b) => a.id - b.id);
 
   return {
     method: d.method,
-    // a carrier that is not confirmed shows the price it was last confirmed with: the price of a
-    // carrier comes from the delivery provider for the address (POST
-    // /api/orders/current/delivery-options), the confirmation asks it again
-    price:
-      row.confirmed || d.method === 'carrier'
-        ? decimalToNumber(d.price)
+    // a carrier that is not confirmed has no price yet (null, never 0 nor the price it was last
+    // confirmed with): the price of a carrier comes from the delivery provider for the address
+    // (POST /api/orders/current/delivery-options), the confirmation asks it again
+    price: row.confirmed
+      ? decimalToNumber(d.price)
+      : d.method === 'carrier'
+        ? null
         : deliveryPriceOf(d.method, itemsTotal, d.country),
     recipient: {
       firstName: d.recipientFirstName,
@@ -320,9 +324,12 @@ const mapShipments = (row: OrderResponseRow): OrderShipmentAdminDto[] =>
     trackingNumber: s.trackingNumber,
     trackingUrl: s.trackingUrl,
     cost: s.cost,
-    expense: s.expense,
     shippedAt: s.shippedAt,
-    rolledBackAt: s.rolledBackAt,
+    deliveredAt: s.deliveredAt,
+    stateByHand: s.stateByHand,
+    revivedAt: s.revivedAt,
+    problemAt: s.problemAt,
+    problemCode: s.problemCode,
     state: s.state,
     labelUrl: s.labelUrl,
     customsInvoice: s.customsInvoice,
@@ -513,7 +520,8 @@ export function mapOrderRowToResponse(
     confirmed: row.confirmed,
     itemsTotal,
     // what the buyer pays: the total the database holds once the order is confirmed (the items and
-    // the delivery fixed then), before that the items and the delivery of now
+    // the delivery fixed then), before that the items and the delivery of now (the items alone while
+    // the price of a carrier is not known)
     total: row.confirmed
       ? decimalToNumber(row.total)
       : Math.round((itemsTotal + (delivery?.price ?? 0)) * 100) / 100,
@@ -545,7 +553,17 @@ export function mapOrderRowToResponse(
           // what keeps the order from its sending, the warning of the provider about an order
           // already sent (left out while there is none), and the money of the order
           holds: holdsOf(row.holds),
+          unkeptParcels: (row.unkeptParcels ?? []) as unknown as UnkeptParcelDto[],
+          bouncedMails: (row.bouncedMails ?? []) as unknown as BouncedMailDto[],
           ...(row.fraudWarnedAt ? { fraudWarnedAt: row.fraudWarnedAt } : {}),
+          // a pickup the buyer was reminded to collect: when the system refuses it
+          ...(row.status === 'shipped' && row.pickupRemindedAt && row.delivery?.method === 'pickup'
+            ? {
+                pickupRefusalAt: new Date(
+                  row.pickupRemindedAt.getTime() + shopSettings().pickupKeepDays * 86_400_000,
+                ),
+              }
+            : {}),
           money: context.money.get(row.id) ?? [],
         }
       : {
@@ -554,5 +572,24 @@ export function mapOrderRowToResponse(
           // the payment is checked: never which check (a warning of fraud can be wrong)
           paymentCheck: holdsOf(row.holds).some((hold) => PAYMENT_CHECKS.has(hold.reason)),
         }),
+  };
+}
+
+// the card of an order as its reader gets it, every route that answers with it: an admin without
+// the right of the money gets the money the buyer sees (the prices, the delivery the buyer pays, the
+// money of the statements), not what the shop pays the carriers nor the lines of the money journal
+// (CLAUDE.md, the right of the money, 1)
+export async function cardFor(
+  actor: { actorId: number | string; actorRole: string },
+  card: OrderResponseDto,
+): Promise<OrderResponseDto> {
+  if (actor.actorRole !== 'ADMIN') return card;
+  if (await seesShopMoney({ actorId: Number(actor.actorId), actorRole: 'ADMIN' })) return card;
+  return {
+    ...card,
+    ...(card.shipments
+      ? { shipments: card.shipments.map((send) => ({ ...send, cost: null })) }
+      : {}),
+    ...(card.money ? { money: [] } : {}),
   };
 }

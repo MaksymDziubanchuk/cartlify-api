@@ -128,10 +128,12 @@ const settingsProperties = {
     description: `A number: the digits after the point, 0 to ${DECIMALS_MAX} (0 when not said); no other type has them.`,
   },
   minValue: {
+    'x-money': 'none',
     type: ['number', 'null'],
     description: 'A number: the lowest value; no other type has it.',
   },
   maxValue: {
+    'x-money': 'none',
     type: ['number', 'null'],
     description: 'A number: the highest value, not below the lowest; no other type has it.',
   },
@@ -200,8 +202,8 @@ const attributeFields = {
   isMain: { type: 'boolean' },
   inFilters: { type: 'boolean' },
   decimals: { type: ['integer', 'null'] },
-  minValue: { type: ['number', 'null'] },
-  maxValue: { type: ['number', 'null'] },
+  minValue: { 'x-money': 'none', type: ['number', 'null'] },
+  maxValue: { 'x-money': 'none', type: ['number', 'null'] },
   createdAt: { type: 'string', format: 'date-time' },
   updatedAt: { type: 'string', format: 'date-time' },
 } as const;
@@ -248,7 +250,7 @@ const attributesListResponse = {
   additionalProperties: false,
   properties: {
     items: { type: 'array', items: { $ref: 'attributeListItemSchema#' } },
-    total: { type: 'integer' },
+    total: { 'x-money': 'none', type: 'integer' },
   },
   required: ['items', 'total'],
 } as const;

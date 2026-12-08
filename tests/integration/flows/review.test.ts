@@ -6,7 +6,7 @@ import { startApp, stopApp } from '../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../helpers/csrf.js';
 import { asAdmin } from '../../helpers/db.js';
 import { closeSessions, createProduct, createUser } from '../../helpers/factories.js';
-import { placeOrder } from '../../helpers/orders.js';
+import { deliverByHand, placeOrder, recordSend } from '../../helpers/orders.js';
 
 // a review from the delivery to its removal, through the routes of orders, products, reviews and
 // users: the buyer of a delivered order reviews the product, others vote, the product counts the
@@ -39,13 +39,9 @@ describe('a review from the delivery to its removal', () => {
     userIds.push(buyer.id, voter.id, critic.id, admin.id);
 
     // a delivered order of the buyer
-    const orderId = await placeOrder(app, csrf, buyer, product, 'shipped');
-    const delivered = await app.inject({
-      method: 'PATCH',
-      url: `/api/orders/${orderId}/status`,
-      headers: withCsrf(csrf, accessCookie(admin)),
-      payload: { status: 'delivered' },
-    });
+    const orderId = await placeOrder(app, csrf, buyer, product, 'paid');
+    expect((await recordSend(app, csrf, admin, orderId)).statusCode).toBe(200);
+    const delivered = await deliverByHand(app, csrf, admin, orderId);
     expect(delivered.statusCode).toBe(200);
 
     // two reviews: the buyer of the product and someone who did not buy it

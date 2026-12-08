@@ -15,18 +15,20 @@ import {
 } from '../../../helpers/factories.js';
 import { watchMail } from '../../../helpers/mail.js';
 import {
+  deliverByHand,
+  deliveryBody,
   holdForReview,
   placeOrder,
   placeOrderOf,
-  shippingCostOf,
-  shippingLinesOf,
+  recordSend,
+  seenStatusOf,
 } from '../../../helpers/orders.js';
 
-// the desk of the orders of an admin: the steps shipped and delivered go to the admin log and a
-// double click mails once; the list finds orders by the buyer, the statuses, the text of a buyer
-// or a recipient and the product, names the buyer in each row, gives a csv for the courier; a step
-// goes for many orders at once, each with its own answer. Other files make orders at the same time:
-// a test looks only at the orders of its own buyers
+// the desk of the orders of an admin: the send and the delivery of its parcel go to the admin log
+// and a double click mails once; the list finds orders by the buyer, the statuses, the text of a
+// buyer or a recipient and the product, names the buyer in each row, gives a csv for the courier; a
+// step of pickups goes for many at once, each with its own answer. Other files make orders at the
+// same time: a test looks only at the orders of its own buyers
 
 let app: FastifyInstance;
 let csrf: Csrf;
@@ -53,13 +55,20 @@ afterAll(async () => {
   }
 });
 
-const setStatus = (orderId: number, status: string) =>
-  app.inject({
-    method: 'PATCH',
-    url: `/api/orders/${orderId}/status`,
-    headers: withCsrf(csrf, accessCookie(admin)),
-    payload: { status },
-  });
+const { address: _address, ...person } = deliveryBody;
+const pickupBody = { ...person, method: 'pickup' };
+
+// a paid pickup of a new buyer
+const paidPickup = async () =>
+  placeOrder(
+    app,
+    csrf,
+    await newUser(),
+    await createProduct({ price: 10, stock: 5 }),
+    'paid',
+    1,
+    pickupBody,
+  );
 
 const listAs = (actor: TestUser, query: string) =>
   app.inject({
@@ -83,8 +92,8 @@ const statusLinesOf = (orderId: number) =>
     }),
   );
 
-describe('PATCH /api/orders/:orderId/status', () => {
-  it('writes each step to the admin log in the name of the admin', async () => {
+describe('POST /api/orders/:orderId/shipments', () => {
+  it('writes the send and the delivery of its parcel to the admin log in the name of the admin', async () => {
     const orderId = await placeOrder(
       app,
       csrf,
@@ -93,13 +102,13 @@ describe('PATCH /api/orders/:orderId/status', () => {
       'paid',
     );
 
-    await setStatus(orderId, 'shipped');
-    await setStatus(orderId, 'delivered');
+    await recordSend(app, csrf, admin, orderId);
+    await deliverByHand(app, csrf, admin, orderId);
 
     expect(await statusLinesOf(orderId)).toEqual([
       {
         actorId: admin.id,
-        // shipped by hand: the send is recorded, with nothing known of it
+        // sent by hand: the send is recorded, with nothing known of it
         meta: [
           { field: 'status', old: 'paid', new: 'shipped' },
           {
@@ -109,33 +118,17 @@ describe('PATCH /api/orders/:orderId/status', () => {
           },
         ],
       },
-      { actorId: admin.id, meta: [{ field: 'status', old: 'shipped', new: 'delivered' }] },
     ]);
-  });
-
-  // a double click: the second request read the order before the first one shipped it
-  it('ships an order once when two requests come together, with one mail and one line', async () => {
-    const orderId = await placeOrder(
-      app,
-      csrf,
-      await newUser(),
-      await createProduct({ price: 10 }),
-      'paid',
+    const [delivered] = await asAdmin((tx) =>
+      tx.adminAuditLog.findMany({
+        where: { entityType: 'order', entityId: orderId, event: 'order.parcel_deliver' },
+        select: { actorId: true, meta: true },
+      }),
     );
-    const mails = watchMail();
-
-    const answers = await Promise.all([
-      setStatus(orderId, 'shipped'),
-      setStatus(orderId, 'shipped'),
-    ]);
-
-    expect(answers.map((res) => res.statusCode).sort()).toEqual([200, 409]);
-    const refused = answers.find((res) => res.statusCode === 409)!;
-    expect(['ORDER_STATUS_CHANGED', 'ORDER_STATUS_TRANSITION_INVALID']).toContain(
-      refused.json().errorCode,
+    expect(delivered).toMatchObject({ actorId: admin.id });
+    expect(delivered!.meta).toEqual(
+      expect.arrayContaining([{ field: 'status', old: 'shipped', new: 'delivered' }]),
     );
-    expect(mails).toHaveLength(1);
-    expect(await statusLinesOf(orderId)).toHaveLength(1);
   });
 });
 
@@ -397,24 +390,37 @@ describe('GET /api/orders for an admin', () => {
 });
 
 describe('POST /api/orders/status', () => {
-  const bulk = (payload: Record<string, unknown>, actor: TestUser = admin) =>
-    app.inject({
+  // the desk sends the status each order shows on the page: an order that names none gets it read
+  // just before, as the page read it
+  const bulk = async (payload: Record<string, unknown>, actor: TestUser = admin) => {
+    const orders = Array.isArray(payload.orders)
+      ? await Promise.all(
+          (payload.orders as Record<string, unknown>[]).map(async (one) =>
+            one && typeof one === 'object' && !('from' in one) && one.orderId !== undefined
+              ? { ...one, from: await seenStatusOf(one.orderId as number) }
+              : one,
+          ),
+        )
+      : payload.orders;
+    return app.inject({
       method: 'POST',
       url: '/api/orders/status',
       headers: withCsrf(csrf, accessCookie(actor)),
-      payload,
+      payload: payload.orders === undefined ? payload : { ...payload, orders },
     });
+  };
 
-  it('ships many orders, each on its own, and names what each got', async () => {
+  it('makes many pickups ready, each on its own, and names what each got', async () => {
     const buyer = await newUser();
     const product = await createProduct({ price: 10, stock: 5 });
-    const first = await placeOrder(app, csrf, buyer, product, 'paid');
-    const second = await placeOrder(app, csrf, buyer, product, 'paid');
-    const waiting = await placeOrder(app, csrf, buyer, product, 'waiting');
+    const first = await placeOrder(app, csrf, buyer, product, 'paid', 1, pickupBody);
+    const second = await placeOrder(app, csrf, buyer, product, 'paid', 1, pickupBody);
+    const waiting = await placeOrder(app, csrf, buyer, product, 'waiting', 1, pickupBody);
+    const manual = await placeOrder(app, csrf, buyer, product, 'paid');
     const mails = watchMail();
 
     const res = await bulk({
-      orders: [{ orderId: first }, { orderId: waiting }, { orderId: second }],
+      orders: [{ orderId: first }, { orderId: waiting }, { orderId: manual }, { orderId: second }],
       status: 'shipped',
     });
 
@@ -426,6 +432,13 @@ describe('POST /api/orders/status', () => {
         ok: false,
         errorCode: 'ORDER_STATUS_TRANSITION_INVALID',
         details: { status: 'waiting', requested: 'shipped' },
+      },
+      // an order sent by parcels follows them: its send is recorded on its own
+      {
+        orderId: manual,
+        ok: false,
+        errorCode: 'ORDER_STATUS_FOLLOWS_PARCELS',
+        details: { orderId: manual },
       },
       { orderId: second, ok: true, status: 'shipped', returnStatus: 'none' },
     ]);
@@ -440,151 +453,108 @@ describe('POST /api/orders/status', () => {
     ]);
   });
 
+  // the desk saw both pickups paid; another admin made one of them ready meanwhile
+  it('takes no step for an order no longer in the status the page saw, and steps the others', async () => {
+    const moved = await paidPickup();
+    const fresh = await paidPickup();
+    const seen = { moved: await seenStatusOf(moved), fresh: await seenStatusOf(fresh) };
+    expect(
+      (await bulk({ orders: [{ orderId: moved, from: seen.moved }], status: 'shipped' }))
+        .statusCode,
+    ).toBe(200);
+    const mails = watchMail();
+
+    const res = await bulk({
+      orders: [
+        { orderId: moved, from: seen.moved },
+        { orderId: fresh, from: seen.fresh },
+      ],
+      status: 'shipped',
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().results).toEqual([
+      {
+        orderId: moved,
+        ok: false,
+        errorCode: 'ORDER_STATUS_CHANGED',
+        details: { orderId: moved, status: 'shipped' },
+      },
+      { orderId: fresh, ok: true, status: 'shipped', returnStatus: 'none' },
+    ]);
+    // the order that moved on keeps the one step of the other admin
+    expect(await statusLinesOf(moved)).toHaveLength(1);
+    expect(mails).toHaveLength(1);
+  });
+
   it.each([
     ['no orders', { orders: [], status: 'shipped' }],
-    ['a cancel', { orders: [{ orderId: 5 }], status: 'cancelled' }],
+    ['a cancel', { orders: [{ orderId: 5, from: 'paid' }], status: 'cancelled' }],
     ['the list of ids it had before', { orderIds: [5], status: 'shipped' }],
+    ['an order without the status the page saw', { orders: [{ orderId: 5 }], status: 'shipped' }],
     [
-      'an order with a send that breaks the schema',
-      { orders: [{ orderId: 5, shipments: [{ cost: -1 }] }], status: 'shipped' },
+      'an order with a status the page saw that no order has',
+      { orders: [{ orderId: 5, from: 'sent' }], status: 'shipped' },
     ],
   ])('refuses %s', async (_case, payload) => {
-    const res = await bulk(payload);
+    // the body as it is: nothing filled in for it
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/orders/status',
+      headers: withCsrf(csrf, accessCookie(admin)),
+      payload,
+    });
 
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ errorCode: 'VALIDATION_ERROR' });
   });
 
-  it('takes an order named twice once: the second time it is shipped already', async () => {
-    const orderId = await placeOrder(
-      app,
-      csrf,
-      await newUser(),
-      await createProduct({ price: 10, stock: 5 }),
-      'paid',
-    );
+  it('takes an order named twice once: the second time it is not in the status the page saw', async () => {
+    const orderId = await paidPickup();
+    const from = await seenStatusOf(orderId);
 
-    const res = await bulk({ orders: [{ orderId }, { orderId }], status: 'shipped' });
+    const res = await bulk({
+      orders: [
+        { orderId, from },
+        { orderId, from },
+      ],
+      status: 'shipped',
+    });
 
     expect(res.json().results).toEqual([
       { orderId, ok: true, status: 'shipped', returnStatus: 'none' },
-      expect.objectContaining({ orderId, ok: false, errorCode: 'ORDER_STATUS_TRANSITION_INVALID' }),
-    ]);
-  });
-
-  it('ships each order with its own send, a number, a link or nothing', async () => {
-    const buyer = await newUser();
-    const product = await createProduct({ price: 10, stock: 5 });
-    const named = await placeOrder(app, csrf, buyer, product, 'paid');
-    const bare = await placeOrder(app, csrf, buyer, product, 'paid');
-
-    const res = await bulk({
-      status: 'shipped',
-      orders: [
-        {
-          orderId: named,
-          shipments: [
-            {
-              carrier: 'DHL',
-              trackingNumber: 'A1',
-              trackingUrl: 'https://t.example.com/A1',
-              cost: 5,
-            },
-          ],
-        },
-        { orderId: bare },
-      ],
-    });
-
-    expect(res.json().results.map((r: { ok: boolean }) => r.ok)).toEqual([true, true]);
-    const sends = await asAdmin((tx) =>
-      tx.orderShipment.findMany({
-        where: { orderId: { in: [named, bare] } },
-        orderBy: { orderId: 'asc' },
-      }),
-    );
-    expect(sends).toEqual([
-      expect.objectContaining({ orderId: named, carrier: 'DHL', trackingNumber: 'A1' }),
-      expect.objectContaining({ orderId: bare, carrier: null, trackingNumber: null }),
-    ]);
-    expect(await shippingCostOf(sends[0]!.id)).toBe(5);
-    expect(await shippingCostOf(sends[1]!.id)).toBeNull();
-  });
-
-  it('names an order whose send breaks a rule and ships the others', async () => {
-    const buyer = await newUser();
-    const product = await createProduct({ price: 10, stock: 5 });
-    const wrong = await placeOrder(app, csrf, buyer, product, 'paid');
-    const fine = await placeOrder(app, csrf, buyer, product, 'paid');
-
-    const res = await bulk({
-      status: 'shipped',
-      orders: [{ orderId: wrong, shipments: [{ trackingNumber: 'A1' }] }, { orderId: fine }],
-    });
-
-    expect(res.json().results).toEqual([
-      expect.objectContaining({
-        orderId: wrong,
+      {
+        orderId,
         ok: false,
-        errorCode: 'SHIPMENT_CARRIER_REQUIRED',
-      }),
-      { orderId: fine, ok: true, status: 'shipped', returnStatus: 'none' },
+        errorCode: 'ORDER_STATUS_CHANGED',
+        details: { orderId, status: 'shipped' },
+      },
     ]);
   });
 
-  it('takes many orders one step back, each with its own choice for the cost', async () => {
-    const buyer = await newUser();
-    const product = await createProduct({ price: 10, stock: 5 });
-    const kept = await placeOrder(app, csrf, buyer, product, 'paid');
-    const cleared = await placeOrder(app, csrf, buyer, product, 'paid');
-    await bulk({
-      status: 'shipped',
-      orders: [
-        { orderId: kept, shipments: [{ carrier: 'DHL', cost: 5 }] },
-        { orderId: cleared, shipments: [{ carrier: 'DHL', cost: 5 }] },
-      ],
-    });
+  it('takes many pickups one step back', async () => {
+    const first = await paidPickup();
+    const second = await paidPickup();
+    await bulk({ status: 'shipped', orders: [{ orderId: first }, { orderId: second }] });
 
-    const res = await bulk({
-      status: 'paid',
-      orders: [
-        { orderId: kept, keepShippingCost: true },
-        { orderId: cleared, keepShippingCost: false },
-      ],
-    });
+    const res = await bulk({ status: 'paid', orders: [{ orderId: first }, { orderId: second }] });
 
     expect(res.json().results).toEqual([
-      { orderId: kept, ok: true, status: 'paid', returnStatus: 'none' },
-      { orderId: cleared, ok: true, status: 'paid', returnStatus: 'none' },
-    ]);
-    const sends = await asAdmin((tx) =>
-      tx.orderShipment.findMany({
-        where: { orderId: { in: [kept, cleared] } },
-        orderBy: { orderId: 'asc' },
-      }),
-    );
-    expect(sends.map((s) => s.expense)).toEqual([true, false]);
-    // the cost kept stays a line of the journal, the one taken back is corrected to nothing
-    expect(await shippingCostOf(sends[0]!.id)).toBe(5);
-    expect(await shippingCostOf(sends[1]!.id)).toBe(0);
-    expect((await shippingLinesOf(sends[1]!.id)).map((l) => [l.event, l.amount])).toEqual([
-      ['money.shipping_cost', -5],
-      ['money.correction', 5],
+      { orderId: first, ok: true, status: 'paid', returnStatus: 'none' },
+      { orderId: second, ok: true, status: 'paid', returnStatus: 'none' },
     ]);
   });
 
   // an order something holds answers why, the others take the step
-  it('names an order something holds and ships the others', async () => {
-    const buyer = await newUser();
-    const product = await createProduct({ price: 10, stock: 5 });
-    const held = await placeOrder(app, csrf, buyer, product, 'paid');
-    const free = await placeOrder(app, csrf, buyer, product, 'paid');
+  it('names a pickup something holds and makes the others ready', async () => {
+    const held = await paidPickup();
+    const free = await paidPickup();
     await holdForReview(held);
     const mails = watchMail();
 
     const res = await bulk({
       status: 'shipped',
-      orders: [{ orderId: held, shipments: [{ carrier: 'DHL', cost: 5 }] }, { orderId: free }],
+      orders: [{ orderId: held }, { orderId: free }],
     });
 
     expect(res.statusCode).toBe(200);
@@ -597,7 +567,9 @@ describe('POST /api/orders/status', () => {
       },
       { orderId: free, ok: true, status: 'shipped', returnStatus: 'none' },
     ]);
-    expect(await asAdmin((tx) => tx.orderShipment.count({ where: { orderId: held } }))).toBe(0);
+    expect(
+      (await asAdmin((tx) => tx.order.findUniqueOrThrow({ where: { id: held } }))).status,
+    ).toBe('paid');
     expect(mails).toHaveLength(1);
   });
 

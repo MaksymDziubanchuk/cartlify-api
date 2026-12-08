@@ -8,7 +8,7 @@ import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { inCommittedTx, type Actor, type DbSession } from '../../../helpers/db.js';
 import { itemIdsOf } from '../../../helpers/dbMoney.js';
-import { paidOrderOf } from '../../../helpers/dbOrders.js';
+import { paidOrderOf, shipIn } from '../../../helpers/dbOrders.js';
 import {
   closeSessions,
   createProduct,
@@ -59,10 +59,7 @@ async function statementBy(
 ): Promise<Made> {
   const orderId = await paidOrderOf(db, buyer.id, admin.id, [[variantId, 1]]);
   const [itemId] = await itemIdsOf(db, admin.id, orderId);
-  await db.rows(
-    `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-    orderId,
-  );
+  await shipIn(db, orderId);
   await db.as(actor);
   await db.rows(
     `select set_config('cartlify.request_ip', '10.20.30.40', true),
@@ -214,17 +211,17 @@ describe('who reads the journal', () => {
     expect((await get('groupBy=event', actor(), 'return-log/groups')).statusCode).toBe(status);
   });
 
-  it('hides who root is from an admin, who finds no line of root by its account or role', async () => {
+  it('shows the id of root to an admin, its person hidden, and finds its lines by its account or role', async () => {
     const [seen] = (await read(`returnId=${byRoot.returnId}`)).items;
     const [shown] = (await read(`returnId=${byRoot.returnId}`, root)).items;
 
-    expect(seen).toMatchObject({ id: shown!.id, actorId: 0, actorRole: 'ROOT' });
+    expect(seen).toMatchObject({ id: shown!.id, actorId: root.id, actorRole: 'ROOT' });
     expect(JSON.stringify(seen)).not.toContain(root.email);
     expect(JSON.stringify(seen)).not.toContain('Return log root');
     expect(shown).toMatchObject({ actorId: root.id, actor: { email: root.email } });
 
     for (const query of [`actorId=${root.id}`, `actorRole=ROOT&orderId=${byRoot.orderId}`]) {
-      expect(await found(query)).toEqual([]);
+      expect(await found(query)).toHaveLength(1);
       expect(await found(query, root)).toHaveLength(1);
     }
   });
@@ -300,11 +297,11 @@ describe('GET /api/admin/return-log/groups', () => {
     ]);
   });
 
-  it('keeps root one group of the hidden id for an admin, and the system the one without an account', async () => {
+  it('keeps root a group of its own id for an admin, and the system the one without an account', async () => {
     const of = async (made: Made, actor: TestUser) =>
       (await groups(`orderId=${made.orderId}&groupBy=actorId,actorRole`, actor)).items;
 
-    expect(await of(byRoot, admin)).toEqual([{ actorId: 0, actorRole: 'ROOT', count: 1 }]);
+    expect(await of(byRoot, admin)).toEqual([{ actorId: root.id, actorRole: 'ROOT', count: 1 }]);
     expect(await of(byRoot, root)).toEqual([{ actorId: root.id, actorRole: 'ROOT', count: 1 }]);
     expect(await of(bySystem, admin)).toEqual([{ actorId: null, actorRole: null, count: 1 }]);
   });

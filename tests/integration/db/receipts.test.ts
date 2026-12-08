@@ -3,7 +3,9 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { prisma } from '@db/client.js';
 
 import { inRolledBackTx, type Actor, type DbSession } from '../../helpers/db.js';
+import { giveMoneyRight } from '../../helpers/moneyManager.js';
 import { begun, settledOf, shopCancelOf, SYSTEM } from '../../helpers/dbMoney.js';
+import { deliverIn, shipIn } from '../../helpers/dbOrders.js';
 import { invoicedOrderOf, invoiceShopOf, receiptMomentOf } from '../../helpers/dbTaxDocuments.js';
 import {
   closeSessions,
@@ -25,13 +27,17 @@ import { asDbSession, inOwnerTx } from '../../helpers/ownerDb.js';
 let buyer: TestUser;
 let admin: TestUser;
 let root: TestUser;
+// an admin root allowed to handle the money
+let cashier: TestUser;
 let socks: TestProduct;
 let caps: TestProduct;
 
 beforeAll(async () => {
   buyer = await createUser();
-  admin = await createUser({ role: 'ADMIN' });
+  admin = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
+  cashier = await createUser({ role: 'ADMIN', money: false });
+  await giveMoneyRight(root.id, cashier.id);
   // 10 a unit
   socks = await createProduct({ stock: 50 });
   caps = await createProduct({ stock: 50 });
@@ -39,13 +45,14 @@ beforeAll(async () => {
 
 afterAll(async () => {
   try {
-    await closeSessions([buyer.id, admin.id, root.id]);
+    await closeSessions([buyer.id, admin.id, root.id, cashier.id]);
   } finally {
     await prisma.$disconnect();
   }
 });
 
 const adminActor = (): Actor => ({ role: 'ADMIN', userId: admin.id });
+const cashierActor = (): Actor => ({ role: 'ADMIN', userId: cashier.id });
 
 // the shop of the test: invoices of every order, the receipt of a sale at the moment given
 async function shopOf(db: DbSession, moment: 'payment' | 'shipment' | null) {
@@ -98,10 +105,10 @@ const docsOf = async (db: DbSession, orderId: number) => {
 
 const kindsOf = (docs: Doc[]) => docs.map((d) => d.kind);
 
-// an admin marks the order sent
+// an admin sends the order: a send by hand recorded, which the order follows
 async function ship(db: DbSession, orderId: number) {
   await db.as(adminActor());
-  await db.rows(`update cartlify.orders set status = 'shipped' where id = $1`, orderId);
+  await shipIn(db, orderId);
 }
 
 // a refund of the items named of the order that is sent and succeeds: a credit note
@@ -216,14 +223,19 @@ describe('the receipts the database makes with the documents', () => {
     });
   });
 
-  it('makes the receipt of a sale once, when the order is sent again after a step back', async () => {
+  // a delivered order whose parcel is on its way again (the admin took the delivery back) is shipped
+  // anew: no second receipt
+  it('makes the receipt of a sale once, when the order is shipped again', async () => {
     const docs = await inRolledBackTx(async (db) => {
       await shopOf(db, 'shipment');
       const orderId = await paidOrder(db);
       await ship(db, orderId);
-      await db.as(adminActor());
-      await db.rows(`update cartlify.orders set status = 'paid' where id = $1`, orderId);
-      await ship(db, orderId);
+      await deliverIn(db, orderId);
+      await db.rows(
+        `update cartlify.order_shipments set state = 'sent'
+         where "orderId" = $1 and "stateByHand" returning id`,
+        orderId,
+      );
       return docsOf(db, orderId);
     });
 
@@ -422,8 +434,9 @@ describe('a receipt confirmed by hand (confirm_receipt_manual)', () => {
   it.each([
     ['the system', (): Actor | null => SYSTEM],
     ['a buyer', (): Actor | null => ({ role: 'USER', userId: buyer.id })],
+    ['an admin without the right on the money', (): Actor | null => adminActor()],
     ['nobody', (): Actor | null => null],
-  ])('is for an admin or root: %s gets RECEIPT_FORBIDDEN', async (_who, actor) => {
+  ])('is for root or a money admin: %s gets RECEIPT_FORBIDDEN', async (_who, actor) => {
     const outcome = await inRolledBackTx(async (db) => {
       const { receipt } = await refusedReceiptOf(db);
       await db.as(actor());
@@ -434,7 +447,7 @@ describe('a receipt confirmed by hand (confirm_receipt_manual)', () => {
   });
 
   it.each([
-    ['an admin', () => adminActor()],
+    ['a money admin', () => cashierActor()],
     ['root', (): Actor => ({ role: 'ROOT', userId: root.id })],
   ])(
     'confirms a refused receipt with its number and its link, by %s, and stops its tries',
@@ -471,7 +484,7 @@ describe('a receipt confirmed by hand (confirm_receipt_manual)', () => {
     async (url) => {
       const result = await inRolledBackTx(async (db) => {
         const { orderId, receipt } = await refusedReceiptOf(db);
-        await db.as(adminActor());
+        await db.as(cashierActor());
         const done = await db.attempt(CONFIRM, receipt.id, 'fiskaly', 'A-HAND1', url);
         return { done, row: (await docsOf(db, orderId)).find((d) => d.id === receipt.id)! };
       });
@@ -486,7 +499,7 @@ describe('a receipt confirmed by hand (confirm_receipt_manual)', () => {
       await shopOf(db, 'payment');
       const orderId = await paidOrder(db);
       const receipt = (await docsOf(db, orderId)).find((d) => d.kind === 'receipt')!;
-      await db.as(adminActor());
+      await db.as(cashierActor());
       await db.attempt(CONFIRM, receipt.id, 'fiskaly', 'A-HAND2', null);
       return (await docsOf(db, orderId)).find((d) => d.id === receipt.id)!;
     });
@@ -497,7 +510,7 @@ describe('a receipt confirmed by hand (confirm_receipt_manual)', () => {
   it('does not confirm a receipt registered or confirmed already: RECEIPT_STATE_INVALID', async () => {
     const result = await inRolledBackTx(async (db) => {
       const { receipt } = await refusedReceiptOf(db);
-      await db.as(adminActor());
+      await db.as(cashierActor());
       await db.attempt(CONFIRM, receipt.id, 'fiskaly', 'A-HAND1', null);
       const twice = await db.attempt(CONFIRM, receipt.id, 'fiskaly', 'A-HAND3', null);
 
@@ -505,7 +518,7 @@ describe('a receipt confirmed by hand (confirm_receipt_manual)', () => {
       const other = (await docsOf(db, await paidOrder(db))).find((d) => d.kind === 'receipt')!;
       await db.as(SYSTEM);
       await record(db, other.id, 'registered', { number: 'A-CSV9' });
-      await db.as(adminActor());
+      await db.as(cashierActor());
       const registered = await db.attempt(CONFIRM, other.id, 'fiskaly', 'A-HAND4', null);
       return { twice, registered };
     });
@@ -520,7 +533,7 @@ describe('a receipt confirmed by hand (confirm_receipt_manual)', () => {
   ])('takes no confirmation with %s: RECEIPT_RESULT_INVALID', async (_name, number) => {
     const outcome = await inRolledBackTx(async (db) => {
       const { receipt } = await refusedReceiptOf(db);
-      await db.as(adminActor());
+      await db.as(cashierActor());
       return db.attempt(CONFIRM, receipt.id, 'fiskaly', number, null);
     });
 
@@ -530,7 +543,7 @@ describe('a receipt confirmed by hand (confirm_receipt_manual)', () => {
   it('is no step for an invoice: RECEIPT_NOT_FOUND', async () => {
     const outcome = await inRolledBackTx(async (db) => {
       const { receipt } = await refusedReceiptOf(db);
-      await db.as(adminActor());
+      await db.as(cashierActor());
       return db.attempt(CONFIRM, receipt.documentId, 'fiskaly', 'A-HAND5', null);
     });
 

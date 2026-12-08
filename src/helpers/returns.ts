@@ -47,6 +47,12 @@ export const RETURN_NOTE_MAX = 500;
 // of the directive); the shop may hold it until the goods are back or the parcel is proven
 export const REFUND_DAYS = 14;
 
+// the days the law gives the buyer to send the goods back after the notice of withdrawal: 14,
+// whatever days the contract gives to withdraw (Directive 2011/83, article 14); for a statement of
+// the form without the code they count from the acceptance of an admin (until then the person was
+// asked to send nothing)
+export const SEND_BACK_DAYS = 14;
+
 // the code of a statement the buyer and the admins see: W for a withdrawal, R for a return outside
 // it, the order and the number of the statement in it (W42-2); the database sets the number once
 export const returnCodeOf = (basis: string, orderId: number, number: number): string =>

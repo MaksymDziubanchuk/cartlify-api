@@ -14,8 +14,8 @@ import {
 import { shippingData } from '../../helpers/orders.js';
 
 // a price that changes between the cart and its confirmation, through the routes of products and
-// orders: the confirmation does not take an old price, the cart read again shows the new one and
-// the confirmation takes it; a sale put on meanwhile lowers the total the same way. The price is
+// orders: the confirmation of the sum the page showed with the old price is refused, the cart
+// read again shows the new one and the confirmation of that sum takes it; a sale put on meanwhile lowers the total the same way. The price is
 // the price of the variant in the cart: the other variant of the product keeps its own
 let app: FastifyInstance;
 let csrf: Csrf;
@@ -47,15 +47,16 @@ async function cartOf(buyer: TestUser, variantId: number, quantity: number) {
     payload: { variantId, quantity },
   });
   expect(res.statusCode).toBe(200);
-  return res.json() as { id: number; total: number };
+  return res.json() as { id: number; total: number; itemsTotal: number };
 }
 
-const confirm = (buyer: TestUser, orderId: number) =>
+// the confirmation of the sum of the items the page showed the buyer last
+const confirm = (buyer: TestUser, orderId: number, expectedItemsTotal: number) =>
   app.inject({
     method: 'POST',
     url: '/api/orders/current/confirm',
     headers: asBuyer(buyer),
-    payload: { orderId, ...shippingData },
+    payload: { orderId, expectedItemsTotal, ...shippingData },
   });
 
 const readCart = (buyer: TestUser) =>
@@ -85,8 +86,14 @@ describe('a price that changes before the confirmation', () => {
     });
     expect(raised.statusCode).toBe(200);
 
-    const stale = await confirm(buyer, cart.id);
-    expect(stale.json()).toMatchObject({ errorCode: 'ORDER_PRICES_CHANGED' });
+    const stale = await confirm(buyer, cart.id, cart.itemsTotal);
+    expect(stale.json()).toMatchObject({
+      errorCode: 'ORDER_PRICES_CHANGED',
+      details: {
+        itemsTotal: 35,
+        items: [expect.objectContaining({ variantId: white.id, price: 25 })],
+      },
+    });
     const reread = (await readCart(buyer)).json();
     expect(reread).toMatchObject({ total: 35 });
     expect(
@@ -98,7 +105,7 @@ describe('a price that changes before the confirmation', () => {
       [black.variantId, 10],
       [white.id, 25],
     ]);
-    expect((await confirm(buyer, cart.id)).statusCode).toBe(200);
+    expect((await confirm(buyer, cart.id, reread.itemsTotal)).statusCode).toBe(200);
   });
 
   it('refuses the old price, and confirms the new one once the cart is read again', async () => {
@@ -116,14 +123,15 @@ describe('a price that changes before the confirmation', () => {
     });
     expect(raised.statusCode).toBe(200);
 
-    const stale = await confirm(buyer, cart.id);
+    const stale = await confirm(buyer, cart.id, cart.itemsTotal);
     expect({ status: stale.statusCode, code: stale.json().errorCode }).toEqual({
       status: 409,
       code: 'ORDER_PRICES_CHANGED',
     });
 
-    expect((await readCart(buyer)).json()).toMatchObject({ id: cart.id, total: 24 });
-    const confirmed = await confirm(buyer, cart.id);
+    const reread = (await readCart(buyer)).json();
+    expect(reread).toMatchObject({ id: cart.id, total: 24 });
+    const confirmed = await confirm(buyer, cart.id, reread.itemsTotal);
     expect(confirmed.statusCode).toBe(200);
     expect(confirmed.json()).toMatchObject({ id: cart.id, status: 'waiting', total: 24 });
   });
@@ -144,8 +152,13 @@ describe('a price that changes before the confirmation', () => {
     });
     expect(sale.statusCode).toBe(200);
 
-    expect((await readCart(buyer)).json()).toMatchObject({ total: 30 });
-    const confirmed = await confirm(buyer, cart.id);
+    // the page that showed the old price is refused, the cart read again confirms the sale price
+    expect((await confirm(buyer, cart.id, cart.itemsTotal)).json()).toMatchObject({
+      errorCode: 'ORDER_PRICES_CHANGED',
+    });
+    const reread = (await readCart(buyer)).json();
+    expect(reread).toMatchObject({ total: 30 });
+    const confirmed = await confirm(buyer, cart.id, reread.itemsTotal);
     expect(confirmed.statusCode).toBe(200);
     expect(confirmed.json()).toMatchObject({ total: 30 });
   });

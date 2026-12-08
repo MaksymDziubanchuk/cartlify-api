@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 
 import { cursorDate, decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
@@ -52,7 +52,7 @@ export async function findAdmins(dto: FindAdminsDto): Promise<GetAdminsResponseD
   const where = cursorWhere ? { AND: [baseWhere, cursorWhere] } : baseWhere;
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       // set actor context for rls inside this transaction
       await setUserContext(tx, {
         userId: dto.actorId,

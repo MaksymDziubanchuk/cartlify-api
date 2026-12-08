@@ -4,6 +4,7 @@ import { moneyFormat } from '@helpers/money.js';
 import { greetingOf } from '@services/email/greeting.js';
 import { renderTemplate } from '@services/email/renderTemplate.js';
 import { sellerLineOf } from '@services/email/seller.js';
+import { mailZoneOf } from '../mailTime.js';
 
 // how money sent outside the app went (src/locales, returnWayWords.*); none for other
 const WAY_KEYS = ['bank_transfer', 'cash'];
@@ -54,7 +55,7 @@ export function buildReturnReimbursedTemplate(args: ReturnReimbursedTemplateArgs
   const dateLocale = locale === 'en' ? 'en-GB' : locale;
   const day = new Intl.DateTimeFormat(dateLocale, {
     dateStyle: 'long',
-    timeZone: args.timeZone || 'UTC',
+    timeZone: mailZoneOf(args.timeZone),
   });
 
   const orderId = String(args.orderId);

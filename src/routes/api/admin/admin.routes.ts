@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import authGuard from '@middlewares/auth.js';
+import requireMoneyManager from '@middlewares/requireMoneyManager.js';
 import requireRole from '@middlewares/requireRole.js';
+import validateId from '@middlewares/validateId.js';
 import { adminSchema } from './admin.schemas.js';
 import { adminController } from './admin.controllers.js';
 import { shopSettingsController } from '../shopSettings/shopSettings.controllers.js';
@@ -21,7 +23,7 @@ export default async function adminRouter(app: FastifyInstance) {
     '/reports/accounting',
     {
       config: { personalData: { kind: 'none', why: 'sums of the shop' } },
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), requireMoneyManager],
       schema: adminSchema.getAccountingReportSchema,
     },
     adminController.getAccountingReport,
@@ -31,7 +33,7 @@ export default async function adminRouter(app: FastifyInstance) {
     '/reports/accounting/products',
     {
       config: { personalData: { kind: 'none', why: 'sums of the products' } },
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), requireMoneyManager],
       schema: adminSchema.getAccountingProductsSchema,
     },
     adminController.getAccountingProducts,
@@ -41,7 +43,7 @@ export default async function adminRouter(app: FastifyInstance) {
     '/reports/accounting/variants',
     {
       config: { personalData: { kind: 'none', why: 'sums of the variants' } },
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), requireMoneyManager],
       schema: adminSchema.getAccountingVariantsSchema,
     },
     adminController.getAccountingVariants,
@@ -51,7 +53,7 @@ export default async function adminRouter(app: FastifyInstance) {
     '/reports/accounting/categories',
     {
       config: { personalData: { kind: 'none', why: 'sums of the categories' } },
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), requireMoneyManager],
       schema: adminSchema.getAccountingCategoriesSchema,
     },
     adminController.getAccountingCategories,
@@ -61,7 +63,7 @@ export default async function adminRouter(app: FastifyInstance) {
     '/reports/accounting/timeline',
     {
       config: { personalData: { kind: 'none', why: 'sums of the periods' } },
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), requireMoneyManager],
       schema: adminSchema.getAccountingTimelineSchema,
     },
     adminController.getAccountingTimeline,
@@ -72,7 +74,7 @@ export default async function adminRouter(app: FastifyInstance) {
     '/reports/vat',
     {
       config: { personalData: { kind: 'none', why: 'sums of the tax' } },
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), requireMoneyManager],
       schema: adminSchema.getVatReportSchema,
     },
     adminController.getVatReport,
@@ -86,6 +88,16 @@ export default async function adminRouter(app: FastifyInstance) {
       schema: adminSchema.getStockBatchesSchema,
     },
     adminController.getStockBatches,
+  );
+
+  // root corrects a batch written wrong at its delivery
+  app.patch(
+    '/stock/batches/:batchId',
+    {
+      preHandler: [authGuard, requireRole(['ROOT']), validateId('batchId')],
+      schema: adminSchema.patchStockBatchSchema,
+    },
+    adminController.patchStockBatch,
   );
 
   app.get(
@@ -122,7 +134,7 @@ export default async function adminRouter(app: FastifyInstance) {
     '/money-log',
     {
       config: { personalData: { kind: 'list', place: 'money_log' } },
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), requireMoneyManager],
       schema: adminSchema.getMoneyLogSchema,
     },
     adminController.getMoneyLog,
@@ -143,7 +155,7 @@ export default async function adminRouter(app: FastifyInstance) {
     '/money-log/groups',
     {
       config: { personalData: { kind: 'list', place: 'money_log_groups' } },
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), requireMoneyManager],
       schema: adminSchema.getMoneyLogGroupsSchema,
     },
     adminController.getMoneyLogGroups,
@@ -276,6 +288,25 @@ export default async function adminRouter(app: FastifyInstance) {
       schema: adminSchema.deleteAlertThresholdSchema,
     },
     adminController.deleteAlertThreshold,
+  );
+
+  // the mails of a kind of alerts, and the hours of the digest (decision 20 of the check of the logic)
+  app.put(
+    '/alerts/subscriptions/:kind/mail',
+    {
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      schema: adminSchema.putAlertMailSchema,
+    },
+    adminController.putAlertMail,
+  );
+
+  app.put(
+    '/alerts/digest',
+    {
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      schema: adminSchema.putAlertDigestSchema,
+    },
+    adminController.putAlertDigest,
   );
 
   // Close of a kind of alerts that only informs

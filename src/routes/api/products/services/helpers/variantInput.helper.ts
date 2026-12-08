@@ -84,7 +84,8 @@ export function planVariantImages(
 
     // a picture that is not there: a file the request does not have, an id that is no id
     const keyOk =
-      isInt(key) && (source.kind === 'files' ? key >= 0 && key < source.count : key >= 1);
+      isInt(key) &&
+      (source.kind === 'files' ? key >= 0 && key < source.count : key >= 1 && key <= MAX_ID);
     if (!keyOk) throw new BadRequestError('VARIANT_IMAGE_NOT_FOUND', { [keyName]: key ?? null });
 
     if (!isInt(position) || position < 1 || position > MAX_ID) {

@@ -6,6 +6,7 @@ import { failureOf } from '@helpers/failureOf.js';
 import { sendReturnMoneyEmail } from '@routes/api/returns/services/helpers/returnMoneyMail.helper.js';
 
 import { getPaymentProvider } from '@providers/payments/index.js';
+import { DisputeStateUnknownError } from '@providers/payments/types.js';
 import { disputeEvidenceOf, disputeFactsOf } from './helpers/disputeEvidence.helper.js';
 import { readLatePayment } from './helpers/latePayments.helper.js';
 import { sendWhatIsLeft } from './helpers/orderPaymentRefund.helper.js';
@@ -21,7 +22,7 @@ import { cancelBySystem } from './helpers/systemCancel.helper.js';
 
 import type { PaymentDispute, PaymentProviderName } from '@providers/payments/types.js';
 import type { PaymentRefundMailLogger } from './helpers/paymentRefundMails.helper.js';
-import { writeSystemLog } from '@db/systemLog.helper.js';
+import { writeAutomationSignal, writeSystemLog } from '@db/systemLog.helper.js';
 
 // The disputes of a payment at the bank, an inquiry of the bank included.
 // Every event of a dispute (and the
@@ -48,7 +49,7 @@ import { writeSystemLog } from '@db/systemLog.helper.js';
 type WorkerLogger = PaymentRefundMailLogger & { info?: (obj: unknown, msg?: string) => void };
 
 // NOT_AN_ORDER - the payment of the dispute is none of the shop's: no order has it, no late payment
-export type DisputeSkip = 'NOT_AN_ORDER';
+export type DisputeSkip = 'NOT_AN_ORDER' | 'DISPUTE_STATE_UNKNOWN';
 
 // what sync_payment_dispute answers
 type Synced =
@@ -125,7 +126,33 @@ export async function followDispute(
   disputeId: string,
   log: WorkerLogger,
 ): Promise<{ skipped?: DisputeSkip }> {
-  const dispute = await getPaymentProvider(provider).getDispute(disputeId);
+  let dispute: Awaited<ReturnType<ReturnType<typeof getPaymentProvider>['getDispute']>>;
+  try {
+    dispute = await getPaymentProvider(provider).getDispute(disputeId);
+  } catch (err) {
+    // a state the app does not know never passes: an error would bring the event back for days
+    if (!(err instanceof DisputeStateUnknownError)) throw err;
+    log.error(
+      { disputeId: err.disputeId, status: err.status },
+      'a dispute is in a state the app does not know',
+    );
+    // the admins are told where they look: the dispute needs a person at the provider
+    await writeAutomationSignal(
+      {
+        entityType: 'payment',
+        entityId: null,
+        action: 'PAYMENT_CHANGE',
+        changes: [
+          { field: 'disputeId', old: null, new: err.disputeId },
+          { field: 'status', old: null, new: err.status },
+        ],
+      },
+      'DISPUTE_STATE_UNKNOWN',
+    ).catch((logErr: unknown) =>
+      log.error(failureOf(logErr), 'the failure was not written to the system log'),
+    );
+    return { skipped: 'DISPUTE_STATE_UNKNOWN' };
+  }
   if (!dispute.paymentId) return { skipped: 'NOT_AN_ORDER' };
 
   const synced = await tx(async (db) => {
@@ -305,12 +332,18 @@ async function afterLost(
 // the days after its end that a dispute is still looked at for the money of its statements
 const ENDED_DAYS = 30;
 
+// an open dispute not read for this long is read again: an event of its end may have been lost
+const RESYNC_HOURS = 24;
+
 // Follows the disputes whose step did not finish when their event came (moneyRefund.worker.ts): open
-// without a draft and with nothing submitted, lost on an order not sent that is still paid, ended
+// without a draft and with nothing submitted, open and not read for a day (an event of its end may
+// have been lost), lost on an order not sent that is still paid and has units the system can cancel,
+// ended
 // with a statement of the order whose money goes by itself and waits (after a lost one, once the
 // money of the bank has its decision). Each is read from the provider
 // and followed as the webhook follows it; one that cannot be followed now is logged and left for the
-// next run. Returns how many were followed. paymentId limits the run (the tests)
+// next run; the one read longest ago goes first, so one that keeps failing stops no other. Returns
+// how many were followed. paymentId limits the run (the tests)
 export async function followDisputes(
   log: WorkerLogger,
   opts: { limit?: number; paymentId?: string } = {},
@@ -328,11 +361,21 @@ export async function followDisputes(
           (d.status not in ('warning_closed', 'won', 'lost', 'prevented')
             and d."draftedAt" is null and d."submissionCount" = 0)
           or (
+            d.status not in ('warning_closed', 'won', 'lost', 'prevented')
+            and d."updatedAt" < (now() at time zone 'utc') - make_interval(hours => ${RESYNC_HOURS}::int)
+          )
+          or (
             d.status = 'lost' and o.status = 'paid'::cartlify."OrderStatus"
             and not exists (
               select 1 from cartlify.order_shipments as s
-              where s."orderId" = o.id and s."returnId" is null and s."rolledBackAt" is null
+              where s."orderId" = o.id and s."returnId" is null
                 and s.state not in ('created', 'void_pending', 'voided')
+            )
+            -- the cancel of the system takes the units in no statement: with none it waits for them
+            and exists (
+              select 1 from cartlify.order_items as oi
+              where oi."orderId" = o.id
+                and oi.quantity > cartlify.item_units_stated(oi.id)
             )
           )
           or (
@@ -354,7 +397,7 @@ export async function followDisputes(
             ))
           )
         )
-      order by d.id
+      order by d."updatedAt", d.id
       limit ${limit}
     `);
   });

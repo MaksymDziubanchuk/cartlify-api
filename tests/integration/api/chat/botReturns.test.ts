@@ -8,7 +8,7 @@ import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { chatBotDriver, type Chat } from '../../../helpers/chatBot.js';
 import { closeChatSockets } from '../../../helpers/chatSocket.js';
-import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
+import { getCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { inCommittedTx } from '../../../helpers/db.js';
 import {
   handRefundOf,
@@ -28,7 +28,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { answerAsModel, stopModel, type ModelCall } from '../../../helpers/openai.js';
-import { placeOrder } from '../../../helpers/orders.js';
+import { deliverByHand, placeOrder } from '../../../helpers/orders.js';
 import { moveClock } from '../../../helpers/payments.js';
 import { returnFlows } from '../../../helpers/returnFlows.js';
 import { beginReturnRefund, failReturnRefund, refundReturn } from '../../../helpers/returns.js';
@@ -128,14 +128,6 @@ async function viewOf(buyer: TestUser, orderId: number) {
   return res.json();
 }
 
-const setStatus = (orderId: number, status: string) =>
-  app.inject({
-    method: 'PATCH',
-    url: `/api/orders/${orderId}/status`,
-    headers: withCsrf(csrf, accessCookie(admin)),
-    payload: { status },
-  });
-
 // a customer with the chat open, the product they buy and its name in the order
 async function customer() {
   const chat = await openChat('user');
@@ -148,7 +140,8 @@ async function customer() {
 // a delivered order of the customer for the units, the way an admin delivers it
 async function delivered(buyer: TestUser, product: TestProduct, units: number) {
   const placed = await sent(buyer, product, units);
-  expect((await setStatus(placed.orderId, 'delivered')).statusCode).toBe(200);
+  // the admin marks its send delivered: the order follows its parcel
+  expect((await deliverByHand(app, csrf, admin, placed.orderId)).statusCode).toBe(200);
 
   return placed;
 }

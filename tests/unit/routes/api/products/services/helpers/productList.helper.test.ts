@@ -103,6 +103,8 @@ function fakeTx(data: {
           );
         }
         if (text.includes('variant_attribute_values')) return Promise.resolve([]);
+        // the admin of these lists has the right of the money: the cost of the stock is theirs
+        if (text.includes('money_manager')) return Promise.resolve([{ allowed: true }]);
         return Promise.resolve(
           text.includes('variant_expired_units') ? (data.expired ?? []) : (data.costs ?? []),
         );

@@ -2,8 +2,10 @@ import type { UserId } from 'types/ids.js';
 import type { Role } from 'types/user.js';
 
 // what an admin sees of root in a journal, where root sees itself: the same lines with the same
-// fields, and in place of a value that tells who root is, from where or with what, this word; a
-// number that points to the account (its id) is 0. The role stays, so does the shape of the answer
+// fields, the id and the role of the account (the admin knows which root to ask, root may be several),
+// and in place of a value that tells who root is as a person, from where or with what (the email, the
+// name, the address, the browser, the values of a change of its account), this word; a number among
+// those values is 0. The shape of the answer stays
 
 export const HIDDEN_TEXT = 'hidden';
 export const HIDDEN_ID = 0;
@@ -35,10 +37,13 @@ export const hiddenChanges = (changes: unknown[]): unknown[] =>
       : hiddenValue(change),
   );
 
-// the account of root as an admin sees it
-export const hiddenAccount = (name: string | null, email: string | null) => ({
-  id: HIDDEN_ID as UserId,
+// the account of root as an admin sees it: its id and role, its person hidden
+export const hiddenAccount = (id: number, name: string | null, email: string | null) => ({
+  id: id as UserId,
   name: hiddenText(name),
   email: hiddenText(email),
   role: 'ROOT' as Role,
 });
+
+// who did a step of a report (a batch, a movement of the stock): its id and its role, for root too
+export const actorOf = (id: number, role: Role) => ({ id: id as UserId, role });

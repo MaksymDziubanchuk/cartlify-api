@@ -28,7 +28,7 @@ let product: TestProduct;
 beforeAll(async () => {
   buyer = await createUser();
   other = await createUser();
-  admin = await createUser({ role: 'ADMIN' });
+  admin = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
   product = await createProduct({ price: 10, stock: 200 });
 });
@@ -111,6 +111,48 @@ async function answerOf(db: DbSession, actor: Actor, statement: string, ...value
 const lateOf = async (db: DbSession, paymentId: string, amount = '25.00', orderId = 0) =>
   answerOf(db, asSystem(), LATE, paymentId, orderId, buyer.id, amount, 'AMOUNT_MISMATCH');
 
+// one payment has one fate: two deliveries of its event (the webhook and the timer of the
+// reservation, or the same event twice) at the same moment may come to different answers when the
+// stock changes between them, so the database decides under the lock of the payment: a payment the
+// order took is no late payment, a late payment is no payment of the order
+describe('the fate of one payment', () => {
+  it('does not take a payment already recorded as late: PAYMENT_LATE, nothing written', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const orderId = await waitingOrderOf(db, buyer.id, [[product.variantId, 1]], DELIVERY_RULE);
+      await lateOf(db, `pi_db_${orderId}`, '15.00', orderId);
+      const paid = await pay(db, admin.id, orderId);
+      return { paid, lines: await linesOf(db, `pi_db_${orderId}`) };
+    });
+
+    expect(result.paid).toBe('PAYMENT_LATE');
+    expect(result.lines.map((l) => l.event)).toEqual(['money.late_payment']);
+  });
+
+  it('does not record as late the payment an order took: LATE_PAYMENT_ORDER_PAID', async () => {
+    const outcome = await inRolledBackTx(async (db) => {
+      const orderId = await paidOrderOf(
+        db,
+        buyer.id,
+        admin.id,
+        [[product.variantId, 1]],
+        DELIVERY_RULE,
+      );
+      return call(
+        db,
+        asSystem(),
+        LATE,
+        `pi_db_${orderId}`,
+        orderId,
+        buyer.id,
+        '15.00',
+        'OUT_OF_STOCK',
+      );
+    });
+
+    expect(outcome).toMatchObject({ ok: false, message: 'LATE_PAYMENT_ORDER_PAID' });
+  });
+});
+
 describe('the payment of an order', () => {
   it('is two lines of one payment, the goods and the delivery, that add up to the order', async () => {
     const lines = await inRolledBackTx(async (db) => {
@@ -182,6 +224,77 @@ describe('the payment of an order', () => {
       second: 0,
       third: 0,
     });
+  });
+});
+
+// the fee the provider took on a payment is one fee of one charge: the lines of the payment (the goods
+// and the delivery) share it by their sums, the larger one taking what rounding leaves, so the lines
+// together hold the fee once (the reports add the fees of every line)
+describe('the fee of a payment of two lines', () => {
+  const FEE = `select cartlify.record_money_fee($1::int, $2::numeric, $3::text) as recorded`;
+
+  const feesOf = async (db: DbSession, paymentId: string) => {
+    await db.as(asAdmin());
+    return db.rows<{ part: string; fee: string | null }>(
+      `select part::text as part, fee::text as fee from cartlify.money_log
+       where "paymentId" = $1 order by id`,
+      paymentId,
+    );
+  };
+
+  it('shares the fee between the goods and the delivery by their sums, once in all', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const orderId = await paidOrderOf(
+        db,
+        buyer.id,
+        admin.id,
+        [[product.variantId, 2]],
+        DELIVERY_RULE,
+      );
+      const paymentId = `pi_db_${orderId}`;
+      const [goods, delivery] = await linesOf(db, paymentId);
+      // the worker asks the fee for each line without one: the first answer writes both
+      const first = await call<{ recorded: boolean }>(db, asSystem(), FEE, goods!.id, '0.40', null);
+      const second = await call<{ recorded: boolean }>(
+        db,
+        asSystem(),
+        FEE,
+        delivery!.id,
+        '0.40',
+        null,
+      );
+      return { first, second, fees: await feesOf(db, paymentId) };
+    });
+
+    expect(result.first).toMatchObject({ ok: true, rows: [{ recorded: true }] });
+    expect(result.second).toMatchObject({ ok: true, rows: [{ recorded: false }] });
+    // 20 and 5 of 25: 0.32 and 0.08 of 0.40
+    expect(result.fees).toEqual([
+      { part: 'goods', fee: '0.32' },
+      { part: 'delivery', fee: '0.08' },
+    ]);
+  });
+
+  it('gives what rounding leaves to the larger line: the shares add up to the fee to the cent', async () => {
+    const fees = await inRolledBackTx(async (db) => {
+      const orderId = await paidOrderOf(
+        db,
+        buyer.id,
+        admin.id,
+        [[product.variantId, 1]],
+        DELIVERY_RULE,
+      );
+      const paymentId = `pi_db_${orderId}`;
+      const [, delivery] = await linesOf(db, paymentId);
+      await call(db, asSystem(), FEE, delivery!.id, '0.40', null);
+      return feesOf(db, paymentId);
+    });
+
+    // 10 and 5 of 15: 0.2667 and 0.1333 of 0.40; the delivery 0.13, the goods the rest
+    expect(fees).toEqual([
+      { part: 'goods', fee: '0.27' },
+      { part: 'delivery', fee: '0.13' },
+    ]);
   });
 });
 
@@ -306,7 +419,7 @@ describe('the refund of a late payment', () => {
     ]);
   });
 
-  // an admin settles the transfer of a statement it sent (returnMoney.test.ts); the refund of a late
+  // an admin settles the transfer of a statement it sent (returnMoney.shopwide.test.ts); the refund of a late
   // payment is the system's from its start to its end
   it.each([
     ['an admin', asAdmin],

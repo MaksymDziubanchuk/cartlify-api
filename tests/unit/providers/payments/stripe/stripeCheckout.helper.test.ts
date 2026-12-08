@@ -91,6 +91,7 @@ describe('buildCheckoutSessionPayload', () => {
     total,
     reservationExpiresAt,
     items,
+    itemsMark: 'a'.repeat(64),
     customerEmail: 'anna@example.com',
     locale: 'en',
     texts: { delivery: 'Delivery', description: 'Cartlify order #12' },
@@ -130,6 +131,24 @@ describe('buildCheckoutSessionPayload', () => {
         },
       ],
     });
+  });
+
+  // the name of an item is its product with the values of its variant, with no bound of their own:
+  // a name longer than stripe takes is cut, the ellipsis at its end (fable-recheck4, 26)
+  it('cuts the name of a line longer than stripe takes', () => {
+    const long = `${'Lamp '.repeat(40)}— ${'white, '.repeat(40)}XL`;
+    const out = helper.buildCheckoutSessionPayload(
+      order(10, [
+        { name: long, unitPrice: 5, quantity: 1 },
+        { name: 'Mug', unitPrice: 5, quantity: 1 },
+      ]),
+    );
+
+    const name = out.line_items?.[0]?.price_data?.product_data?.name ?? '';
+    expect([...name]).toHaveLength(helper.STRIPE_LINE_NAME_MAX);
+    expect(name.endsWith('…')).toBe(true);
+    expect(long.startsWith(name.slice(0, -1))).toBe(true);
+    expect(out.line_items?.[1]?.price_data?.product_data?.name).toBe('Mug');
   });
 
   // 10.15 * 100 is 1014.9999999999999 in floating point
@@ -193,8 +212,20 @@ describe('buildCheckoutSessionPayload', () => {
     expect(page.line_items?.at(-1)?.price_data?.product_data?.name).toBe('Envío');
   });
 
-  it('keeps the order and its owner in the metadata the webhook reads', () => {
-    expect(payload().metadata).toEqual({ entityType: 'order', entityId: '12', userId: '3' });
+  it('keeps the order, its owner and the mark of its items in the metadata the webhook reads', () => {
+    expect(payload().metadata).toEqual({
+      entityType: 'order',
+      entityId: '12',
+      userId: '3',
+      items: 'a'.repeat(64),
+      environment: 'test',
+    });
+  });
+
+  // with Adaptive Pricing stripe charges the buyer in another currency and names it on the page:
+  // the page charges in the currency of the shop only
+  it('turns Adaptive Pricing off', () => {
+    expect(payload().adaptive_pricing).toEqual({ enabled: false });
   });
 
   // stripe replaces only the literal {CHECKOUT_SESSION_ID}, an encoded %7B...%7D stays as it is
@@ -231,18 +262,6 @@ describe('buildCheckoutSessionPayload', () => {
     expect(url.origin + url.pathname).toBe('https://shop.example.com/checkout/cancel');
     expect(url.searchParams.get('orderId')).toBe('12');
   });
-
-  // a production server without the address of its site has no page to return the buyer to
-  it('refuses with WEB_ORIGIN_REQUIRED in production without WEB_ORIGIN', async () => {
-    const other = await importWithEnv<Helper>(
-      '@providers/payments/stripe/stripeCheckout.helper.js',
-      { ...CONFIG, NODE_ENV: 'production', WEB_ORIGIN: '' },
-    );
-
-    expect(
-      thrownBy(() => other.buildCheckoutSessionPayload({ ...order(1), orderId: 1, userId: 1 })),
-    ).toMatchObject({ statusCode: 500, details: { reason: 'WEB_ORIGIN_REQUIRED' } });
-  });
 });
 
 describe('isOrderCheckoutSession', () => {
@@ -260,10 +279,24 @@ describe('isOrderCheckoutSession', () => {
     ['the order id 0', { entityType: 'order', entityId: '0' }],
     ['a fractional order id', { entityType: 'order', entityId: '1.5' }],
     ['an order id over the largest id', { entityType: 'order', entityId: '2147483648' }],
+    // another server of the app on the same account of stripe (a stand, another environment):
+    // its orders are not ours, whatever their numbers
+    [
+      'the mark of another environment',
+      { entityType: 'order', entityId: '12', environment: 'prod' },
+    ],
   ])('refuses a page with %s', (_case, metadata) => {
     expect(
       helper.isOrderCheckoutSession(session({ metadata: metadata as Stripe.Metadata | null })),
     ).toBe(false);
+  });
+
+  it('takes a page of its own environment, and one opened before the mark was carried', () => {
+    const own = session({ metadata: { entityType: 'order', entityId: '12', environment: 'test' } });
+    const before = session({ metadata: { entityType: 'order', entityId: '12' } });
+
+    expect(helper.isOrderCheckoutSession(own)).toBe(true);
+    expect(helper.isOrderCheckoutSession(before)).toBe(true);
   });
 
   it('takes the largest order id', () => {
@@ -453,7 +486,18 @@ describe('paymentPageReadingOf', () => {
       paymentId: 'pi_test_1',
       amount: '19.99',
       currency: 'eur',
+      itemsMark: null,
     });
+  });
+
+  it('reads the mark of the items of the page, and none for a value that is not one', () => {
+    const marked = (items: string) =>
+      helper.paymentPageReadingOf(
+        paid({ metadata: { entityType: 'order', entityId: '12', userId: '3', items } }),
+      );
+
+    expect(marked('b'.repeat(64))).toMatchObject({ state: 'paid', itemsMark: 'b'.repeat(64) });
+    expect(marked('not a mark')).toMatchObject({ state: 'paid', itemsMark: null });
   });
 
   it('reads the payment of an expanded payment intent', () => {

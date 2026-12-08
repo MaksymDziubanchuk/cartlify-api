@@ -7,6 +7,8 @@ import type {
     TypingStopWsDto,
 } from 'types/dto/chats.dto.js';
 
+import { MAX_ID } from '@schemas/idPathParam.js';
+
 import { ChatWsParseError } from './chatWs.errors.js';
 
 const UUID_REGEX =
@@ -76,6 +78,16 @@ function assertThreadId(value: unknown): string {
     return value;
 }
 
+// the id of a message: a whole number of the ids of int, or null for no message
+function assertMessageId(value: unknown): number | null {
+    if (value === null) return null;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > MAX_ID) {
+        throw new ChatWsParseError('INVALID_MESSAGE_ID');
+    }
+
+    return value;
+}
+
 // validate message content
 function assertContent(value: unknown): string {
     // postgres text cannot hold a zero character, the insert would fail with a server error
@@ -135,6 +147,7 @@ function parseThreadRead(payload: unknown): ThreadReadWsDto {
         type: 'thread:read',
         payload: {
             threadId: assertThreadId(payload.threadId),
+            upToMessageId: assertMessageId(payload.upToMessageId),
         },
     };
 }

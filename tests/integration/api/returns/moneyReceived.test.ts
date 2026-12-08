@@ -25,6 +25,8 @@ import { closeOpenSessions } from '../../../helpers/stripe.js';
 let app: FastifyInstance;
 let csrf: Csrf;
 let admin: TestUser;
+// an admin without the right of the money, for what such an admin may not do
+let clerk: TestUser;
 let root: TestUser;
 let manager: TestUser;
 const userIds: number[] = [];
@@ -36,8 +38,9 @@ beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
   admin = await createUser({ role: 'ADMIN' });
+  clerk = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
-  manager = await createUser({ role: 'ADMIN' });
+  manager = await createUser({ role: 'ADMIN', money: false });
   userIds.push(admin.id, root.id, manager.id);
   await giveMoneyRight(root.id, manager.id);
 });
@@ -86,6 +89,22 @@ const received = async (returnId: number, body: Record<string, unknown>, actor: 
   );
 
 describe('money the buyer gave back outside the app', () => {
+  it('takes the delivery and the way back by their own parts, never more than went to the buyer by them', async () => {
+    const statement = await refundedStatement();
+
+    // the order had a free delivery and the shop paid no way back: nothing went by them
+    const delivery = await received(statement.returnId, { delivery: 1 });
+    const wayBack = await received(statement.returnId, { wayBack: 1 });
+    const none = await received(statement.returnId, {});
+
+    expect([delivery.statusCode, delivery.json().errorCode]).toEqual([
+      409,
+      'MONEY_RECEIVED_EXCEEDS',
+    ]);
+    expect([wayBack.statusCode, wayBack.json().errorCode]).toEqual([409, 'MONEY_RECEIVED_EXCEEDS']);
+    expect([none.statusCode, none.json().errorCode]).toEqual([400, 'MONEY_RECEIVED_INVALID']);
+  });
+
   it('is written on the rows, the statement has that much less back, and the buyer is not mailed', async () => {
     const statement = await refundedStatement();
     const mails = watchMail();
@@ -121,11 +140,11 @@ describe('money the buyer gave back outside the app', () => {
     const statement = await refundedStatement();
     const items = [{ itemId: statement.rowId, amount: 1 }];
 
-    for (const actor of [admin, statement.buyer]) {
+    for (const actor of [clerk, statement.buyer]) {
       const res = await received(statement.returnId, { items }, actor);
       expect(res.statusCode).toBe(403);
       expect(res.json()).toMatchObject({
-        errorCode: actor === admin ? 'MONEY_MANAGER_REQUIRED' : 'INSUFFICIENT_ROLE',
+        errorCode: actor === clerk ? 'MONEY_MANAGER_REQUIRED' : 'INSUFFICIENT_ROLE',
       });
     }
     expect((await received(statement.returnId, { items }, manager)).statusCode).toBe(200);
@@ -170,5 +189,84 @@ describe('money the buyer gave back outside the app', () => {
 
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ errorCode: 'VALIDATION_ERROR' });
+  });
+});
+
+// a sum written wrong (decision 18 of the check of the logic): the line stays, its correction names it
+describe('POST /api/returns/:returnId/money-received/:moneyLogId/correction', () => {
+  const correct = (
+    returnId: number,
+    lineId: number,
+    body: Record<string, unknown>,
+    actor: TestUser = root,
+  ) => flows.post(`/api/returns/${returnId}/money-received/${lineId}/correction`, body, actor);
+
+  it('corrects the sum of a row: the statement counts it, the same sum again is refused, the line of another statement is not found', async () => {
+    const statement = await refundedStatement();
+    const other = await refundedStatement();
+    const first = await received(statement.returnId, {
+      items: [{ itemId: statement.rowId, amount: 10 }],
+    });
+    expect(first.statusCode).toBe(200);
+    const line = (first.json().money as { id: number; event: string }[]).find(
+      (one) => one.event === 'money.received',
+    )!;
+
+    const res = await correct(statement.returnId, line.id, {
+      items: [{ itemId: statement.rowId, amount: 6 }],
+      note: 'The bank statement says 6.',
+    });
+    const again = await correct(statement.returnId, line.id, {
+      items: [{ itemId: statement.rowId, amount: 6 }],
+      note: 'The bank statement says 6.',
+    });
+    const elsewhere = await correct(other.returnId, line.id, {
+      items: [{ itemId: statement.rowId, amount: 5 }],
+      note: 'Wrong statement.',
+    });
+    const byAdmin = await correct(
+      statement.returnId,
+      line.id,
+      { items: [{ itemId: statement.rowId, amount: 5 }], note: 'No right.' },
+      clerk,
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ id: statement.returnId, refundedTotal: 14 });
+    expect(res.json().money).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ event: 'money.correction', purpose: 'return', amount: -4 }),
+      ]),
+    );
+    expect([again.statusCode, again.json().errorCode]).toEqual([409, 'MONEY_RECEIVED_UNCHANGED']);
+    expect([elsewhere.statusCode, elsewhere.json().errorCode]).toEqual([
+      404,
+      'MONEY_RECEIVED_NOT_FOUND',
+    ]);
+    expect([byAdmin.statusCode, byAdmin.json().errorCode]).toEqual([403, 'MONEY_MANAGER_REQUIRED']);
+  });
+
+  // a line of the delivery or the way back has no rows: its sum is corrected
+  it('takes a sum for a line without rows and refuses rows and a sum together', async () => {
+    const statement = await refundedStatement();
+    const first = await received(statement.returnId, {
+      items: [{ itemId: statement.rowId, amount: 10 }],
+    });
+    const line = (first.json().money as { id: number; event: string }[]).find(
+      (one) => one.event === 'money.received',
+    )!;
+
+    const both = await correct(statement.returnId, line.id, {
+      items: [{ itemId: statement.rowId, amount: 6 }],
+      amount: 6,
+      note: 'Both.',
+    });
+    const bySum = await correct(statement.returnId, line.id, {
+      amount: 6,
+      note: 'A line of rows.',
+    });
+
+    expect([both.statusCode, both.json().errorCode]).toEqual([400, 'VALIDATION_ERROR']);
+    expect([bySum.statusCode, bySum.json().errorCode]).toEqual([400, 'MONEY_RECEIVED_INVALID']);
   });
 });

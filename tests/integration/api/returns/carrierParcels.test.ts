@@ -16,6 +16,7 @@ import {
 } from '../../../helpers/factories.js';
 import { deliveryHarness } from '../../../helpers/providers.js';
 import { refundReturn } from '../../../helpers/returns.js';
+import { payByCard, refundsOf } from '../../../helpers/stripe.js';
 import { resetShopSettings, setShopSettings } from '../../../helpers/shopSettings.js';
 
 // a statement of the buyer for an order of a carrier whose parcels are made (decisions 16 and 22 of
@@ -58,15 +59,34 @@ const box = (orderItemId: number) => ({
 
 // a paid order of a mug and a lamp by the carrier, its parcels made: the mug and the lamp apart, or
 // both in one parcel of the draft
-async function orderWithParcels(apart: boolean) {
+async function orderWithParcels(apart: boolean, byCard = false) {
   setShopSettings(CARRIER_SHOP);
   const mug = await createProduct({ price: 10, stock: 5, ...SIZED });
   const lamp = await createProduct({ price: 30, stock: 5, ...SIZED });
-  const { buyer, orderId } = await carrierOrder(app, csrf, [
-    { variantId: mug.variantId, quantity: 1 },
-    { variantId: lamp.variantId, quantity: 1 },
-  ]);
+  const { buyer, orderId } = await carrierOrder(
+    app,
+    csrf,
+    [
+      { variantId: mug.variantId, quantity: 1 },
+      { variantId: lamp.variantId, quantity: 1 },
+    ],
+    byCard ? { stage: 'waiting' } : {},
+  );
   userIds.push(buyer.id);
+  // paid by a card Stripe took (the mock holds the payment), for a test whose money goes back
+  let paymentId: string | null = null;
+  if (byCard) {
+    const { total } = await asAdmin((tx) =>
+      tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { total: true } }),
+    );
+    paymentId = await payByCard(Math.round(Number(total) * 100));
+    const [paid] = await asAdmin(
+      (tx) => tx.$queryRaw<{ result: string }[]>`
+        select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${paymentId}, ${total}::numeric, 'eur', cartlify.order_items_mark(${orderId}::int)) as result
+      `,
+    );
+    expect(paid?.result).toBe('PAID');
+  }
   const [mugItem, lampItem] = (
     await asAdmin((tx) =>
       tx.orderItem.findMany({ where: { orderId }, orderBy: { id: 'asc' }, select: { id: true } }),
@@ -78,7 +98,7 @@ async function orderWithParcels(apart: boolean) {
   });
   expect(made.statusCode).toBe(200);
   const parcels = await parcelsOf(orderId);
-  return { buyer, orderId, mug, lamp, mugItem: mugItem!, lampItem: lampItem!, parcels };
+  return { buyer, orderId, mug, lamp, mugItem: mugItem!, lampItem: lampItem!, parcels, paymentId };
 }
 
 const asStaff = (method: 'GET' | 'POST', url: string, payload?: Record<string, unknown>) =>
@@ -205,7 +225,8 @@ describe('a statement of the buyer once the carrier took a parcel', () => {
     ]);
     expect(await stockOf(lamp.variantId)).toBe(lampStock + 1);
     expect(await stockOf(mug.variantId)).toBe(mugStock);
-    expect(await statusOf(orderId)).toBe('paid');
+    // shipped with its first parcel taken (decision 6 of the final check of the logic)
+    expect(await statusOf(orderId)).toBe('shipped');
   });
 
   it('only waits for an item on its way, and leaves the parcel not taken', async () => {
@@ -231,10 +252,49 @@ describe('a statement of the buyer once the carrier took a parcel', () => {
       results: [{ itemId: mugRow.id, quantity: 1, goods: 'to_stock' }],
     });
     expect(received.statusCode).toBe(200);
-    expect(await statusOf(orderId)).toBe('paid');
+    expect(await statusOf(orderId)).toBe('shipped');
 
     await refundReturn(admin.id, returnId);
 
     expect(await statusOf(orderId)).toBe('cancelled');
+  });
+});
+
+// the shop cancels what is still on the shelf of a paid order the carrier took a parcel of (decision
+// 3 of the check of the logic): the units of a parcel it has not taken; a unit on its way is the
+// buyer's to refuse or a parcel lost, never a cancel
+describe('a cancel of the shop once the carrier took a parcel', () => {
+  it('cancels the units still on the shelf: their parcel waits for its void, their money goes back, the rest is sent', async () => {
+    const { orderId, lamp, lampItem, mugItem, parcels, paymentId } = await orderWithParcels(
+      true,
+      true,
+    );
+    await collected(parcels[0]!);
+    const lampStock = await stockOf(lamp.variantId);
+    const cancel = (orderItemId: number) =>
+      asStaff('POST', '/api/returns', {
+        orderId,
+        items: [{ orderItemId, quantity: 1 }],
+        basis: 'other',
+        reason: 'shop_cancel',
+      });
+
+    const onItsWay = await cancel(mugItem);
+    const onShelf = await cancel(lampItem);
+
+    expect([onItsWay.statusCode, onItsWay.json().errorCode]).toEqual([
+      409,
+      'RETURN_ORDER_NOT_RETURNABLE',
+    ]);
+    expect(onShelf.statusCode).toBe(201);
+    expect((await rowsOf(onShelf.json().id)).map((row) => [row.orderItemId, row.goods])).toEqual([
+      [lampItem, 'to_stock'],
+    ]);
+    expect((await parcelsOf(orderId)).map((one) => one.state)).toEqual(['sent', 'void_pending']);
+    expect(await stockOf(lamp.variantId)).toBe(lampStock + 1);
+    // what is left of the order is in the parcel the carrier took: the statement of the admin moves
+    // it to shipped (settleOrderByParcels in createReturn.service.ts)
+    expect(await statusOf(orderId)).toBe('shipped');
+    expect(await refundsOf(paymentId!)).toEqual([expect.objectContaining({ amount: 3000 })]);
   });
 });

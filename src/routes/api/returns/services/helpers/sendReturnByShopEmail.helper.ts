@@ -1,8 +1,10 @@
 import env from '@config/env.js';
+import { isDeletedEmail } from '@helpers/deletedEmail.js';
 import { shopSettings } from '@config/shopSettings.js';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { failureOf } from '@helpers/failureOf.js';
+import { queueDutyMail, whileOwed } from '@services/email/mailDuty.js';
 import { mailLocaleOf } from '@helpers/locale.js';
 import { returnCodeOf } from '@helpers/returns.js';
 import { webPageUrl } from '@helpers/webOrigin.js';
@@ -21,7 +23,7 @@ const orderPage = (orderId: number) => webPageUrl(env.WEB_PAGE_ORDER, { id: orde
 
 // the statement with what the mail shows; it is sent after the statement is kept, as the system
 function loadReturn(returnId: number) {
-  return prisma.$transaction(async (tx) => {
+  return tx(async (tx) => {
     await setAdminContext(tx);
 
     // a query reads at most two relations side by side, so the rows and the buyer are read apart
@@ -48,6 +50,7 @@ function loadReturn(returnId: number) {
       select: {
         quantity: true,
         amount: true,
+        goods: true,
         orderItem: {
           select: { productName: true, variantId: true, product: { select: { name: true } } },
         },
@@ -83,10 +86,17 @@ function loadReturn(returnId: number) {
 // this runs, so a mail that fails is only logged, with the statement id and not the address. A
 // deleted account gets no mail from the account: the address of a statement of a form is kept for
 // the answers, but this mail is for the one an admin made
+// a mail owed: it stands in the queue of the mails tried again while it goes (whileOwed)
 export async function sendReturnByShopEmail(
   returnId: number,
   log: ReturnMailLogger,
 ): Promise<void> {
+  await whileOwed({ kind: 'return.by_shop', args: [returnId] }, () =>
+    sendReturnByShopEmailOnce(returnId, log),
+  );
+}
+
+async function sendReturnByShopEmailOnce(returnId: number, log: ReturnMailLogger): Promise<void> {
   try {
     const row = await loadReturn(returnId);
 
@@ -94,7 +104,9 @@ export async function sendReturnByShopEmail(
       log.warn({ returnId }, 'return mail skipped: the statement is gone');
       return;
     }
-    if (row.buyer?.deletedAt) return;
+    // the address of a deleted account leads nowhere: a deleted account is mailed at the contact the
+    // admin gave for its statement, or not at all
+    if (isDeletedEmail(row.contactEmail)) return;
 
     // the rows with units, the same item named by its parts once
     const units = new Map<string, number>();
@@ -117,21 +129,36 @@ export async function sendReturnByShopEmail(
       returnAddress: row.returnAddress,
       shippingPaidBy: row.shippingPaidBy,
       description: row.description,
+      // the goods of an order not sent came back to the shelf at once
+      beforeShipment: row.items.every((item) => item.goods !== 'expected'),
       statedAt: row.statedAt,
       supportEmail: shopSettings().emailReplyTo,
       extended: row.extendsId !== null,
-      ...(row.buyer?.name ? { userName: row.buyer.name } : {}),
+      ...(row.buyer?.deletedAt
+        ? { userName: row.contactName }
+        : row.buyer?.name
+          ? { userName: row.buyer.name }
+          : {}),
       logoUrl: shopSettings().logoUrl,
       locale: mailLocaleOf(row.buyer?.locale),
     });
 
     await sendEmail({
+      mail: 'returnByShop',
+      about: { returnId },
       to: row.contactEmail,
       subject,
       text,
       html,
     });
   } catch (err) {
+    // the buyer must learn of a statement the shop or the system made on their order: tried again
+    // later by the worker of the money (services/email/mailDuty.ts)
+    await queueDutyMail(
+      { kind: 'return.by_shop', args: [returnId] },
+      { entityType: 'other', entityId: null, returnId },
+      log,
+    );
     log.error({ ...failureOf(err), returnId }, 'return mail was not sent');
   }
 }

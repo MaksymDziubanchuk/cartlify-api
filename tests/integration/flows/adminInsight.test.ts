@@ -14,6 +14,7 @@ import {
 } from '../../helpers/factories.js';
 import { placeOrder } from '../../helpers/orders.js';
 import { journeyOf } from '../../helpers/returnJourney.js';
+import { giveMoneyRight } from '../../helpers/moneyManager.js';
 
 // What an admin learns of the shop, each step with what the admin sees: the alert of low stock
 // leads to the variants (a threshold of their own, a case put aside, a delivery that ends the case),
@@ -33,6 +34,8 @@ beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
   admin = await createUser({ role: 'ADMIN' });
+  // the money of the shop is for an admin root allowed to handle the money (decision 21)
+  await giveMoneyRight((await createUser({ role: 'ROOT' })).id, admin.id);
   buyer = await createUser({ name: 'Report Buyer' });
 });
 

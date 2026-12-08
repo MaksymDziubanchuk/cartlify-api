@@ -27,3 +27,12 @@ export async function isMoneyManager(actor: { userId: number; role: Role }): Pro
     return askMoneyManager(db);
   });
 }
+
+// whether the person sees the money of the shop outside the card of an order (the cost of the
+// stock, the sums of the list of the orders): root, and an admin root allowed to handle the money
+// (decisions 21 of the check of the logic and 13 of its second check)
+export async function seesShopMoney(actor: { actorId: number; actorRole: Role }): Promise<boolean> {
+  if (actor.actorRole === 'ROOT') return true;
+  if (actor.actorRole !== 'ADMIN') return false;
+  return isMoneyManager({ userId: actor.actorId, role: 'ADMIN' });
+}

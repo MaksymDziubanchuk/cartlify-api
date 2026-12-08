@@ -23,6 +23,7 @@ import {
   placeOrder,
   placeUnconfirmedOrder,
   deliveryAnswer,
+  seenItemsTotal,
 } from '../../../helpers/orders.js';
 import { openPaymentPage, redisStateOf } from '../../../helpers/payments.js';
 import {
@@ -129,7 +130,11 @@ describe('POST /api/orders/:orderId/cancel-payment', () => {
       method: 'POST',
       url: '/api/orders/current/confirm',
       headers: withCsrf(csrf, accessCookie(user)),
-      payload: { orderId, expectedDeliveryPrice: 0 },
+      payload: {
+        orderId,
+        expectedItemsTotal: await seenItemsTotal(app, user, orderId),
+        expectedDeliveryPrice: 0,
+      },
     });
 
     expect(res.statusCode).toBe(200);
@@ -169,6 +174,25 @@ describe('POST /api/orders/:orderId/cancel-payment', () => {
 
       expect(res.statusCode).toBe(200);
       expect((await readSession(sessionId)).status).toBe('expired');
+      expect((await redisStateOf(orderId)).pageLink).toBeNull();
+    });
+
+    // a page Stripe has no record of (made under another key or account, the test mode of Stripe
+    // left for the live one) can take no payment: it is closed, the cancel goes on
+    it('cancels when Stripe has no record of the page', async () => {
+      const user = await newUser();
+      const orderId = await placeOrder(app, csrf, user, await newProduct(), 'waiting');
+      const redis = await getRedis();
+      await redis.hSet(
+        redisKeys.orderPaymentSessionMap,
+        String(orderId),
+        `stripe:cs_test_gone_${orderId}_${Date.now()}`,
+      );
+
+      const res = await cancelPayment(user, orderId);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ status: 'unconfirmed' });
       expect((await redisStateOf(orderId)).pageLink).toBeNull();
     });
 
@@ -249,7 +273,9 @@ describe('POST /api/orders/:orderId/cancel-payment', () => {
 
   // redis is up but the connection drops in the middle of reading the page link: the request
   // cannot go on, and the answer is the one the swagger document promises for redis, not a 500
-  it('answers 503 REDIS_UNAVAILABLE when Redis drops the connection on the page link', async () => {
+  // the order keeps the link of its page too (Redis may lose it): a Redis that drops the connection
+  // on the link does not stop the cancel
+  it('reads the page link from the order when Redis drops the connection on it', async () => {
     const user = await newUser();
     const orderId = await placeOrder(app, csrf, user, await newProduct(), 'waiting');
     const redis = await getRedis();
@@ -257,10 +283,8 @@ describe('POST /api/orders/:orderId/cancel-payment', () => {
 
     const res = await cancelPayment(user, orderId);
 
-    expect(res.statusCode).toBe(503);
-    expect(res.json()).toMatchObject({ errorCode: 'REDIS_UNAVAILABLE' });
-    expect(takeLogs({ msg: 'request failed', errorCode: 'REDIS_UNAVAILABLE' })).toHaveLength(1);
-    expect((await orderRowOf(orderId))!.status).toBe('waiting');
+    expect(res.statusCode).toBe(200);
+    expect((await orderRowOf(orderId))!.status).toBe('unconfirmed');
   });
 
   it('answers ORDER_ALREADY_PAID for a paid order and does not touch Stripe', async () => {

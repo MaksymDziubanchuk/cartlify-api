@@ -3,7 +3,8 @@ import { randomBytes } from 'node:crypto';
 import { isRealService } from './services.js';
 
 const SENDGRID_SEND = 'https://api.sendgrid.com/v3/mail/send';
-const SPAM_REPORTS = 'https://api.sendgrid.com/v3/suppression/spam_reports/';
+// DELETE <SUPPRESSION><list>/<email>: an address off a list of the account
+const SUPPRESSION = 'https://api.sendgrid.com/v3/suppression/';
 
 // SendGrid in the integration tests (tests/setup/integration.mail.ts puts it in place):
 // - a mock by default, it answers the way SendGrid does: 202 without a body for a mail it takes,
@@ -16,7 +17,7 @@ const SPAM_REPORTS = 'https://api.sendgrid.com/v3/suppression/spam_reports/';
 // them apart by the key of the request and takes a mail only with the sender of its own stream, the
 // way SendGrid refuses a sender its account has not verified. There is no test account of the
 // newsletters: even when a run takes SendGrid for real, the requests of the newsletter stream
-// (a mail, the clearing of a spam report) are answered by the mock and never leave the test
+// (a mail, the clearing of an address off a list) are answered by the mock and never leave the test
 const realSendGrid = isRealService('sendgrid');
 
 // a key SendGrid does not know: with it SendGrid itself refuses the mail
@@ -53,6 +54,12 @@ export type SentMail = {
   headers: Record<string, string>;
   tags: Record<string, string>;
   tracking: Record<string, unknown>;
+  // the settings of the mail as the request holds them (mail_settings: the lists it goes past)
+  mailSettings: Record<string, unknown>;
+  // the list of the newsletter account SendGrid drops the mail by after it took it (it answers 202
+  // and reports a dropped event later); null when the mail goes out. A list the mail goes past does
+  // not drop it
+  droppedBy: SuppressionList | null;
   // the answer of SendGrid (or of the mock): 2xx means it took the mail
   status: number;
   accepted: boolean;
@@ -64,15 +71,60 @@ export type SentMail = {
 const watchers = new Map<SentMail[], MailStream>();
 const ALL_STREAMS: MailStream[] = ['orders', 'newsletter'];
 const refusing = new Set<MailStream>();
+// the addresses SendGrid refuses a mail to (refuseMailTo), whatever the stream
+const refusingTo = new Set<string>();
+const refusedTo = (to: string[]) => to.some((address) => refusingTo.has(address.toLowerCase()));
 
 // how the mock answers the mails of the newsletter stream when a test scripts it (answerNewsletterMail)
 let newsletterRule: NewsletterRule | null = null;
 let newsletterCalls = 0;
 
-// the requests to the list of spam reports each watchSpamReportClearing collects, and how the next
-// ones are to fail
-const clearingWatchers = new Set<ClearedSpamReport[]>();
-let clearingBroken: 'refused' | 'unreachable' | null = null;
+// The two lists of the newsletter account SendGrid drops a mail by: the addresses that bounced and
+// the ones that reported spam. A test puts an address on one (putOnList), a DELETE of the app takes
+// it off
+export type SuppressionList = 'bounces' | 'spam_reports';
+const SUPPRESSION_LISTS: readonly SuppressionList[] = ['bounces', 'spam_reports'];
+const onLists: Record<SuppressionList, Set<string>> = {
+  bounces: new Set(),
+  spam_reports: new Set(),
+};
+
+// the requests to each list that watchBounceClearing and watchSpamReportClearing collect, and how
+// the next ones are to fail
+const clearingWatchers: Record<SuppressionList, Set<ClearedAddress[]>> = {
+  bounces: new Set(),
+  spam_reports: new Set(),
+};
+const clearingBroken: Record<SuppressionList, 'refused' | 'unreachable' | null> = {
+  bounces: null,
+  spam_reports: null,
+};
+
+const listAddress = (email: string) => email.trim().toLowerCase();
+
+// The list SendGrid drops a mail of the newsletter account by: the bounces unless the mail goes past
+// them (bypass_bounce_management), the spam reports unless it goes past those
+// (bypass_spam_management); bypass_list_management goes past every list
+function listThatDrops(payload: SendGridPayload): SuppressionList | null {
+  const settings = payload.mail_settings ?? {};
+  const on = (name: string) =>
+    (settings[name] as { enable?: unknown } | undefined)?.enable === true;
+  if (on('bypass_list_management')) return null;
+
+  const skipped: Record<SuppressionList, boolean> = {
+    bounces: on('bypass_bounce_management'),
+    spam_reports: on('bypass_spam_management'),
+  };
+  const to = (payload.personalizations ?? []).flatMap((p) =>
+    (p.to ?? []).map((t) => listAddress(t.email ?? '')),
+  );
+
+  return (
+    SUPPRESSION_LISTS.find(
+      (list) => !skipped[list] && to.some((email) => onLists[list].has(email)),
+    ) ?? null
+  );
+}
 
 // the newsletter account, read when a request comes: the setup of the tests puts it in place first
 const newsletterKey = (): string => process.env.SENDGRID_NEWSLETTER_API_KEY ?? '';
@@ -129,6 +181,8 @@ const mailOf = (payload: SendGridPayload, stream: MailStream): SentMail => {
     headers: payload.headers ?? {},
     tags: payload.custom_args ?? {},
     tracking: payload.tracking_settings ?? {},
+    mailSettings: payload.mail_settings ?? {},
+    droppedBy: stream === 'newsletter' ? listThatDrops(payload) : null,
     to: (payload.personalizations ?? [])
       .flatMap((p) => (p.to ?? []).map((t) => t.email ?? ''))
       .filter(Boolean),
@@ -168,7 +222,7 @@ function mockAnswer(payload: SendGridPayload, init: RequestInit | undefined): Re
 
   return !/^Bearer \S+$/.test(key)
     ? sendGridAnswer(401, ['The provided authorization grant is invalid, expired, or revoked'])
-    : refusing.has(stream)
+    : refusing.has(stream) || refusedTo(mail.to)
       ? sendGridAnswer(401, ['Maximum credits exceeded'])
       : errors.length
         ? sendGridAnswer(400, errors)
@@ -190,7 +244,9 @@ function senderRefusal(stream: MailStream, from: string): Response | null {
 // the real service: the same request in sandbox mode, with a key SendGrid refuses after refuseMail
 function sandboxRequest(payload: SendGridPayload, init: RequestInit | undefined): RequestInit {
   const headers = new Headers(init?.headers);
-  if (refusing.has('orders')) headers.set('authorization', `Bearer ${REFUSED_KEY}`);
+  if (refusing.has('orders') || refusedTo(mailOf(payload, 'orders').to)) {
+    headers.set('authorization', `Bearer ${REFUSED_KEY}`);
+  }
 
   return {
     ...init,
@@ -202,6 +258,11 @@ function sandboxRequest(payload: SendGridPayload, init: RequestInit | undefined)
   };
 }
 
+// stubFetch hands the requests of SendGrid on only to this mock (tests/helpers/fetchStub.ts); the
+// other mocks of the tests wrap fetch over it, so it is a flag and not a mark on the function
+let sendGridMockInPlace = false;
+export const isSendGridMockInPlace = (): boolean => sendGridMockInPlace;
+
 // in place for the whole test file, by assignment and not jest.spyOn: restoreAllMocks of a test
 // must not take it away. Every other request passes untouched
 export function installSendGrid(): void {
@@ -209,7 +270,7 @@ export function installSendGrid(): void {
 
   globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
-    if (url.startsWith(SPAM_REPORTS)) return spamReportAnswer(url, init);
+    if (url.startsWith(SUPPRESSION)) return suppressionAnswer(url, init);
     if (url !== SENDGRID_SEND) return realFetch(input, init);
 
     let payload: SendGridPayload;
@@ -250,13 +311,18 @@ export function installSendGrid(): void {
     });
     return res;
   }) as typeof fetch;
+  sendGridMockInPlace = true;
 }
 
 export function resetSendGrid(): void {
   watchers.clear();
-  clearingWatchers.clear();
+  for (const list of SUPPRESSION_LISTS) {
+    clearingWatchers[list].clear();
+    clearingBroken[list] = null;
+    onLists[list].clear();
+  }
   refusing.clear();
-  clearingBroken = null;
+  refusingTo.clear();
   newsletterRule = null;
   newsletterCalls = 0;
 }
@@ -298,34 +364,73 @@ export function refuseMail(...streams: MailStream[]): void {
   (streams.length ? streams : ALL_STREAMS).forEach((stream) => refusing.add(stream));
 }
 
-// one call of the app to delete an address from the list of spam reports: the address as the path
-// names it, the stream of the key it carried and the status the mock gave
-export type ClearedSpamReport = { email: string; stream: MailStream; status: number };
+// the account takes the mails of the streams again (after refuseMail), for a test of a mail that is
+// tried again later
+export function acceptMail(...streams: MailStream[]): void {
+  (streams.length ? streams : ALL_STREAMS).forEach((stream) => refusing.delete(stream));
+}
 
-// a copy of every such call the app makes from now until the test ends
-export function watchSpamReportClearing(): ClearedSpamReport[] {
-  const calls: ClearedSpamReport[] = [];
-  clearingWatchers.add(calls);
+// SendGrid refuses every mail to the address until the test ends (or acceptMailTo), the other
+// recipients of the same mails get theirs
+export function refuseMailTo(address: string): void {
+  refusingTo.add(address.toLowerCase());
+}
+
+export function acceptMailTo(address: string): void {
+  refusingTo.delete(address.toLowerCase());
+}
+
+// one call of the app to delete an address from a list of the account: the address as the path
+// names it, the stream of the key it carried and the status the mock gave
+export type ClearedAddress = { email: string; stream: MailStream; status: number };
+
+function watchClearing(list: SuppressionList): ClearedAddress[] {
+  const calls: ClearedAddress[] = [];
+  clearingWatchers[list].add(calls);
   return calls;
 }
 
-// the clearing of a spam report fails until the test ends: SendGrid refuses it (500), or does not
-// answer at all (no call is recorded, the connection fails)
+// a copy of every call to the list of spam reports, or to the list of bounces, the app makes from
+// now until the test ends
+export const watchSpamReportClearing = (): ClearedAddress[] => watchClearing('spam_reports');
+export const watchBounceClearing = (): ClearedAddress[] => watchClearing('bounces');
+
+// the clearing of a spam report, or of a bounce, fails until the test ends: SendGrid refuses it
+// (500), or does not answer at all (no call is recorded, the connection fails)
 export function breakSpamReportClearing(kind: 'refused' | 'unreachable'): void {
-  clearingBroken = kind;
+  clearingBroken.spam_reports = kind;
 }
 
-// DELETE /v3/suppression/spam_reports/{email}: 204 for the key of the newsletter account, which
-// holds the list; the key of the orders account is another account's, refused. Never real: there is
-// no test account of the newsletters
-function spamReportAnswer(url: string, init: RequestInit | undefined): Response {
-  if (clearingBroken === 'unreachable') throw new TypeError('fetch failed');
+export function breakBounceClearing(kind: 'refused' | 'unreachable'): void {
+  clearingBroken.bounces = kind;
+}
+
+// the address is on a list of the newsletter account until the app takes it off or the test ends:
+// SendGrid takes every mail to it (202) and drops it later (SentMail.droppedBy), unless the mail goes
+// past that list
+export function putOnList(email: string, list: SuppressionList): void {
+  onLists[list].add(listAddress(email));
+}
+
+export function isOnList(email: string, list: SuppressionList): boolean {
+  return onLists[list].has(listAddress(email));
+}
+
+// DELETE /v3/suppression/{bounces|spam_reports}/{email}: 204 without a body for the key of the
+// newsletter account, which holds the lists (as SendGrid documents both); the key of the orders
+// account is another account's, refused. A list the mock does not know never leaves the test. Never
+// real: there is no test account of the newsletters
+function suppressionAnswer(url: string, init: RequestInit | undefined): Response {
+  const list = SUPPRESSION_LISTS.find((name) => url.startsWith(`${SUPPRESSION}${name}/`));
+  if (!list) throw new Error('the app called a list of SendGrid the mock does not know');
+  if (clearingBroken[list] === 'unreachable') throw new TypeError('fetch failed');
 
   const stream = streamOf(init);
-  const status = clearingBroken === 'refused' ? 500 : stream === 'newsletter' ? 204 : 403;
-  const email = decodeURIComponent(url.slice(SPAM_REPORTS.length));
+  const status = clearingBroken[list] === 'refused' ? 500 : stream === 'newsletter' ? 204 : 403;
+  const email = decodeURIComponent(url.slice(`${SUPPRESSION}${list}/`.length));
 
-  clearingWatchers.forEach((calls) => calls.push({ email, stream, status }));
+  if (status === 204) onLists[list].delete(listAddress(email));
+  clearingWatchers[list].forEach((calls) => calls.push({ email, stream, status }));
   return status === 204
     ? new Response(null, { status })
     : sendGridAnswer(status, ['The request was not accepted.']);

@@ -219,6 +219,23 @@ const authPasswordForgotBodySchema = {
   required: ['email', 'captchaToken'],
 } as const;
 
+// a link of a change of the email: the one to the new address, or "this is not me" to the old one
+const authEmailLinkBodySchema = {
+  $id: 'authEmailLinkBodySchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    token: {
+      type: 'string',
+      minLength: 10,
+      maxLength: 200,
+      description:
+        'The token from the link in the mail: the page of the link reads it after the # of the address.',
+    },
+  },
+  required: ['token'],
+} as const;
+
 const authPasswordResetBodySchema = {
   $id: 'authPasswordResetBodySchema',
   type: 'object',
@@ -503,6 +520,7 @@ export const authDtoSchemas = [
   authVerifyEmailBodySchema,
   authPasswordForgotBodySchema,
   authPasswordResetBodySchema,
+  authEmailLinkBodySchema,
   authLogoutResponseSchema,
   authLogoutBodySchema,
   authPasswordChangeBodySchema,

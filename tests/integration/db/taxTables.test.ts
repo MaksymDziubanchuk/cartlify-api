@@ -62,6 +62,7 @@ const castOf = (key: string) =>
     thresholdAmount: '::numeric',
     thresholdPeriod: '::cartlify."ThresholdPeriod"',
     thresholdHeldAt: UTC,
+    salesStoppedFrom: UTC,
     thresholdInitialFrom: UTC,
     createdAt: UTC,
   })[key] ?? '';
@@ -573,6 +574,52 @@ describe('shop_countries: the threshold', () => {
     expect(result.below[0]!.held).toBe(false);
     expect(result.year[0]!.held).toBe(false);
     expect(result.guest).toMatchObject({ ok: false, code: '42501' });
+  });
+
+  // a confirmation refused for a threshold where the shop is not registered stops the sales of the
+  // threshold: the database keeps the first refusal of a period on every country of it (the alert
+  // tax_sales_stopped of root tells it whether Redis is there or not), a new period anew; the write
+  // of root keeps it, and a call without an actor is refused
+  it('keeps the first stop of the sales of a period on every country of the threshold', async () => {
+    const stops = (db: DbSession) =>
+      db.rows<{ country: string; from: string | null; stopped: boolean }>(
+        `select country, to_char("salesStoppedFrom", 'YYYY-MM-DD') as "from",
+                "salesStoppedAt" is not null as stopped
+         from cartlify.shop_countries where country in ($1, $2) order by country`,
+        COUNTRY,
+        OTHER,
+      );
+    const note = 'select 1 as done from cartlify.note_sales_stopped($1, $2::timestamp)';
+    const result = await inRolledBackTx(async (db) => {
+      await db.as(as(root));
+      await writeCountry(db, { ...RECIPIENT, ...threshold });
+      await writeCountry(db, { ...RECIPIENT, country: OTHER, ...threshold });
+      const before = await stops(db);
+      await db.as(GUEST);
+      await db.rows(note, COUNTRY, '2026-01-01T00:00:00.000');
+      const first = await stops(db);
+      await db.as(as(root));
+      const written = await updateCountry(db, COUNTRY, {
+        salesStoppedFrom: '2020-01-01T00:00:00.000',
+      });
+      const kept = await stops(db);
+      await db.as(as(admin));
+      await db.rows(note, OTHER, '2027-01-01T00:00:00.000');
+      const next = await stops(db);
+      await db.as(null);
+      const nobody = await db.attempt(note, COUNTRY, '2028-01-01T00:00:00.000');
+      return { before, first, written: written.ok, kept, next, nobody };
+    });
+
+    const both = (from: string | null, stopped: boolean) => [
+      { country: COUNTRY, from, stopped },
+      { country: OTHER, from, stopped },
+    ];
+    expect(result.before).toEqual(both(null, false));
+    expect(result.first).toEqual(both('2026-01-01', true));
+    expect([result.written, result.kept]).toEqual([true, both('2026-01-01', true)]);
+    expect(result.next).toEqual(both('2027-01-01', true));
+    expect(result.nobody).toMatchObject({ ok: false, code: '42501' });
   });
 
   it('takes the period away with the threshold', async () => {

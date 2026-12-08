@@ -71,7 +71,7 @@ export async function loadProfileLists(
   tx: Prisma.TransactionClient,
   userId: number,
   lists: ProfileList[],
-  period: { from: Date; to: Date | null },
+  period: { from: Date; to: Date | null; seesMoney: boolean },
 ): Promise<Partial<AdminProfileListsDto>> {
   const createdAt = period.to ? { gte: period.from, lte: period.to } : { gte: period.from };
   const newestFirst = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
@@ -92,7 +92,11 @@ export async function loadProfileLists(
             updatedAt: true,
           },
         });
-        result.orders = orders.map((order) => ({ ...order, total: order.total.toNumber() }));
+        // the total of each order: a sum over the orders of the person, money of the shop
+        result.orders = orders.map((order) => ({
+          ...order,
+          total: period.seesMoney ? order.total.toNumber() : null,
+        }));
         break;
       }
       case 'reviews':

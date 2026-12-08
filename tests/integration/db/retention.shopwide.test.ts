@@ -7,8 +7,10 @@ import { inRolledBackTx, type Actor, type DbSession } from '../../helpers/db.js'
 import { answerOf } from '../../helpers/dbMoney.js';
 import {
   cartOf,
+  deliverIn,
   paidOrderOf,
   PICKUP,
+  shipIn,
   waitingOrderOf,
   type DeliveryData,
   type Items,
@@ -112,6 +114,8 @@ type Terms = {
   newsletterConsent: number;
   newsletterRecipients: number;
   taxDocuments: number;
+  unverifiedAccounts: number;
+  blockedEmails: number;
 };
 
 const TERMS: Terms = {
@@ -124,6 +128,8 @@ const TERMS: Terms = {
   newsletterConsent: 3650,
   newsletterRecipients: 365,
   taxDocuments: 3650,
+  unverifiedAccounts: 30,
+  blockedEmails: 1825,
 };
 
 // root publishes a version of the privacy policy with the terms given (the rest as in TERMS); the
@@ -137,9 +143,10 @@ async function publishPolicy(db: DbSession, terms: Partial<Terms> = {}) {
         "retentionGuestDataDays", "retentionDeletedChatsDays", "retentionReturnAddressesDays",
         "retentionReturnPersonalDays", "retentionRecipientDays",
         "retentionNewsletterConsentDays", "retentionNewsletterRecipientsDays",
-        "retentionTaxDocumentsDays")
+        "retentionTaxDocumentsDays", "retentionUnverifiedAccountsDays",
+        "retentionBlockedEmailsDays")
      values ('privacy'::cartlify."LegalDocumentKind", jsonb_build_object('en', 'The privacy policy'::text),
-             jsonb_build_object('en', 'The text of the privacy policy.'::text), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             jsonb_build_object('en', 'The text of the privacy policy.'::text), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      returning id, version, "createdAt"::text as "createdAt"`,
     root.id,
     t.loginAddresses,
@@ -151,6 +158,8 @@ async function publishPolicy(db: DbSession, terms: Partial<Terms> = {}) {
     t.newsletterConsent,
     t.newsletterRecipients,
     t.taxDocuments,
+    t.unverifiedAccounts,
+    t.blockedEmails,
   );
   return row!;
 }
@@ -479,6 +488,23 @@ describe('cartlify.cleanup_guest_data', () => {
     expect(left).toEqual(GONE);
   });
 
+  // a chat handed over to a statement still open is part of the work on it, as root's erasure keeps
+  // it (item 2 after the last round of the logic): the term does not take it while the statement is
+  // open, the favorites of the guest go
+  it('keeps a chat handed over to a statement still open, whatever the term', async () => {
+    const left = await inSuperuserTx(async (su) => {
+      const db = asDbSession(su);
+      await publishPolicy(db, { guestData: 90 });
+      const guest = await guestWith(db, { favorite: [100], chat: [95] });
+      await handOver(db, guest.threadId, await openStatement(db));
+
+      await cleanup(db, 'cleanup_guest_data');
+      return leftOf(db, guest);
+    });
+
+    expect(left).toEqual({ favorites: 0, threads: 1, messages: 1 });
+  });
+
   // the guest wrote yesterday: the favorite of last year is still theirs
   it('keeps all of a guest who came within the term, old favorites too', async () => {
     const left = await inRolledBackTx(async (db) => {
@@ -583,6 +609,165 @@ describe('cartlify.cleanup_guest_data', () => {
   });
 });
 
+// an account registered and never confirmed keeps an email someone wrote (maybe of another person),
+// a name and a password: after the term of the policy it is made anonymous the way a deletion makes
+// it (the email on the domain of the site, the name Guest, no password, deletedAt), its sessions go.
+// One with an order is left to its owner
+describe('cartlify.cleanup_unverified_accounts', () => {
+  const RUN = `select * from cartlify.cleanup_unverified_accounts('example.com')`;
+
+  // an account dated back to the day given (a row the database dates itself: the superuser, in a
+  // transaction that commits nothing)
+  const unverifiedIn = async (db: DbSession, createdAt: string) => {
+    const who = await createUser({ isVerified: false });
+    await db.rows(`update cartlify.users set "createdAt" = ${createdAt} where id = $1`, who.id);
+    return who;
+  };
+
+  const rowOf = async (db: DbSession, id: number) => {
+    const [row] = await db.rows<Record<string, unknown>>(
+      `select email, name, "passwordHash", "deletedAt", phone,
+         (select count(*)::int from cartlify.user_tokens where "userId" = $1) as tokens
+       from cartlify.users where id = $1`,
+      id,
+    );
+    return row!;
+  };
+
+  it('makes anonymous an account never confirmed for longer than the term, and ends its sessions', async () => {
+    const result = await inSuperuserTx(async (su) => {
+      const db = asDbSession(su);
+      const old = await unverifiedIn(db, daysAgo(40));
+      await publishPolicy(db, { unverifiedAccounts: 30 });
+      await db.as(asSystem());
+      const [ran] = await db.rows<{ removed_accounts: number }>(RUN);
+      return { id: old.id, ran, row: await rowOf(db, old.id) };
+    });
+
+    expect(result.ran!.removed_accounts).toBeGreaterThanOrEqual(1);
+    expect(result.row).toMatchObject({
+      email: `deleted+${result.id}@example.com`,
+      name: 'Guest',
+      passwordHash: null,
+      phone: null,
+      tokens: 0,
+    });
+    expect(result.row.deletedAt).not.toBeNull();
+  });
+
+  it('keeps a confirmed account, one younger than the term and one with an order', async () => {
+    const result = await inSuperuserTx(async (su) => {
+      const db = asDbSession(su);
+      const young = await unverifiedIn(db, daysAgo(10));
+      const ordered = await unverifiedIn(db, daysAgo(40));
+      await db.rows(`insert into cartlify.orders ("userId", total) values ($1, 0)`, ordered.id);
+      await publishPolicy(db, { unverifiedAccounts: 30 });
+      await db.as(asSystem());
+      await db.rows(RUN);
+      return [await rowOf(db, young.id), await rowOf(db, ordered.id), await rowOf(db, living.id)];
+    });
+
+    for (const row of result) expect(row.deletedAt).toBeNull();
+  });
+
+  // decision 5 (2) of the third check: a blocked account goes the way a deletion takes it, its
+  // address stays closed by the keyed hash the block wrote, for the term of that hash
+  it('makes a blocked account anonymous too, keeping the block and the hash of its address', async () => {
+    const hash = 'b'.repeat(64);
+    const result = await inSuperuserTx(async (su) => {
+      const db = asDbSession(su);
+      const blocked = await unverifiedIn(db, daysAgo(40));
+      await db.rows(
+        `update cartlify.users set "blockedAt" = ${NOW}, "blockReason" = 'payment_fraud',
+           "blockNote" = 'Stolen cards.', "blockedEmailHash" = $2 where id = $1`,
+        blocked.id,
+        hash,
+      );
+      await publishPolicy(db, { unverifiedAccounts: 30 });
+      await db.as(asSystem());
+      await db.rows(RUN);
+      const [block] = await db.rows<Record<string, unknown>>(
+        `select "blockedAt" is not null as blocked, "blockReason", "blockNote", "blockedEmailHash"
+         from cartlify.users where id = $1`,
+        blocked.id,
+      );
+      return { id: blocked.id, row: await rowOf(db, blocked.id), block };
+    });
+
+    expect(result.row).toMatchObject({ email: `deleted+${result.id}@example.com`, name: 'Guest' });
+    expect(result.row.deletedAt).not.toBeNull();
+    expect(result.block).toEqual({
+      blocked: true,
+      blockReason: 'payment_fraud',
+      blockNote: null,
+      blockedEmailHash: hash,
+    });
+  });
+
+  it('is the work of the system', async () => {
+    const outcome = await inRolledBackTx(async (db) => {
+      await publishPolicy(db);
+      await db.as({ role: 'ROOT', userId: root.id });
+      return db.attempt(RUN);
+    });
+
+    expect(outcome).toMatchObject({ ok: false, message: 'RETENTION_CLEANUP_FORBIDDEN' });
+  });
+});
+
+// decision 4 of the second check: a blocked account that was deleted keeps the keyed hash of its
+// address for the term of the privacy policy, counted from the deletion
+describe('cartlify.cleanup_blocked_emails', () => {
+  const RUN = 'select cartlify.cleanup_blocked_emails() as emptied';
+  const HASH = 'a'.repeat(64);
+
+  // a blocked account deleted the days ago given, with the hash of its address
+  const blockedDeleted = async (db: DbSession, deletedAt: string) => {
+    const who = await createUser();
+    await db.rows(
+      `update cartlify.users
+       set "blockedAt" = ${deletedAt}, "blockReason" = 'payment_fraud', "deletedAt" = ${deletedAt},
+           "blockedEmailHash" = $2
+       where id = $1`,
+      who.id,
+      HASH,
+    );
+    return who;
+  };
+
+  const hashOf = async (db: DbSession, id: number) =>
+    (
+      await db.rows<{ hash: string | null }>(
+        'select "blockedEmailHash" as hash from cartlify.users where id = $1',
+        id,
+      )
+    )[0]!.hash;
+
+  it('empties the hash of an account deleted longer ago than the term, and keeps a younger one', async () => {
+    const result = await inSuperuserTx(async (su) => {
+      const db = asDbSession(su);
+      const old = await blockedDeleted(db, daysAgo(40));
+      const young = await blockedDeleted(db, daysAgo(10));
+      await publishPolicy(db, { blockedEmails: 30 });
+      await db.as(asSystem());
+      await db.rows(RUN);
+      return { old: await hashOf(db, old.id), young: await hashOf(db, young.id) };
+    });
+
+    expect(result).toEqual({ old: null, young: HASH });
+  });
+
+  it('is the work of the system', async () => {
+    const outcome = await inRolledBackTx(async (db) => {
+      await publishPolicy(db);
+      await db.as({ role: 'ROOT', userId: root.id });
+      return db.attempt(RUN);
+    });
+
+    expect(outcome).toMatchObject({ ok: false, message: 'RETENTION_CLEANUP_FORBIDDEN' });
+  });
+});
+
 describe('cartlify.cleanup_deleted_accounts_chats', () => {
   // the account is marked deleted some days ago by root
   const markDeleted = async (db: DbSession, who: TestUser, at: string) => {
@@ -640,6 +825,33 @@ describe('cartlify.cleanup_deleted_accounts_chats', () => {
     });
 
     expect(left).toEqual(GONE);
+  });
+
+  it('keeps a chat handed over to a statement still open, whatever the term', async () => {
+    const left = await inSuperuserTx(async (su) => {
+      const db = asDbSession(su);
+      await publishPolicy(db, { deletedChats: 30 });
+      const threadId = randomUUID();
+      await db.rows(
+        `insert into cartlify.chat_threads (id, "userId", type, status, "createdAt")
+         values ($1::uuid, $2, 'bot', 'open', ${daysAgo(50)})`,
+        threadId,
+        leaver.id,
+      );
+      await db.rows(
+        `insert into cartlify.chat_messages ("threadId", "senderId", "senderType", content)
+         values ($1::uuid, $2, 'user', 'My phone is +380501234567')`,
+        threadId,
+        leaver.id,
+      );
+      await handOver(db, threadId, await openStatement(db));
+      await markDeleted(db, leaver, daysAgo(40));
+
+      await cleanup(db, 'cleanup_deleted_accounts_chats');
+      return chatLeft(db, threadId);
+    });
+
+    expect(left).toEqual(WHOLE);
   });
 
   it('keeps the chats of an account deleted lately and of an account that lives', async () => {
@@ -829,20 +1041,21 @@ async function closedStatementOn(db: DbSession, orderId: number) {
 // the order is sent; the admin does it the way the app does
 async function ship(db: DbSession, orderId: number, status: 'shipped' | 'delivered' = 'shipped') {
   await db.as(adminActor());
-  await db.rows(
-    `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-    orderId,
-  );
+  await shipIn(db, orderId);
   if (status === 'delivered') {
-    await db.rows(
-      `update cartlify.orders set status = 'delivered' where id = $1 returning id`,
-      orderId,
-    );
+    await deliverIn(db, orderId);
   }
 }
 
 const paidFor = (db: DbSession, who: TestUser, delivery: Partial<DeliveryData> = {}) =>
   paidOrderOf(db, who.id, admin.id, [[product.variantId, 1]], {}, delivery);
+
+// a sent order of one unit: the goods of a statement of it are with the buyer and wait to come back
+const sentFor = async (db: DbSession, who: TestUser) => {
+  const orderId = await paidFor(db, who);
+  await ship(db, orderId);
+  return orderId;
+};
 
 type Json = Record<string, unknown>;
 
@@ -1015,15 +1228,28 @@ async function fullStatement(db: DbSession) {
 
 // a statement with nothing but what it needs: no parcel, no note, no lowered sum
 async function bareStatement(db: DbSession) {
-  const returnId = await closedStatementOn(db, await paidFor(db, buyer));
+  const returnId = await closedStatementOn(db, await sentFor(db, buyer));
   const statement = await snapshotOf(db, returnId);
   if (statement.head.closedAt === null) throw new Error('the statement is not closed');
   return returnId;
 }
 
 // a statement that waits for its goods
+// an admin closes a chat handing it over to a statement (written as the superuser of the test: the
+// chat of the bot made an admin chat, closed with the outcome handed_over)
+async function handOver(db: DbSession, threadId: string, returnId: number) {
+  await db.rows(
+    `update cartlify.chat_threads
+     set type = 'admin', status = 'closed', "closedAt" = ${NOW}, "closeOutcome" = 'handed_over',
+       "closeReturnId" = $2
+     where id = $1::uuid`,
+    threadId,
+    returnId,
+  );
+}
+
 async function openStatement(db: DbSession) {
-  return statementOf(db, await paidFor(db, buyer));
+  return statementOf(db, await sentFor(db, buyer));
 }
 
 describe('cartlify.cleanup_return_addresses', () => {
@@ -1295,6 +1521,8 @@ describe('cartlify.cleanup_return_personal', () => {
       contactEmail: `return+${returnId}@example.com`,
       description: null,
       closeNote: statement.head.closeNote === null ? null : 'Cleared',
+      // a bounce of the address before, told late, is no news (apply_buyer_mail_event)
+      mailsReached: { '*': expect.any(String) },
     },
     parcel: statement.parcel && {
       ...statement.parcel,

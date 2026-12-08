@@ -14,6 +14,7 @@ import {
 import { aiProvider } from '@providers/ai/index.js';
 import { fileStorage } from '@providers/files/index.js';
 import { receiptProvider } from '@providers/receipts/index.js';
+import { clearWorkerBeat } from '@redis/workerBeats.js';
 import { startupWarnings } from '@config/startupWarnings.js';
 import { createShutdown } from '@helpers/shutdown.js';
 
@@ -81,6 +82,9 @@ async function bootstrap() {
   if (receiptProvider.makesReceipts()) {
     startReceiptsWorker(app.log);
     app.log.info('receipts worker started');
+  } else {
+    // no worker of the receipts runs: the mark of an old one would name it stalled for ever
+    await clearWorkerBeat('receipts');
   }
 
   // what the file storage draws the avatars of letters with; the start does not wait for it, a

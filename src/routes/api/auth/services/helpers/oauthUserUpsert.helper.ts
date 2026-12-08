@@ -1,8 +1,10 @@
 import { Prisma } from '@prisma/client';
 import type { AuthProvider, Role } from '@prisma/client';
-import { InternalError, ForbiddenError } from '@utils/errors.js';
+import { ConflictError, InternalError, ForbiddenError } from '@utils/errors.js';
 import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
 import { cutProfileText } from '@helpers/profileText.js';
+
+import { isEmailHeld } from './emailHeld.helper.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -75,6 +77,10 @@ export async function upsertOAuthUserByEmail(
 
   // a provider account we have not seen: create the user, or find it by email below
   if (!u) {
+    // an address kept for someone makes no new account (the one before a change of the email of
+    // another account, the mailbox of a blocked account)
+    if (await isEmailHeld(tx, email)) throw new ConflictError('EMAIL_ALREADY_IN_USE');
+
     const inserted = await tx.$queryRaw<OAuthUserRow[]>`
       insert into cartlify.users (
         email,
@@ -142,7 +148,7 @@ export async function upsertOAuthUserByEmail(
           "providerSub"  = ${providerSub},
           "isVerified"   = true,
           "passwordHash" = null,
-          "updatedAt"    = now()
+          "updatedAt"    = (now() at time zone 'UTC')
         where id = ${u.id}::int
         returning ${OAUTH_USER_COLUMNS}
       `;
@@ -150,12 +156,16 @@ export async function upsertOAuthUserByEmail(
       const uu = updated[0];
       if (!uu) throw new InternalError({ reason: 'USER_TAKEOVER_FAILED' });
 
-      // invalidate pending verify tokens
+      // the links of the mails end: the email is proved, and the account has no password now, a
+      // link of a reset would give it one
       await tx.$executeRaw`
         update cartlify.user_tokens
-        set "usedAt" = now()
+        set "usedAt" = (now() at time zone 'UTC')
         where "userId" = ${uu.id}::int
-          and type = 'VERIFY_EMAIL'::cartlify."UserTokenType"
+          and type in (
+            'VERIFY_EMAIL'::cartlify."UserTokenType",
+            'RESET_PASSWORD'::cartlify."UserTokenType"
+          )
           and "usedAt" is null
       `;
 
@@ -179,7 +189,7 @@ export async function upsertOAuthUserByEmail(
       "providerSub" = coalesce("providerSub", ${providerSub}),
       name          = coalesce(name, ${name}),
       locale        = coalesce(locale, ${locale}),
-      "updatedAt"   = now()
+      "updatedAt"   = (now() at time zone 'UTC')
     where id = ${u.id}::int
     returning ${OAUTH_USER_COLUMNS}
   `;

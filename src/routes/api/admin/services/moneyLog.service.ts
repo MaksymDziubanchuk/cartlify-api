@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 
 import { MONEY_LOG_EVENTS } from '@config/journalEvents.js';
-import { HIDDEN_ID, hiddenAccount, hiddenText } from '@helpers/rootHidden.js';
+import { hiddenAccount, hiddenText } from '@helpers/rootHidden.js';
 
 import {
   type ColumnFilter,
@@ -19,7 +19,6 @@ import {
   type JournalDef,
   type JournalQuery,
   listJournal,
-  rootNotPickedSql,
   timeGroupKeys,
 } from './helpers/journal.helper.js';
 
@@ -102,6 +101,9 @@ export type MoneyRow = {
   note: string | null;
   happenedAt: Date | null;
   moneyUse: string | null;
+  fee: Prisma.Decimal | null;
+  feeCurrency: string | null;
+  feeAt: Date | null;
   ip: string | null;
   userAgent: string | null;
   meta: unknown;
@@ -141,6 +143,9 @@ const MONEY_SORTS = {
   note: { sql: l('note'), kind: 'text' },
   happenedAt: { sql: l('happenedAt'), kind: 'date' },
   moneyUse: { sql: text('moneyUse'), kind: 'text' },
+  fee: { sql: l('fee'), kind: 'number' },
+  feeCurrency: { sql: l('feeCurrency'), kind: 'text' },
+  feeAt: { sql: l('feeAt'), kind: 'date' },
   ip: { sql: l('ip'), kind: 'text' },
   userAgent: { sql: l('userAgent'), kind: 'text' },
 } as const;
@@ -164,12 +169,12 @@ export function moneyLogItemOf(row: MoneyRow, viewer: Role): MoneyItem {
   return {
     id: row.id,
     createdAt: row.createdAt.toISOString(),
-    actorId: row.actorId === null ? null : hideActor ? HIDDEN_ID : (row.actorId as UserId),
+    actorId: row.actorId === null ? null : (row.actorId as UserId),
     actor:
       row.actorId === null || row.actorRoleNow === null
         ? null
         : hideActor
-          ? hiddenAccount(row.actorName, actorEmail)
+          ? hiddenAccount(row.actorId!, row.actorName, actorEmail)
           : {
               id: row.actorId as UserId,
               name: row.actorName,
@@ -183,12 +188,12 @@ export function moneyLogItemOf(row: MoneyRow, viewer: Role): MoneyItem {
     amount: Number(row.amount),
     currency: row.currency,
     orderId: row.orderId,
-    userId: row.userId === null ? null : hideUser ? HIDDEN_ID : (row.userId as UserId),
+    userId: row.userId === null ? null : (row.userId as UserId),
     user:
       row.userId === null || row.userRoleNow === null
         ? null
         : hideUser
-          ? { ...hiddenAccount(row.userName, userEmail), deleted: userDeleted }
+          ? { ...hiddenAccount(row.userId!, row.userName, userEmail), deleted: userDeleted }
           : {
               id: row.userId as UserId,
               name: row.userName,
@@ -215,6 +220,10 @@ export function moneyLogItemOf(row: MoneyRow, viewer: Role): MoneyItem {
     note: row.note,
     happenedAt: iso(row.happenedAt),
     moneyUse: row.moneyUse,
+    // what the provider kept on the line, once it settled it (the worker of the money writes it)
+    fee: row.fee === null ? null : Number(row.fee),
+    feeCurrency: row.feeCurrency,
+    feeAt: iso(row.feeAt),
     ip: hideActor ? hiddenText(row.ip) : row.ip,
     userAgent: hideActor ? hiddenText(row.userAgent) : row.userAgent,
     meta: Array.isArray(row.meta) ? (row.meta as Array<Record<string, unknown>>) : [],
@@ -244,9 +253,6 @@ const accountColumns = (name: 'actor' | 'user'): Csv => [
 
 // a line root wrote, or whose account is root's now: what an admin does not see of it
 const ROOT_ACTOR = Prisma.sql`(l."actorRole" = 'ROOT'::cartlify."Role" OR a.role = 'ROOT'::cartlify."Role")`;
-
-// a line whose buyer is root now
-const ROOT_BUYER = Prisma.sql`b.role = 'ROOT'::cartlify."Role"`;
 
 const MONEY_DEF: JournalDef<MoneyRow, MoneyItem> = {
   fileName: 'money-log',
@@ -284,7 +290,8 @@ const MONEY_DEF: JournalDef<MoneyRow, MoneyItem> = {
     l."orderShipmentId", l."disputeId", l."coversId", l.provider::text AS provider, l."paymentId",
     l."refundId", l."transferKey", l."balanceTxId", l."bankReference", l."byDashboard",
     l.state::text AS state, l."stateAt", l.failure::text AS failure, l."failureText",
-    l.method::text AS method, l.note, l."happenedAt", l."moneyUse"::text AS "moneyUse", l.ip,
+    l.method::text AS method, l.note, l."happenedAt", l."moneyUse"::text AS "moneyUse", l.fee,
+    l."feeCurrency", l."feeAt", l.ip,
     l."userAgent", l.meta`,
   createdAt: l('createdAt'),
   event: l('event'),
@@ -321,6 +328,9 @@ const MONEY_DEF: JournalDef<MoneyRow, MoneyItem> = {
     'note',
     'happenedAt',
     'moneyUse',
+    'fee',
+    'feeCurrency',
+    'feeAt',
     'ip',
     'userAgent',
     'meta',
@@ -363,6 +373,10 @@ const MONEY_DEF: JournalDef<MoneyRow, MoneyItem> = {
     note: textColumn('note'),
     happenedAt: textColumn('happenedAt'),
     moneyUse: textColumn('moneyUse'),
+    // to the cent, in the currency of the shop unless feeCurrency names another
+    fee: [{ header: 'fee', kind: 'money', value: (row) => row.fee as number | null }],
+    feeCurrency: textColumn('feeCurrency'),
+    feeAt: textColumn('feeAt'),
     ip: textColumn('ip'),
     userAgent: textColumn('userAgent'),
     meta: [{ header: 'meta', kind: 'text', value: (row) => JSON.stringify(row.meta) }],
@@ -410,6 +424,11 @@ export const MONEY_FILTERS: Record<string, ColumnFilter> = {
   stateTo: { kind: 'to', sql: l('stateAt') },
   happenedFrom: { kind: 'from', sql: l('happenedAt') },
   happenedTo: { kind: 'to', sql: l('happenedAt') },
+  // the lines whose fee came in another currency than the money of the shop (the alert
+  // payment_fees_foreign), or the ones whose did not
+  feeForeign: { kind: 'boolean', sql: Prisma.sql`(l."feeCurrency" IS NOT NULL)` },
+  feeFrom: { kind: 'from', sql: l('feeAt') },
+  feeTo: { kind: 'to', sql: l('feeAt') },
   ip: { kind: 'text', sql: l('ip'), rootHidden: true },
   userAgent: { kind: 'contains', sql: l('userAgent'), rootHidden: true },
 };
@@ -436,20 +455,8 @@ export const MONEY_GROUPS: GroupsDef = {
     method: textKey('method'),
     moneyUse: textKey('moneyUse'),
     actorRole: textKey('actorRole'),
-    actorId: {
-      sql: (viewer) =>
-        viewer === 'ROOT'
-          ? l('actorId')
-          : Prisma.sql`CASE WHEN ${ROOT_ACTOR} THEN ${HIDDEN_ID} ELSE l."actorId" END`,
-      kind: 'number',
-    },
-    userId: {
-      sql: (viewer) =>
-        viewer === 'ROOT'
-          ? l('userId')
-          : Prisma.sql`CASE WHEN b.role = 'ROOT'::cartlify."Role" THEN ${HIDDEN_ID} ELSE l."userId" END`,
-      kind: 'number',
-    },
+    actorId: { sql: () => l('actorId'), kind: 'number' },
+    userId: { sql: () => l('userId'), kind: 'number' },
     orderId: numberKey('orderId'),
     returnId: numberKey('returnId'),
     disputeId: numberKey('disputeId'),
@@ -473,22 +480,6 @@ function filtersOf(args: MoneyLogArgs): Prisma.Sql[] {
   if (args.state !== undefined)
     parts.push(Prisma.sql`l.state = ${args.state}::cartlify."MoneyState"`);
   parts.push(...columnFiltersSql(MONEY_DEF, MONEY_FILTERS, args.filterValues, args.actorRole));
-  // a filter of who did it, or of the buyer, picks none of the lines of root for an admin, but for
-  // one with the right of the money (journal.helper.ts)
-  parts.push(
-    ...rootNotPickedSql(
-      args.actorRole,
-      args.filterValues.actorId !== undefined || args.filterValues.actorRole !== undefined,
-      ROOT_ACTOR,
-      Prisma.sql`cartlify.money_manager()`,
-    ),
-    ...rootNotPickedSql(
-      args.actorRole,
-      args.userId !== undefined,
-      ROOT_BUYER,
-      Prisma.sql`cartlify.money_manager()`,
-    ),
-  );
 
   return parts;
 }

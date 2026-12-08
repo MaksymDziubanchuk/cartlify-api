@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setActorContext } from '@db/dbContext.service.js';
 import {
     ForbiddenError,
@@ -27,7 +27,7 @@ export async function getAdminChatThreadService({
     }
 
     try {
-        return await prisma.$transaction(async (tx) => {
+        return await tx(async (tx) => {
             // set rls session context
             await setActorContext(tx, {
                 actorId,

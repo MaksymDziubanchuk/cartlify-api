@@ -1,4 +1,4 @@
-import { isRetryableTxError, prisma } from '@db/client.js';
+import { isRetryableTxError, tx } from '@db/client.js';
 import { setActorContext } from '@db/dbContext.service.js';
 import {
   ConflictError,
@@ -64,7 +64,7 @@ export async function callAdminChatService({
 
 // the chat is the customer's own, open and with the bot, and the customer confirmed the email
 async function assertCanCallAdmin(userId: number, threadId: string): Promise<void> {
-  await prisma.$transaction(async (tx) => {
+  await tx(async (tx) => {
     await setActorContext(tx, { actorId: userId, role: 'USER' });
 
     const thread = await tx.chatThread.findUnique({

@@ -20,7 +20,8 @@ let person: TestUser;
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
-  root = await createUser({ role: 'ROOT' });
+  // root logs in itself below: no test session of its own
+  root = await createUser({ role: 'ROOT', session: false });
   person = await createUser({ name: 'Olena Staff' });
 });
 

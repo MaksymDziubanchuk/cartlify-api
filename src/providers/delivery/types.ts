@@ -121,8 +121,9 @@ export type DeliveryParcel = {
   // asked for only with as many boxes of the same weight
   weightGrams: number | null;
   // what the provider priced the parcel at, in the currency of the shop: the cost of the send the
-  // shop records
-  cost: number;
+  // shop records; null when the provider no longer tells it (a parcel found again), the admin writes
+  // it in by the alert shipped_without_cost
+  cost: number | null;
 };
 
 // What the provider reports about a parcel, in our words; every other event of the provider is
@@ -133,10 +134,12 @@ export type DeliveryParcel = {
 // delivered - the recipient got it;
 // returning - it goes back to the sender;
 // returned - the sender has it back;
-// lost - the carrier lost it.
+// lost - the carrier lost it;
+// problem - something went wrong that is none of these (held at the customs, damaged, a wrong
+//   address): the parcel keeps its state, the admin is told with the code of the carrier.
 // A provider reports the last state it saw: delivered may come without collected
 export type DeliveryEventKind =
-  'created' | 'failed' | 'collected' | 'delivered' | 'returning' | 'returned' | 'lost';
+  'created' | 'failed' | 'collected' | 'delivered' | 'returning' | 'returned' | 'lost' | 'problem';
 
 export type DeliveryEvent = {
   parcelId: string;
@@ -149,6 +152,9 @@ export type DeliveryEvent = {
   // the parcel goes back because the recipient refused it, as the provider tells it (returning
   // only; a provider that cannot tell it says false)
   refused: boolean;
+  // the code of the event the carrier gave, as the provider tells it (the admin looks it up); null
+  // when there is none
+  code: string | null;
 };
 
 // What a request to the webhook of the provider is, checked before its body is read:
@@ -207,6 +213,8 @@ export interface DeliveryProvider extends Provider<DeliveryProviderName> {
   // the live parcel made for our number, the latest when there is more than one; null when there is
   // none. Asked before a creation is repeated, so that no answer lost on the way makes two parcels
   findParcel(reference: string): Promise<DeliveryParcel | null>;
+  // how many days back findParcel looks: a parcel made earlier is not found by it
+  readonly findParcelDays: number;
   // cancels a parcel the carrier has not taken: voided, or unsupported when the carrier cannot be
   // asked to (or the provider cannot tell): the shop cancels it in the dashboard of the carrier.
   // The parcel as the shop keeps it: its number at the provider and the name of its carrier

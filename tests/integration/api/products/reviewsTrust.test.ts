@@ -4,8 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { cancelPaidOrder } from '../../../helpers/cancel.js';
-import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
-import { asAdmin } from '../../../helpers/db.js';
+import { getCsrf, type Csrf } from '../../../helpers/csrf.js';
 import {
   closeSessions,
   createProduct,
@@ -15,7 +14,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { watchMail } from '../../../helpers/mail.js';
-import { placeOrder } from '../../../helpers/orders.js';
+import { deliverByHand, deliverOrder, placeOrder, recordSend } from '../../../helpers/orders.js';
 
 // reviews a buyer can trust: each says whether its author bought the product (verifiedPurchase:
 // a paid order of it, shipped or delivered too, not cancelled), the list sorts by the newest, the
@@ -84,9 +83,7 @@ describe('GET /api/products/:productId/reviews and the purchase of the author', 
     const product = await createProduct({ price: 10, stock: 3 });
     const author = await newUser();
     const orderId = await placeOrder(app, csrf, author, product, 'shipped');
-    await asAdmin((tx) =>
-      tx.order.update({ where: { id: orderId }, data: { status: 'delivered' } }),
-    );
+    await deliverOrder(orderId);
     const review = await createReview(author.id, product.id);
 
     expect(await verifiedOf(product.id, review.id)).toBe(true);
@@ -359,9 +356,7 @@ describe('GET /api/products/:productId/reviews filtered by the purchase', () => 
     const product = await createProduct({ price: 10, stock: 3 });
     const author = await newUser();
     const orderId = await placeOrder(app, csrf, author, product, 'shipped');
-    await asAdmin((tx) =>
-      tx.order.update({ where: { id: orderId }, data: { status: 'delivered' } }),
-    );
+    await deliverOrder(orderId);
     const review = await createReview(author.id, product.id);
 
     expect(idsOf((await pageOf(product.id, '?verifiedPurchase=true')).page)).toEqual([review.id]);
@@ -558,15 +553,11 @@ describe('the mail of a delivered order', () => {
   it('asks the buyer to rate each product, with a link to it', async () => {
     const product = await createProduct({ price: 10, stock: 3 });
     const buyer = await newUser();
-    const orderId = await placeOrder(app, csrf, buyer, product, 'shipped');
+    const orderId = await placeOrder(app, csrf, buyer, product, 'paid');
+    expect((await recordSend(app, csrf, admin, orderId)).statusCode).toBe(200);
     const mails = watchMail();
 
-    const res = await app.inject({
-      method: 'PATCH',
-      url: `/api/orders/${orderId}/status`,
-      headers: withCsrf(csrf, accessCookie(admin)),
-      payload: { status: 'delivered' },
-    });
+    const res = await deliverByHand(app, csrf, admin, orderId);
 
     expect(res.statusCode).toBe(200);
     expect(mails).toHaveLength(1);

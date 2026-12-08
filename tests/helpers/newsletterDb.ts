@@ -368,6 +368,7 @@ export async function setupNewsletterFixtures(): Promise<NewsletterFixtures> {
 
 // takes subscriptions away the way the database lets: each is ended first (an ended one stays as
 // it is), then its journal goes, then the row itself (its recipients with it)
+// a live subscription is ended first; one that ended or was stopped by a bounce is an end already
 async function deleteSubscriptions(db: OwnerSession, ids: number[]): Promise<void> {
   if (ids.length === 0) return;
 
@@ -375,7 +376,7 @@ async function deleteSubscriptions(db: OwnerSession, ids: number[]): Promise<voi
     `update cartlify.newsletter_subscriptions
      set status = 'ended', "confirmHash" = null, "confirmExpiresAt" = null,
          "endedAt" = $2::timestamp, "endReason" = 'unsubscribed'
-     where id = any($1::int[]) and status <> 'ended'`,
+     where id = any($1::int[]) and status in ('pending', 'active', 'paused_complaint')`,
     ids,
     utc(),
   );

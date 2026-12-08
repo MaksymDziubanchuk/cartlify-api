@@ -1,0 +1,16 @@
+{{greeting}}
+
+{{#code}}{{statementLine}}.
+{{/code}}{{body}}
+{{outcomeLine}}
+
+{{#items}}- {{name}} x {{quantity}}
+{{/items}}{{#addressLine}}
+{{addressLine}}{{/addressLine}}{{#sendByLine}}
+{{sendByLine}}{{/sendByLine}}{{#payerLine}}
+{{payerLine}}{{/payerLine}}{{#proofLine}}
+{{proofLine}}{{/proofLine}}
+
+{{questionsIntro}}{{#supportEmail}} {{orTo}} {{supportEmail}}{{/supportEmail}}.{{#seller}}
+
+{{seller}}{{/seller}}

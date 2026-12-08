@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { ConflictError, InternalError, NotFoundError, isAppError } from '@utils/errors.js';
@@ -19,7 +19,7 @@ export async function deleteParty({
   assertAdminActor(actorId, actorRole);
 
   try {
-    await prisma.$transaction(async (tx) => {
+    await tx(async (tx) => {
       await setUserContext(tx, { userId: actorId, role: actorRole });
 
       const party = await tx.party.findUnique({ where: { id: partyId }, select: partySelect });

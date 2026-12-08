@@ -22,6 +22,7 @@ import {
 import { placeOrder } from '../../../helpers/orders.js';
 import { cancelAndRefund } from '../../../helpers/returns.js';
 import { markVariantDeleted } from '../../../helpers/variants.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 
 // GET /api/admin/reports/accounting/variants: the money of a period by variant, a row for each
 // variant of the filter with its product (the report by product, /products, adds the variants of a
@@ -62,6 +63,8 @@ beforeAll(async () => {
   csrf = await getCsrf(app);
   admin = await newUser({ role: 'ADMIN' });
   root = await newUser({ role: 'ROOT' });
+  // the money of the shop is for an admin root allowed to handle the money (decision 21)
+  await giveMoneyRight(root.id, admin.id);
   startedAt = Date.now();
 });
 
@@ -75,9 +78,9 @@ afterAll(async () => {
 
 type UnitsValue = { units: number; value: number };
 type Money = {
-  sales: { units: number; revenue: number; cost: number; margin: number };
-  returns: { units: number; revenue: number; cost: number };
-  net: { units: number; revenue: number; cost: number; margin: number };
+  sales: { units: number; revenue: number; tax: number; cost: number; margin: number };
+  returns: { units: number; revenue: number; tax: number; cost: number };
+  net: { units: number; revenue: number; tax: number; cost: number; margin: number };
   writeOffs: UnitsValue;
   purchases: UnitsValue;
   stock: Record<'opening' | 'received' | 'left' | 'closing' | 'onTheWayBack', UnitsValue>;
@@ -139,9 +142,9 @@ describe('GET /api/admin/reports/accounting/variants', () => {
     expect(items[2]!.product.deleted).toBe(false);
     expect(items[0]!.category).toEqual({ id: category.id, name: category.name });
     expect(items[0]).toMatchObject({
-      sales: { units: 1, revenue: 30, cost: 5, margin: 25, marginPercent: 83.33 },
-      returns: { units: 0, revenue: 0, cost: 0 },
-      net: { units: 1, revenue: 30, cost: 5, margin: 25, marginPercent: 83.33 },
+      sales: { units: 1, revenue: 30, tax: 0, cost: 5, margin: 25, marginPercent: 83.33 },
+      returns: { units: 0, revenue: 0, tax: 0, cost: 0 },
+      net: { units: 1, revenue: 30, tax: 0, cost: 5, margin: 25, marginPercent: 83.33 },
       writeOffs: { units: 1, value: 5 },
       afterWriteOffs: { margin: 20, marginPercent: 66.67 },
       purchases: { units: 4, value: 20 },
@@ -155,7 +158,7 @@ describe('GET /api/admin/reports/accounting/variants', () => {
       },
     });
     expect(items[1]).toMatchObject({
-      sales: { units: 2, revenue: 20, cost: 4, margin: 16, marginPercent: 80 },
+      sales: { units: 2, revenue: 20, tax: 0, cost: 4, margin: 16, marginPercent: 80 },
       purchases: { units: 6, value: 12 },
       stock: {
         received: { units: 6, value: 12 },
@@ -187,9 +190,9 @@ describe('GET /api/admin/reports/accounting/variants', () => {
     expect(res.json().items).toHaveLength(1);
     expect(res.json().nextCursor).not.toBeNull();
     expect(res.json().totals).toMatchObject({
-      sales: { units: 3, revenue: 50, cost: 9, margin: 41, marginPercent: 82 },
-      returns: { units: 0, revenue: 0, cost: 0 },
-      net: { units: 3, revenue: 50, cost: 9, margin: 41, marginPercent: 82 },
+      sales: { units: 3, revenue: 50, tax: 0, cost: 9, margin: 41, marginPercent: 82 },
+      returns: { units: 0, revenue: 0, tax: 0, cost: 0 },
+      net: { units: 3, revenue: 50, tax: 0, cost: 9, margin: 41, marginPercent: 82 },
       writeOffs: { units: 1, value: 5 },
       afterWriteOffs: { margin: 36, marginPercent: 72 },
       purchases: { units: 11, value: 35 },
@@ -288,9 +291,9 @@ describe('GET /api/admin/reports/accounting/variants', () => {
     expect(variantIdsOf(byNet)).toEqual([second.id, product.variantId]);
     const [first, other] = byRevenue.json().items as VariantRow[];
     expect(first).toMatchObject({
-      sales: { units: 2, revenue: 20, cost: 4, margin: 16, marginPercent: 80 },
-      returns: { units: 2, revenue: 20, cost: 4 },
-      net: { units: 0, revenue: 0, cost: 0, margin: 0, marginPercent: null },
+      sales: { units: 2, revenue: 20, tax: 0, cost: 4, margin: 16, marginPercent: 80 },
+      returns: { units: 2, revenue: 20, tax: 0, cost: 4 },
+      net: { units: 0, revenue: 0, tax: 0, cost: 0, margin: 0, marginPercent: null },
       afterWriteOffs: { margin: 0, marginPercent: null },
       purchases: { units: 4, value: 8 },
       // the 2 that came back are received again, the 2 sold are left: all 4 are on the shelf
@@ -303,9 +306,9 @@ describe('GET /api/admin/reports/accounting/variants', () => {
       },
     });
     expect(other).toMatchObject({
-      sales: { units: 1, revenue: 10, cost: 3, margin: 7, marginPercent: 70 },
-      returns: { units: 0, revenue: 0, cost: 0 },
-      net: { units: 1, revenue: 10, cost: 3, margin: 7, marginPercent: 70 },
+      sales: { units: 1, revenue: 10, tax: 0, cost: 3, margin: 7, marginPercent: 70 },
+      returns: { units: 0, revenue: 0, tax: 0, cost: 0 },
+      net: { units: 1, revenue: 10, tax: 0, cost: 3, margin: 7, marginPercent: 70 },
       stock: {
         received: { units: 2, value: 6 },
         left: { units: 1, value: 3 },
@@ -313,9 +316,9 @@ describe('GET /api/admin/reports/accounting/variants', () => {
       },
     });
     expect(byRevenue.json().totals).toMatchObject({
-      sales: { units: 3, revenue: 30, cost: 7, margin: 23, marginPercent: 76.67 },
-      returns: { units: 2, revenue: 20, cost: 4 },
-      net: { units: 1, revenue: 10, cost: 3, margin: 7, marginPercent: 70 },
+      sales: { units: 3, revenue: 30, tax: 0, cost: 7, margin: 23, marginPercent: 76.67 },
+      returns: { units: 2, revenue: 20, tax: 0, cost: 4 },
+      net: { units: 1, revenue: 10, tax: 0, cost: 3, margin: 7, marginPercent: 70 },
       stock: { closing: { units: 5, value: 11 } },
     });
   });
@@ -358,8 +361,53 @@ describe('GET /api/admin/reports/accounting/variants', () => {
     const back = (await get('variants', query)).json().items as VariantRow[];
 
     expect(decided[0]!.returns).toMatchObject({ units: 0, revenue: 10 });
-    expect(back[0]!.returns).toMatchObject({ units: 2, revenue: 20, cost: 4 });
+    expect(back[0]!.returns).toMatchObject({ units: 2, revenue: 20, tax: 0, cost: 4 });
     expect(back[0]!.net).toMatchObject({ units: 0, revenue: 0 });
+  });
+
+  // a refund by hand that failed before root said what it was for, and root sent the money another
+  // way: the decision is of that money, and the report counts it as the return of its item once
+  it('counts the decision of money sent another way after a refund by hand failed as the return of its item', async () => {
+    const category = await createCategory();
+    const product = await createProduct({ stock: 0, price: 10, categoryId: category.id });
+    await receiveBatch({ variantId: product.variantId }, { quantity: 2, unitCost: 2 });
+    const buyer = await newUser();
+    const orderId = await placeOrder(app, csrf, buyer, product, 'paid', 2);
+    const query = { ...period(), categoryId: String(category.id) };
+    await asAdmin(async (tx) => {
+      const order = await tx.order.findUniqueOrThrow({
+        where: { id: orderId },
+        select: { paymentId: true, items: { select: { id: true } } },
+      });
+      const refundId = `re_hand_${orderId}`;
+      const [hand] = await tx.$queryRaw<{ result: { id: number } }[]>`
+        select cartlify.record_hand_refund(
+          'stripe'::cartlify."PaymentProvider", ${order.paymentId}, ${refundId}, 10, 'pending', 'eur'
+        ) as result
+      `;
+      await tx.$queryRaw`
+        select cartlify.settle_money_refund(null::text, ${refundId}, 'failed', 'card_unavailable', 'the card is closed') as result
+      `;
+      await setUserContext(tx, { userId: root.id, role: 'ROOT' });
+      await tx.$queryRaw`
+        select cartlify.mark_payment_refund_outside(
+          ${hand!.result.id}::int, 'bank_transfer'::cartlify."OutsideMethod", 'To the account of the buyer.',
+          (now() at time zone 'UTC')::timestamp(3)
+        ) as result
+      `;
+      await tx.$queryRaw`
+        select cartlify.decide_money_use(
+          ${hand!.result.id}::int,
+          ${JSON.stringify([{ orderItemId: order.items[0]!.id, quantity: 1, amount: 10 }])}::jsonb,
+          0,
+          'For one of the units.'
+        ) as result
+      `;
+    });
+
+    const decided = (await get('variants', query)).json().items as VariantRow[];
+
+    expect(decided[0]!.returns).toMatchObject({ units: 0, revenue: 10 });
   });
 
   it('keeps to the own products of the category without its branch', async () => {
@@ -559,9 +607,9 @@ describe('GET /api/admin/reports/accounting/variants', () => {
     const lines = csvLines(res.body);
     expect(lines[0]).toBe(
       'product_id,product_name,variant_id,variant_name,sku,category,deleted,variant_deleted,' +
-        'sold_units,sold_revenue,sold_cost,sold_margin,sold_margin_percent,' +
-        'returned_units,returned_revenue,returned_cost,' +
-        'net_units,net_revenue,net_cost,net_margin,net_margin_percent,' +
+        'sold_units,sold_revenue,sold_tax,sold_cost,sold_margin,sold_margin_percent,' +
+        'returned_units,returned_revenue,returned_tax,returned_cost,' +
+        'net_units,net_revenue,net_tax,net_cost,net_margin,net_margin_percent,' +
         'written_off_units,written_off_value,margin_after_write_offs,' +
         'margin_after_write_offs_percent,purchased_units,purchased_value,' +
         'stock_opening_units,stock_opening_value,stock_received_units,stock_received_value,' +
@@ -581,7 +629,7 @@ describe('GET /api/admin/reports/accounting/variants', () => {
     expect(cells(lines[3]!)[6]).toBe('no');
     expect(cells(lines[3]!)[7]).toBe('yes');
     expect(lines[4]).toBe(
-      ',Total,,,,,,,3,50.00,9.00,41.00,82.00,0,0.00,0.00,3,50.00,9.00,41.00,82.00,1,5.00,36.00,72.00,11,35.00,0,0.00,11,35.00,4,14.00,7,21.00,0,0.00',
+      ',Total,,,,,,,3,50.00,0.00,9.00,41.00,82.00,0,0.00,0.00,0.00,3,50.00,0.00,9.00,41.00,82.00,1,5.00,36.00,72.00,11,35.00,0,0.00,11,35.00,4,14.00,7,21.00,0,0.00',
     );
   });
 

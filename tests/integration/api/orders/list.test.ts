@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 
 import { accessCookie } from '../../../helpers/actors.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import {
@@ -22,6 +23,8 @@ import {
   placeUnconfirmedOrder,
   shippingData,
   warnOfFraud,
+  seenItemsTotal,
+  recordSend,
 } from '../../../helpers/orders.js';
 import { markVariantDeleted } from '../../../helpers/variants.js';
 
@@ -91,7 +94,11 @@ async function unconfirmedOrderOf(user: TestUser, variantIds: number[]): Promise
     method: 'POST',
     url: '/api/orders/current/confirm',
     headers: withCsrf(csrf, accessCookie(user)),
-    payload: { orderId, ...shippingData },
+    payload: {
+      orderId,
+      expectedItemsTotal: await seenItemsTotal(app, user, orderId),
+      ...shippingData,
+    },
   });
   if (confirmed.statusCode !== 200) throw new Error(`confirm answered ${confirmed.statusCode}`);
 
@@ -476,6 +483,9 @@ describe('GET /api/orders/:orderId: what holds the order and its money (admin an
 
   beforeAll(async () => {
     admin = await newUser({ role: 'ADMIN' });
+    // an admin with the right of the money: the list gives an admin without it no money of the
+    // orders (admin/financeAccess.test.ts)
+    await giveMoneyRight((await newUser({ role: 'ROOT' })).id, admin.id);
   });
 
   const cardOf = (actor: TestUser, orderId: number) =>
@@ -520,12 +530,7 @@ describe('GET /api/orders/:orderId: what holds the order and its money (admin an
   it('gives the money of the order from the journal, the oldest first, in the list too', async () => {
     const buyer = await newUser();
     const orderId = await placeOrder(app, csrf, buyer, await newProduct({ price: 12 }), 'paid');
-    const shipped = await app.inject({
-      method: 'PATCH',
-      url: `/api/orders/${orderId}/status`,
-      headers: withCsrf(csrf, accessCookie(admin)),
-      payload: { status: 'shipped', shipments: [{ carrier: 'DHL', cost: 7 }] },
-    });
+    const shipped = await recordSend(app, csrf, admin, orderId, [{ carrier: 'DHL', cost: 7 }]);
     expect(shipped.statusCode).toBe(200);
 
     const card = await cardOf(admin, orderId);

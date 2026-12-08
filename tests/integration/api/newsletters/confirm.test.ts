@@ -7,7 +7,12 @@ import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { createUser, uniqueEmail } from '../../../helpers/factories.js';
-import { mailedToken, watchNewsletterMail } from '../../../helpers/mail.js';
+import {
+  mailedToken,
+  watchBounceClearing,
+  watchNewsletterMail,
+  watchSpamReportClearing,
+} from '../../../helpers/mail.js';
 import {
   CONFIRM_PAGE,
   SUBSCRIPTIONS,
@@ -62,6 +67,20 @@ afterAll(async () => {
 });
 
 describe('POST /api/newsletters/subscriptions/confirm', () => {
+  // the click of the mail proves the box is alive (decision 49 of the check of the logic): the address
+  // leaves the list of the bounces of the provider, the list of the complaints stays
+  it('takes the address off the list of the bounces, not off the one of the complaints', async () => {
+    const { email, token } = await requested('en');
+    const bounces = watchBounceClearing();
+    const complaints = watchSpamReportClearing();
+
+    const res = await api.post(CONFIRM, { token });
+
+    expect(res.statusCode).toBe(200);
+    expect(bounces.map((call) => call.email)).toEqual([email]);
+    expect(complaints).toEqual([]);
+  });
+
   it('turns the request into a subscription in force, in the language it asked for', async () => {
     const { email, token } = await requested('uk');
     const calls = watchCaptcha();

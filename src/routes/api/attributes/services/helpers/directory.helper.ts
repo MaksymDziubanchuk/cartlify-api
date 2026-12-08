@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 
-import { getPgCode, getPgMessage, prisma } from '@db/client.js';
+import { getPgCode, getPgMessage, prisma, tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import {
   writeAdminAuditLog,
@@ -50,7 +50,7 @@ export async function inAdminTx<T>(
 
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await prisma.$transaction(
+      return await tx(
         async (tx) => {
           await setUserContext(tx, { userId: actor.actorId, role: actor.actorRole });
           return fn(tx);
@@ -219,7 +219,7 @@ export async function writeListOrder(
 
   await tx.$executeRaw(Prisma.sql`
     UPDATE ${Prisma.raw(`cartlify.${args.table}`)} AS target
-    SET position = moved.position, "updatedAt" = now()
+    SET position = moved.position, "updatedAt" = (now() at time zone 'UTC')
     FROM unnest(${moved.map((row) => row.id)}::int[], ${moved.map((row) => row.position)}::int[])
       AS moved(id, position)
     WHERE target.id = moved.id

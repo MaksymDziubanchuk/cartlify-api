@@ -162,7 +162,11 @@ const setRegisterSchema = {
     },
     409: {
       description:
-        '`EMAIL_ALREADY_IN_USE`: an account with this email exists. `LEGAL_VERSION_OUTDATED`: a ' +
+        '`EMAIL_ALREADY_IN_USE`: an account with this email exists, the email has the shape the ' +
+        'shop gives a deleted account (`deleted+<number>@<domain of the site>`), or the address is ' +
+        'kept for someone (the one before a change of the email of another account while its link ' +
+        '"this is not me" is open, the one of a blocked account that was deleted). ' +
+        '`LEGAL_VERSION_OUTDATED`: a ' +
         'version named is no longer in force (`details.current` the versions in force ' +
         '`{ id, kind, version, title }`).',
       $ref: 'errorResponseSchema#',
@@ -251,7 +255,8 @@ const setLoginSchema = {
     403: {
       description:
         '`EMAIL_NOT_VERIFIED`: the email is not verified yet, POST /api/auth/verify/resend sends the link again. ' +
-        '`AUTH_PROVIDER_MISMATCH`: the account signs in through its OAuth provider, not with a password.',
+        '`AUTH_PROVIDER_MISMATCH`: the account signs in through its OAuth provider, not with a password. ' +
+        '`ACCOUNT_BLOCKED`: root blocked the account, no session opens for it.',
       $ref: 'errorResponseSchema#',
     },
     429: {
@@ -326,6 +331,12 @@ const oauthStartSchemaOf = (provider: IdentityProvider) =>
         description: `The ${provider.label} OAuth start request is not authorized.`,
         $ref: 'errorResponseSchema#',
       },
+      404: {
+        description:
+          '`OAUTH_PROVIDER_DISABLED`: the shop offers no login with ' +
+          `${provider.label} (the server has no id of its app).`,
+        $ref: 'errorResponseSchema#',
+      },
       409: {
         description: '`ALREADY_AUTHENTICATED`: the browser is signed in already; log out first.',
         $ref: 'errorResponseSchema#',
@@ -352,6 +363,10 @@ const oauthCallbackSchemaOf = (provider: IdentityProvider) =>
       'WEB_ORIGIN/auth/callback. On success it creates or finds the user and sets the authentication cookies. ' +
       'On failure the redirect carries ?error=<errorCode>: OAUTH_ACCESS_DENIED (the user declined), ' +
       `OAUTH_CALLBACK_ERROR (${provider.label} reported another error), ALREADY_AUTHENTICATED, ` +
+      'ACCOUNT_BLOCKED (root blocked the account), ' +
+      'EMAIL_ALREADY_IN_USE (a first login whose address is kept for someone: the one before a ' +
+      'change of the email of another account, the one of a blocked account that was deleted), ' +
+      `OAUTH_PROVIDER_DISABLED (the shop offers no login with ${provider.label} any more), ` +
       'LEGAL_ACCEPTANCE_REQUIRED, LEGAL_VERSION_OUTDATED, LEGAL_DOCUMENT_NOT_FOUND (the start did not ' +
       'name the versions of the terms and of the contract in force the account has to accept, all of ' +
       'them for a new account: nobody is logged in and no account is made, the page shows the ' +
@@ -517,8 +532,8 @@ const setPasswordResetSchema = {
   operationId: 'resetPassword',
   summary: 'Reset password',
   description:
-    'Resets user password by the token of the link from the mail and ends every session of the ' +
-    'account. The link opens a page of the frontend (`WEB_PAGE_PASSWORD_RESET`) with the token after ' +
+    'Resets user password by the token of the link from the mail, confirms the email of the account ' +
+    '(the link came to that mailbox) and ends every session of the account. The link opens a page of the frontend (`WEB_PAGE_PASSWORD_RESET`) with the token after ' +
     'the `#` of the address (`#token=<token>`), which no server and no log sees; the page reads it ' +
     'and posts it here in the body with the new password, so the token is in no address of a ' +
     'request. A link works once and only the newest one does. ' +
@@ -627,9 +642,11 @@ const setRefreshSchema = {
     },
     403: {
       description:
-        'Refresh token was already used by a renewal (REFRESH_TOKEN_REUSE_DETECTED: it was copied, every ' +
-        'session of the account ends) or does not match the stored one (REFRESH_TOKEN_HASH_MISMATCH); ' +
-        'both auth cookies are cleared.',
+        'Refresh token was already used by a renewal more than 30 seconds ago (REFRESH_TOKEN_REUSE_DETECTED: ' +
+        'it was copied, every session of the account ends; within 30 seconds, while its session goes ' +
+        'on, it is another tab of the same browser: 204 with a new access cookie and no refresh cookie) ' +
+        'or does not match the stored one (REFRESH_TOKEN_HASH_MISMATCH); both auth cookies are cleared. ' +
+        'Root blocked the account (ACCOUNT_BLOCKED): its sessions ended, no new one opens.',
       $ref: 'errorResponseSchema#',
     },
     500: {
@@ -772,6 +789,81 @@ const setCsrfTokenSchema = {
   },
 } satisfies FastifySchema;
 
+const setEmailConfirmSchema = {
+  operationId: 'confirmEmailChange',
+  summary: 'Confirm a new email of an account',
+  description:
+    'The link sent to the new address (`WEB_PAGE_EMAIL_CHANGE`, `#token=`), posted by its page: the ' +
+    'new address is the email of the account, every session of the account ends, and the address ' +
+    'before it is mailed that the email changed with the link "this is not me" ' +
+    '(`WEB_PAGE_EMAIL_UNDO`), which brings it back for 7 days. Every link mailed to the address ' +
+    'before closes (a reset of the password, a verification); the subscription to the newsletters ' +
+    'of the account and the contact of its open statements of return move to the new address. A ' +
+    'link works once. A line `email.change` in the journal of the account.',
+  body: {
+    $ref: 'authEmailLinkBodySchema#',
+    examples: [{ token: 'a-token-of-the-link-from-the-mail' }],
+  },
+  response: {
+    200: { description: 'The email of the account changed.', $ref: 'messageResponseSchema#' },
+    400: {
+      description:
+        'VALIDATION_ERROR: no token in the body or a token too short; TOKEN_REQUIRED: an empty one; ' +
+        'EMAIL_CHANGE_TOKEN_INVALID_OR_EXPIRED: the link is wrong, used or expired.',
+      $ref: 'errorResponseSchema#',
+    },
+    403: {
+      description:
+        '`ACCOUNT_BLOCKED`: root blocked the account since the link was mailed, its email stays.',
+      $ref: 'errorResponseSchema#',
+    },
+    409: {
+      description:
+        '`EMAIL_ALREADY_IN_USE`: another account took the address meanwhile, or it is kept for ' +
+        'someone; `EMAIL_CHANGE_UNDO_OPEN`: the link "this is not me" of the change before is ' +
+        'still open.',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
+const setEmailUndoSchema = {
+  operationId: 'undoEmailChange',
+  summary: 'Bring back the email before a change',
+  description:
+    'The link "this is not me" sent to the address before a change (`WEB_PAGE_EMAIL_UNDO`, ' +
+    '`#token=`), posted by its page within 7 days: the address before is the email of the account ' +
+    'again and every session of the account ends (the person then resets the password by the link ' +
+    'of POST /api/auth/password/forgot when it was taken too). While the link is open the address ' +
+    'is kept for the account: no registration and no other account takes it. The subscription to ' +
+    'the newsletters and the contact of the open statements of return come back with the address. ' +
+    'A link works once. A line `email.change_undo` in the journal of the account.',
+  body: {
+    $ref: 'authEmailLinkBodySchema#',
+    examples: [{ token: 'a-token-of-the-link-from-the-mail' }],
+  },
+  response: {
+    200: {
+      description: 'The email of the account is the one before the change again.',
+      $ref: 'messageResponseSchema#',
+    },
+    400: {
+      description:
+        'VALIDATION_ERROR: no token in the body or a token too short; TOKEN_REQUIRED: an empty one; ' +
+        'EMAIL_CHANGE_TOKEN_INVALID_OR_EXPIRED: the link is wrong, used or expired.',
+      $ref: 'errorResponseSchema#',
+    },
+    403: {
+      description: '`ACCOUNT_BLOCKED`: root blocked the account, its email stays.',
+      $ref: 'errorResponseSchema#',
+    },
+    409: {
+      description: 'Another account took the address meanwhile (EMAIL_ALREADY_IN_USE).',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
 // Group auth routes under the auth Swagger tag
 export const authSchema = {
   ...withOpenApiTag(
@@ -782,6 +874,8 @@ export const authSchema = {
       authVerifyEmailSchema,
       setPasswordForgotSchema,
       setPasswordResetSchema,
+      setEmailConfirmSchema,
+      setEmailUndoSchema,
       setLogoutSchema,
       setRefreshSchema,
       getSessionsSchema,

@@ -196,7 +196,6 @@ export function alertsOf(deps: { app: () => FastifyInstance; csrf: () => Csrf })
 export const ALERT_NUMBERS: Record<string, { value: number; window?: number }> = {
   shipped_orders_waiting: { value: 14 },
   pickup_not_collected: { value: 7 },
-  shipped_without_cost: { value: 3 },
   shipped_without_tracking: { value: 2 },
   parcels_not_collected: { value: 3 },
   delivery_provider_down: { value: 900 },

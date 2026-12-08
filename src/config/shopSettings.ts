@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { tx } from '@db/client.js';
 import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog, type AuditChange } from '@db/adminAudit.helper.js';
+import { writeSystemLog } from '@db/systemLog.helper.js';
 import { BadRequestError } from '@utils/errors.js';
 import type { AuditEvent, WrittenEvent } from './journalEvents.js';
 
@@ -61,6 +62,9 @@ export type ShopSettingsValues = {
   reviewRemovalsLimit: number;
 
   withdrawalGraceDays: number;
+  // the days a pickup ready at the shop waits before the buyer is reminded, and as many after the
+  // reminder before the system registers the refusal (pickups.service.ts)
+  pickupKeepDays: number;
 
   // at most newsletterLimitCount campaigns in any window of newsletterLimitDays days
   newsletterLimitCount: number;
@@ -83,6 +87,11 @@ export type ShopSettingsValues = {
   sellerCountry: string | null;
   // the shop takes the tax in its own country; null: not set, no tax is taken (docs/taxes.md)
   vatPayer: boolean | null;
+  // a change of vatPayer that waits for the orders that wait for their payment (their tax was fixed
+  // at the confirmation by the rule before it): the value it takes once none waits (the worker,
+  // applyWaitingVatPayer), null when nothing waits. Meanwhile no order is confirmed
+  // (SHOP_VAT_CHANGE_PENDING, db/05 confirm_order). The server writes it, not root
+  vatPayerNext: boolean | null;
   // the words the documents print before sellerTaxId (NIF-IVA, USt-IdNr., VAT), of several
   // languages (docs/languages.md)
   sellerTaxIdLabel: Record<string, string> | null;
@@ -130,6 +139,7 @@ export const SHOP_SETTING_KEYS = [
   'avatarRemovalsLimit',
   'reviewRemovalsLimit',
   'withdrawalGraceDays',
+  'pickupKeepDays',
   'newsletterLimitCount',
   'newsletterLimitDays',
   'newsletterFromName',
@@ -143,6 +153,7 @@ export const SHOP_SETTING_KEYS = [
   'sellerPhone',
   'sellerCountry',
   'vatPayer',
+  'vatPayerNext',
   'sellerTaxIdLabel',
   'maxOrderTotal',
   'invoiceMode',
@@ -199,6 +210,7 @@ export const WRITABLE_SHOP_SETTINGS_FIELDS = [
   'avatarRemovalsLimit',
   'reviewRemovalsLimit',
   'withdrawalGraceDays',
+  'pickupKeepDays',
   'newsletterLimitCount',
   'newsletterLimitDays',
   'newsletterFromName',
@@ -244,6 +256,7 @@ const DEFAULTS: Partial<ShopSettingsValues> = {
   avatarRemovalsLimit: 5,
   reviewRemovalsLimit: 5,
   withdrawalGraceDays: 4,
+  pickupKeepDays: 7,
   newsletterLimitCount: 2,
   newsletterLimitDays: 7,
   newsletterFromName: '',
@@ -274,6 +287,7 @@ const NO_DEFAULT_VALUES = {
   sellerPhone: null,
   sellerCountry: null,
   vatPayer: null,
+  vatPayerNext: null,
   sellerTaxIdLabel: null,
   maxOrderTotal: null,
   invoiceMode: null,
@@ -285,6 +299,10 @@ const NO_DEFAULT_VALUES = {
   documentFooter: null,
   pickupCountry: null,
 } satisfies Partial<ShopSettingsValues>;
+
+// the defaults, for the test that holds the keys of the code and of the database together
+// (tests/integration/db/shopSettingKeys.test.ts)
+export const SHOP_SETTING_DEFAULTS: Readonly<Partial<ShopSettingsValues>> = DEFAULTS;
 
 const NO_DEFAULT_FIELDS = [
   'shopLocale',
@@ -537,6 +555,106 @@ const SETTINGS_AUDIT: SettingsAudit = {
   event: 'shop_settings.update',
 };
 
+// the shop takes the tax in its own country (null is not set: no tax is taken)
+const payerOf = (value: boolean | null) => value === true;
+
+// the orders confirmed that wait for their payment while their reservation holds (at the time given,
+// now by the clock of the database when none): their tax was fixed at the confirmation
+async function ordersWaitingPayment(db: Prisma.TransactionClient, at?: Date): Promise<number> {
+  const [row] = await db.$queryRaw<{ waiting: number }[]>`
+    select count(*)::int as waiting
+    from cartlify.orders as o
+    where o.confirmed and o.status = 'waiting'::cartlify."OrderStatus"
+      and o."reservationExpiresAt" > coalesce(
+        (${at?.toISOString() ?? null}::timestamptz at time zone 'UTC'),
+        (now() at time zone 'UTC')
+      )
+  `;
+  return row?.waiting ?? 0;
+}
+
+// what a write of vatPayer leaves (decision 4 of the final check of the logic): a value that does not
+// change whether the shop takes the tax at home, or one no order waits for, is the value at once; else
+// the value stays and the asked one waits (vatPayerNext) for the orders that wait for their payment,
+// and no order is confirmed meanwhile. A value asked back to the one in force drops the one waiting
+async function vatPayerOf(
+  db: Prisma.TransactionClient,
+  previous: ShopSettingsValues,
+  asked: boolean | null,
+): Promise<Pick<ShopSettingsValues, 'vatPayer' | 'vatPayerNext'>> {
+  if (payerOf(asked) === payerOf(previous.vatPayer) || (await ordersWaitingPayment(db)) === 0) {
+    return { vatPayer: asked, vatPayerNext: null };
+  }
+  return { vatPayer: previous.vatPayer, vatPayerNext: payerOf(asked) };
+}
+
+// whether a change of vatPayer waits, as the rows hold it now: read as the system (a buyer may read
+// the rows of the public settings only), in a transaction of its own; a caller that holds the shared
+// lock of the writes of the data of the shop reads what the last write committed
+export async function vatPayerChangeWaits(): Promise<boolean> {
+  const [row] = await tx(async (db) => {
+    await setAdminContext(db);
+    return db.$queryRaw<{ waits: boolean }[]>`
+      select coalesce(cartlify.shop_setting_now('vatPayerNext'), 'null'::jsonb) <> 'null'::jsonb as waits
+    `;
+  });
+  return row?.waits === true;
+}
+
+// The change of vatPayer that waited takes effect once no order waits for its payment any more (paid,
+// or its reservation over): the worker of the reservations asks at each run (orderTimeout.worker.ts),
+// as the system, under the lock of the writes of the data of the shop; the rows are of the system
+// and the journal of the system says it. at: the moment counted from (now when none). Answers
+// whether it took effect now
+export async function applyWaitingVatPayer(at?: Date): Promise<boolean> {
+  if (shopSettings().vatPayerNext === null) return false;
+
+  const settings = await tx(async (db) => {
+    await setAdminContext(db);
+    await db.$executeRaw`select pg_advisory_xact_lock(hashtext('cartlify.shop_settings'))`;
+
+    const previous = valuesOf(await currentRowsOf(db));
+    if (previous.vatPayerNext === null || (await ordersWaitingPayment(db, at)) > 0) return null;
+
+    const next = { ...previous, vatPayer: previous.vatPayerNext, vatPayerNext: null };
+    await db.shopSetting.createMany({
+      data: [
+        { key: 'vatPayer', value: jsonOf(next.vatPayer), setById: null },
+        { key: 'vatPayerNext', value: Prisma.JsonNull, setById: null },
+      ],
+    });
+    await writeSystemLog(db, {
+      entityType: 'shop_settings',
+      entityId: null,
+      action: 'SHOP_SETTINGS_CHANGE',
+      event: 'shop_settings.vat_payer_applied',
+      changes: [
+        { field: 'vatPayer', old: previous.vatPayer, new: next.vatPayer },
+        { field: 'vatPayerNext', old: previous.vatPayerNext, new: null },
+      ],
+    });
+    return next;
+  });
+
+  if (!settings) {
+    // another server applied it meanwhile: the memory follows the rows
+    if (shopSettings().vatPayerNext !== null) await reloadVatPayer();
+    return false;
+  }
+  cache = settings;
+  return true;
+}
+
+// the two values of the tax of the shop as the rows hold them now
+async function reloadVatPayer(): Promise<void> {
+  const rows = await tx(async (db) => {
+    await setAdminContext(db);
+    return currentRowsOf(db);
+  });
+  const read = valuesOf(rows);
+  cache = { ...shopSettings(), vatPayer: read.vatPayer, vatPayerNext: read.vatPayerNext };
+}
+
 async function writeSettings(args: {
   actorId: UserId;
   values:
@@ -560,6 +678,13 @@ async function writeSettings(args: {
     for (const key of TEXT_SETTINGS) {
       if (key in values) settings[key] = textSettingOf(values[key], settings.shopLocale);
     }
+    // a change of the tax of the shop itself waits for the orders that wait for their payment
+    const keys = Object.keys(values) as ShopSettingKey[];
+    if ('vatPayer' in values) {
+      Object.assign(settings, await vatPayerOf(db, previous, settings.vatPayer));
+      keys.push('vatPayerNext');
+    }
+
     args.check?.(settings, countries);
 
     // the language of the shop, once set, is only changed to another: the texts are written in it
@@ -575,9 +700,7 @@ async function writeSettings(args: {
       await assertTextsHaveLocale(db, settings.shopLocale);
     }
 
-    const changed = (Object.keys(values) as ShopSettingKey[]).filter(
-      (key) => !sameValue(previous[key], settings[key]),
-    );
+    const changed = keys.filter((key) => !sameValue(previous[key], settings[key]));
     if (changed.length) {
       await db.shopSetting.createMany({
         data: changed.map((key) => ({

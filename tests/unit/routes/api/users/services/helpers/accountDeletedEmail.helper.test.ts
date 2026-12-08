@@ -10,6 +10,12 @@ const sendEmail = jest.fn<(input: SendEmailInput) => Promise<{ status: number }>
 jest.unstable_mockModule('@routes/api/auth/services/helpers/sendEmail.helper.js', () => ({
   sendEmail,
 }));
+// the queue of the mails tried again (decision 1 of the third check)
+const queueDutyMail = jest.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve());
+jest.unstable_mockModule('@services/email/mailDuty.js', () => ({
+  queueDutyMail,
+  whileOwed: (_retry: unknown, send: () => Promise<void>) => send(),
+}));
 
 const { sendAccountDeletedEmail } =
   await import('@routes/api/users/services/helpers/accountDeletedEmail.helper.js');
@@ -81,8 +87,9 @@ describe('sendAccountDeletedEmail', () => {
     expect(mail.attachments).toBeUndefined();
   });
 
-  // the account is already deleted when the mail goes: a failure must not reach the request
-  it('only logs a mail that could not be sent, with the user id and never the address', async () => {
+  // the account is already deleted when the mail goes: a failure must not reach the request; the
+  // mail is tried again by the worker of the money with the address it was given
+  it('logs a mail that could not be sent, with the user id and never the address, and queues it', async () => {
     sendEmail.mockRejectedValue(new Error('provider down'));
     const logger = log();
 
@@ -93,5 +100,10 @@ describe('sendAccountDeletedEmail', () => {
       'account deleted mail was not sent',
     );
     expect(JSON.stringify(logger.error.mock.calls[0]?.[0] ?? {})).not.toContain('anna@example.com');
+    expect(queueDutyMail).toHaveBeenCalledWith(
+      { kind: 'user.deleted', args: [args] },
+      { entityType: 'user', entityId: 15 },
+      logger,
+    );
   });
 });

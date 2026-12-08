@@ -21,6 +21,7 @@ import type {
   SubscribeResultDto,
 } from 'types/dto/newsletters.dto.js';
 
+import { clearListsForOwner } from './helpers/mailLists.helper.js';
 import { withNewsletterErrors } from './helpers/newsletterErrors.helper.js';
 import { readProfileSubscription } from './helpers/subscriptionState.helper.js';
 import {
@@ -149,7 +150,8 @@ export type SubscribeHooks = {
 
 // The form of the public page. Two ways in, by who asks and about which address:
 //  - a signed-in user for their own address (or with none given): the subscription of the account,
-//    in force at once, no captcha, no mail; 409 when one is in force already;
+//    in force at once, no captcha, no mail; once it is made the address is taken off the lists of
+//    bounces and of complaints of the mail provider; 409 when one is in force already;
 //  - anybody else (a guest, or a signed-in user about another address): the captcha is checked, the
 //    database records a request and says what to mail, and the answer is the same whatever the
 //    state of the address is, a blocked one included, so it cannot be used to find out who is
@@ -185,11 +187,16 @@ export async function subscribe(
 
         return {
           own: true as const,
+          email: me.email,
           subscription: await subscribeAccount(db, dto, userId, asked, me.locale),
         };
       });
 
-      if (attempt.own) return { kind: 'subscribed', subscription: attempt.subscription };
+      // after the commit: the subscription stands whatever the provider answers
+      if (attempt.own) {
+        await clearListsForOwner(attempt.email, log);
+        return { kind: 'subscribed', subscription: attempt.subscription };
+      }
     }
 
     // from here the request is about an address nobody has proved is theirs

@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { closeAllSessions } from '@routes/api/auth/services/helpers/tokenRotation.helper.js';
@@ -20,6 +20,7 @@ import {
 import type { AuditChange } from '@db/adminAudit.helper.js';
 
 import type { AddAdminDto, AddAdminResponseDto } from 'types/dto/root.dto.js';
+import { chatWsConnectionManager } from '@routes/api/chat/ws/chatWs.connectionManager.js';
 
 export async function addAdmin(args: AddAdminDto): Promise<AddAdminResponseDto> {
   // validate actor (root only)
@@ -41,7 +42,7 @@ export async function addAdmin(args: AddAdminDto): Promise<AddAdminResponseDto> 
   }
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    const made = await tx(async (tx) => {
       // set db session context for rls
       await setUserContext(tx, {
         userId: actorId,
@@ -51,7 +52,7 @@ export async function addAdmin(args: AddAdminDto): Promise<AddAdminResponseDto> 
       // load current role
       const before = await tx.user.findUnique({
         where: { id: userId },
-        select: { id: true, role: true, deletedAt: true },
+        select: { id: true, role: true, deletedAt: true, isVerified: true },
       });
 
       // a deleted account is no account to make an admin
@@ -63,6 +64,12 @@ export async function addAdmin(args: AddAdminDto): Promise<AddAdminResponseDto> 
 
       if (before.role === 'ROOT') {
         throw new ConflictError('USER_IS_ROOT');
+      }
+
+      // the password of an unverified account may be of whoever registered the address of someone
+      // else, and a registration over it is closed to an admin: the role waits for the verification
+      if (!before.isVerified) {
+        throw new ConflictError('USER_NOT_VERIFIED');
       }
 
       // promote to admin
@@ -121,6 +128,11 @@ export async function addAdmin(args: AddAdminDto): Promise<AddAdminResponseDto> 
         ...(updated.phone ? { phone: updated.phone } : {}),
       };
     });
+
+    // after the commit: the chat socket of the buyer closes, it connects again as the admin
+    chatWsConnectionManager.closeActor(made.id as number, 'ROLE_CHANGED');
+
+    return made;
   } catch (err) {
     if (isAppError(err)) throw err;
     throw new InternalError({ reason: 'ROOT_ADMINS_ADD_UNEXPECTED' }, err);

@@ -25,7 +25,7 @@ import {
   refundOf,
 } from '../../../helpers/lateRefund.js';
 import { watchMail, type SentMail } from '../../../helpers/mail.js';
-import { loseReservation, placeOrder } from '../../../helpers/orders.js';
+import { loseReservation, placeOrder, seenItemsTotal } from '../../../helpers/orders.js';
 import { openPaymentPage, payPage } from '../../../helpers/payments.js';
 import {
   closeOpenSessions,
@@ -62,9 +62,9 @@ const mockOnly = realStripe ? it.skip : it;
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
-  admin = await createUser({ role: 'ADMIN' });
+  admin = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
-  manager = await createUser({ role: 'ADMIN' });
+  manager = await createUser({ role: 'ADMIN', money: false });
   someone = await createUser();
   userIds.push(admin.id, root.id, someone.id, manager.id);
   await giveMoneyRight(root.id, manager.id);
@@ -452,12 +452,16 @@ describe('what it refuses', () => {
 });
 
 describe('an order with two late payments', () => {
-  const confirmAgain = (user: TestUser, orderId: number) =>
+  const confirmAgain = async (user: TestUser, orderId: number) =>
     app.inject({
       method: 'POST',
       url: '/api/orders/current/confirm',
       headers: withCsrf(csrf, accessCookie(user)),
-      payload: { orderId, expectedDeliveryPrice: 0 },
+      payload: {
+        orderId,
+        expectedItemsTotal: await seenItemsTotal(app, user, orderId),
+        expectedDeliveryPrice: 0,
+      },
     });
 
   // three pages of the order, one for each confirmation: the third is paid and the order goes out,
@@ -498,7 +502,7 @@ describe('an order with two late payments', () => {
         await app.inject({
           method: 'GET',
           url: `/api/payments/refunds?state=failed&orderId=${orderId}`,
-          headers: { cookie: accessCookie(admin) },
+          headers: { cookie: accessCookie(root) },
         })
       )
         .json()

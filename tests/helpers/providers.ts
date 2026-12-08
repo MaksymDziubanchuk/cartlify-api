@@ -10,7 +10,10 @@ import { answerAsGithub, oidcProvider } from './oauth.js';
 import { answerAsModel, cleanText, plainAnswer, realOpenAi, stopModel } from './openai.js';
 import {
   answerNewsletterMail,
+  breakBounceClearing,
   breakSpamReportClearing,
+  putOnList,
+  watchBounceClearing,
   watchMail,
   watchNewsletterMail,
   watchSpamReportClearing,
@@ -111,6 +114,15 @@ export type MailHarness = {
   // the addresses taken off the list of complaints from now on; and the provider out of reach for it
   watchCleared(): () => string[];
   breakClearing(): void;
+  // the same for the list of bounces
+  watchClearedBounces(): () => string[];
+  breakBounceClearing(): void;
+  // the address is on a list of the newsletter account until the test ends (bounced: it did not
+  // exist; complained: its reader marked a mail as spam)
+  putOnList(email: string, list: 'bounced' | 'complained'): void;
+  // the addresses a mail of the newsletter stream reached from now on: taken by the provider and not
+  // dropped by a list of the account
+  reached(): () => string[];
   // an event of a kind the app keeps, in the words of the provider, carrying the tags given
   eventOf(kind: MailEventKind, tags: Record<string, string>, dropReason?: MailDropReason): unknown;
   // an event of a kind the app does not keep
@@ -156,8 +168,26 @@ export const mailHarness: Record<MailProviderName, MailHarness> = {
       return () => calls.filter((call) => call.status === 204).map((call) => call.email);
     },
     breakClearing: () => breakSpamReportClearing('unreachable'),
+    watchClearedBounces: () => {
+      const calls = watchBounceClearing();
+      return () => calls.filter((call) => call.status === 204).map((call) => call.email);
+    },
+    breakBounceClearing: () => breakBounceClearing('unreachable'),
+    putOnList: (email, list) => putOnList(email, list === 'bounced' ? 'bounces' : 'spam_reports'),
+    reached: () => {
+      const mails = watchNewsletterMail();
+      return () =>
+        mails.filter((mail) => mail.accepted && mail.droppedBy === null).flatMap((mail) => mail.to);
+    },
     eventOf: (kind, tags, dropReason) => {
-      const name = kind === 'bounced' ? 'bounce' : kind === 'complained' ? 'spamreport' : 'dropped';
+      const name =
+        kind === 'bounced'
+          ? 'bounce'
+          : kind === 'complained'
+            ? 'spamreport'
+            : kind === 'delivered'
+              ? 'delivered'
+              : 'dropped';
       return mailEvent(name, null, {
         ...tags,
         ...(kind === 'dropped'
@@ -165,7 +195,8 @@ export const mailHarness: Record<MailProviderName, MailHarness> = {
           : {}),
       });
     },
-    otherEvent: (tags) => mailEvent('delivered', null, tags),
+    // a mail the receiving server put off: the provider tries it again itself
+    otherEvent: (tags) => mailEvent('deferred', null, tags),
     signed: (events) => sendGridRequest(requestOf(events)),
     signedByAnother: (events) =>
       sendGridRequest(requestOf(events, { signWith: signerOfAnotherKey() })),
@@ -375,6 +406,8 @@ export type DeliveryHarness = {
     kind: DeliveryEventKind | 'dropped',
     parcel: { parcelId: string; reference: string; trackingNumber?: string | null },
     at?: Date,
+    // the code of the carrier of a problem, another than the usual one
+    problemCode?: string,
   ): unknown;
 };
 
@@ -387,6 +420,8 @@ const SHIPPYPRO_EVENTS: Record<
   returning: { code: 5, extendedCode: '5630' },
   returned: { code: 5, extendedCode: '5640' },
   lost: { code: 5, extendedCode: '5330' },
+  // an exception of the carrier that is none of the states the shop acts on (held at the customs)
+  problem: { code: 5, extendedCode: '5100' },
   dropped: { code: 1, extendedCode: '1000' },
 };
 
@@ -477,11 +512,12 @@ export const deliveryHarness: Record<DeliveryProviderName, DeliveryHarness> = {
             'x-webhook-secret': secret === 'own' ? SHIPPYPRO_TEST_WEBHOOK_SECRET : 'another-secret',
           }),
     }),
-    eventBody: (kind, parcel, at) => {
+    eventBody: (kind, parcel, at, problemCode) => {
       if (kind === 'created') return shippyProWebhookBody('shipped', parcel);
       if (kind === 'failed') return shippyProWebhookBody('error', parcel);
       return shippyProWebhookBody('tracking', parcel, {
         ...SHIPPYPRO_EVENTS[kind],
+        ...(kind === 'problem' && problemCode ? { extendedCode: problemCode } : {}),
         ...(at ? { date: Math.floor(at.getTime() / 1000) } : {}),
       });
     },

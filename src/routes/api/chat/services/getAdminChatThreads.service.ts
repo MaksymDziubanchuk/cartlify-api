@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 
-import { prisma } from '@db/client.js';
+import { prisma, tx } from '@db/client.js';
 import { setActorContext } from '@db/dbContext.service.js';
 import { assertLimit } from '@helpers/assertLimit.js';
 import {
@@ -43,9 +43,10 @@ export async function getAdminChatThreadsService(
         throw new BadRequestError('CHAT_OUTCOME_WITHOUT_CLOSED');
     }
 
-    // build queue filters: waiting is a chat the customer asked an admin for and wrote in, active is
-    // every chat an admin took, unread is any chat with a message no admin has read, closed is a
-    // closed chat of the support (by how it ended, when asked)
+    // build queue filters: waiting is a chat the customer asked an admin for and wrote in since (the
+    // bot gives it over with its own message, lastMessageAt = adminRequestedAt), read or not, that no
+    // admin answered yet; active is every chat an admin answered; unread is any chat with a message
+    // no admin has read; closed is a closed chat of the support (by how it ended, when asked)
     const where: Prisma.ChatThreadWhereInput =
         dto.queue === 'closed'
             ? {
@@ -57,7 +58,13 @@ export async function getAdminChatThreadsService(
                 status: 'open',
                 type: 'admin',
                 ...(dto.queue === 'waiting'
-                    ? { adminRequestedAt: { not: null }, adminUnreadSince: { not: null } }
+                    ? {
+                        adminRequestedAt: { not: null },
+                        OR: [
+                            { adminUnreadSince: { not: null } },
+                            { lastMessageAt: { gt: prisma.chatThread.fields.adminRequestedAt } },
+                        ],
+                    }
                     : dto.queue === 'active'
                         ? { adminRequestedAt: null }
                         : { adminUnreadSince: { not: null } }),
@@ -99,7 +106,7 @@ export async function getAdminChatThreadsService(
             ];
 
     try {
-        return await prisma.$transaction(async (tx) => {
+        return await tx(async (tx) => {
             // set rls session context
             await setActorContext(tx, {
                 actorId: dto.actorId,

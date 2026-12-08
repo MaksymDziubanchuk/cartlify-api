@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
+import { askMoneyManager } from '@db/moneyManager.helper.js';
 import { cursorIsoDate, decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
 import { holdsOf } from '@helpers/orderHolds.js';
 import { returnCodeOf } from '@helpers/returns.js';
@@ -183,7 +184,9 @@ export async function listDisputes(args: ListDisputesDto): Promise<GetDisputesRe
 }
 
 // the card of a dispute: its state, the money it moved (the lines of the money journal), the order
-// and the statements of the order
+// and the statements of the order. The sums of a dispute, its lines of the money journal and the sums
+// of the statements of its order are money of the shop: an admin without the right of the money
+// reads them null (the lines none); the total of the order is what its buyer sees
 export async function getDispute({
   actorId,
   actorRole,
@@ -198,6 +201,7 @@ export async function getDispute({
       ${ROWS} where d.id = ${disputeId}::int
     `);
     if (!row) throw new NotFoundError('DISPUTE_NOT_FOUND');
+    const shopMoney = await askMoneyManager(db);
 
     const money = await db.moneyLog.findMany({
       where: { disputeId: row.id },
@@ -251,7 +255,8 @@ export async function getDispute({
 
     return {
       ...itemOf(row),
-      money: money.map((line) => ({
+      withdrawn: shopMoney ? Number(row.withdrawn) : null,
+      money: (shopMoney ? money : []).map((line) => ({
         ...line,
         amount: decimalToNumber(line.amount),
         createdAt: line.createdAt.toISOString(),
@@ -268,8 +273,8 @@ export async function getDispute({
         id: statement.id,
         code: returnCodeOf(statement.basis, statement.orderId, statement.number),
         reason: statement.reason,
-        refundedTotal: decimalToNumber(statement.refundedTotal),
-        moneyLeft: left.has(statement.id) ? Number(left.get(statement.id)) : null,
+        refundedTotal: shopMoney ? decimalToNumber(statement.refundedTotal) : null,
+        moneyLeft: shopMoney && left.has(statement.id) ? Number(left.get(statement.id)) : null,
         closedAt: statement.closedAt?.toISOString() ?? null,
       })),
     };

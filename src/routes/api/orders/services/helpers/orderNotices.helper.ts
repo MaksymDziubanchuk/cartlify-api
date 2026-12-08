@@ -1,4 +1,5 @@
 import { t } from '@config/i18n.js';
+import { shopSettings } from '@config/shopSettings.js';
 
 // the mails of an event of an order that show no items: what each says to the buyer. A step of the
 // status taken back and a correction of the data say nothing of the reason: the admin explains it
@@ -6,6 +7,7 @@ import { t } from '@config/i18n.js';
 
 export type OrderNoticeKind =
   | 'pickup_ready'
+  | 'pickup_reminder'
   | 'shipment_changed'
   | 'details_changed'
   | 'delivery_corrected'
@@ -14,6 +16,7 @@ export type OrderNoticeKind =
 // the name of a mail in the log: "order <label> mail was not sent"
 export const ORDER_NOTICE_LABELS: Record<OrderNoticeKind, string> = {
   pickup_ready: 'pickup ready',
+  pickup_reminder: 'pickup reminder',
   shipment_changed: 'shipment changed',
   details_changed: 'details changed',
   delivery_corrected: 'delivery corrected',
@@ -55,6 +58,21 @@ export function orderNoticeOf(kind: OrderNoticeKind, data: OrderNoticeData): Ord
         subject: t('orderNotice.pickupReadySubject', locale, vars),
         heading: t('orderNotice.pickupReadyHeading', locale),
         paragraphs: [t('orderNotice.pickupReadyBody', locale, vars)],
+        details: [{ label: t('orderNotice.pickupAtLabel', locale), value: data.pickup }],
+      };
+
+    // the pickup waits since the days of the shop (pickupKeepDays): as many more, and the system
+    // registers the refusal and gives the money back
+    case 'pickup_reminder':
+      return {
+        subject: t('orderNotice.pickupReminderSubject', locale, vars),
+        heading: t('orderNotice.pickupReminderHeading', locale),
+        paragraphs: [
+          t('orderNotice.pickupReminderBody', locale, {
+            ...vars,
+            days: String(shopSettings().pickupKeepDays),
+          }),
+        ],
         details: [{ label: t('orderNotice.pickupAtLabel', locale), value: data.pickup }],
       };
 

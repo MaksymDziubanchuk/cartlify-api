@@ -65,11 +65,12 @@ export async function shipmentCostsOf(
 
   const sums = await db.moneyLog.groupBy({
     by: ['orderShipmentId'],
-    // what the shop paid the carrier, not money a carrier paid the shop (money.received)
+    // what the shop paid the carrier, not money a carrier paid the shop (money.received and its
+    // corrections carry the way it came)
     where: {
       orderShipmentId: { in: shipmentIds },
       purpose: 'shipping',
-      event: { not: 'money.received' },
+      method: null,
     },
     _sum: { amount: true },
   });

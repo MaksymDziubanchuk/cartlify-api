@@ -30,6 +30,7 @@ export default async function usersRouter(app: FastifyInstance) {
     {
       config: { personalData: { kind: 'none', why: 'the own data' } },
       preHandler: [authGuard, requireRole(['ADMIN', 'ROOT', 'USER']), ...requestLimits.export],
+      onSend: requestLimits.exportDone,
       schema: usersSchema.getMeExportSchema,
     },
     usersController.getMeExport,
@@ -88,10 +89,45 @@ export default async function usersRouter(app: FastifyInstance) {
     },
     usersController.deleteUserAvatar,
   );
+  // a change of the email: the link goes to the new address (decision 16 of the check of the logic)
+  app.post(
+    '/me/email',
+    {
+      preHandler: [
+        authGuard,
+        requireRole(['ADMIN', 'ROOT', 'USER']),
+        ...requestLimits.passwordChange,
+        ...requestLimits.mail,
+      ],
+      schema: usersSchema.postMeEmailSchema,
+    },
+    usersController.postMeEmail,
+  );
+  // root blocks an account and lets it in again (decision 17 of the check of the logic)
+  app.put(
+    '/:userId/block',
+    {
+      preHandler: [authGuard, requireRole(['ROOT']), validateId('userId')],
+      schema: usersSchema.putUserBlockSchema,
+    },
+    usersController.putUserBlock,
+  );
+  app.delete(
+    '/:userId/block',
+    {
+      preHandler: [authGuard, requireRole(['ROOT']), validateId('userId')],
+      schema: usersSchema.deleteUserBlockSchema,
+    },
+    usersController.deleteUserBlock,
+  );
   app.delete(
     '/:userId',
     {
       preHandler: [authGuard, requireRole(['ROOT']), validateId('userId')],
+      // a delete may come without a body: the reviews then stay
+      preValidation: async (req) => {
+        if (req.body === undefined || req.body === null) (req as any).body = {};
+      },
       schema: usersSchema.deleteUserByIdSchema,
     },
     usersController.deleteUserById,

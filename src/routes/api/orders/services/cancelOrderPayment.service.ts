@@ -34,8 +34,9 @@ const txOptions = {
 
 // the payment page of the order is closed first, by the provider that opened it: once it says the
 // page is closed, no payment can come for it. A page that took the money cannot be closed, the
-// order is paid then
-async function closePaymentPage(orderId: number): Promise<void> {
+// order is paid then. The buyer who gives the payment up and the admin who cancels the reserve
+// (reserveCancel.service.ts) both go through it
+export async function closePaymentPage(orderId: number): Promise<void> {
   // no page was opened for the order: nothing can be paid
   const page = await getOrderPaymentPageLink(orderId);
   if (!page) return;

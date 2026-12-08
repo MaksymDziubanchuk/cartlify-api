@@ -334,3 +334,58 @@ describe('quoteOwnTax: no tax, the buyer on receipt, a shop that takes no tax', 
     expect(quote).toMatchObject({ rule: null, country: null, total: 10 });
   });
 });
+
+// a rate missing is no tax of 0 (docs/architecture.md, "No silent zero"): the cart and the
+// confirmation refuse the order with the country whose record root completes
+describe('quoteOwnTax: a rate that is not in force', () => {
+  it('refuses a sale to a country of the tax of the recipient whose only rate holds later', () => {
+    const later = country({
+      country: 'FR',
+      rule: 'recipient',
+      registered: true,
+      taxNumber: 'FR1',
+      taxNumberLabel: { en: 'TVA' },
+      taxNumberKind: 'other',
+      rates: [rate(null, 20, '2027-01-01T00:00:00.000Z')],
+    });
+    const quote = quoteOwnTax({ lines: [line(1, 120)], delivery: flat(5) }, ctxOf(later));
+
+    expect(quote.refusal).toEqual({ code: 'TAX_RATE_MISSING', country: 'FR' });
+  });
+
+  it('refuses a line of no group in a country with the rates of the groups only', () => {
+    const groupsOnly = country({ country: 'DE', rule: 'seller', rates: [rate(BOOKS, 7)] });
+    const quote = quoteOwnTax(
+      { lines: [line(1, 100)], delivery: null },
+      ctxOf(groupsOnly, { seller: groupsOnly }),
+    );
+
+    expect(quote.refusal).toEqual({ code: 'TAX_RATE_MISSING', country: 'DE' });
+  });
+
+  it('refuses a delivery taxed at the main rate where there is none in force', () => {
+    const groupsOnly = country({ country: 'DE', rule: 'seller', rates: [rate(BOOKS, 7)] });
+    const quote = quoteOwnTax(
+      { lines: [line(1, 100, 1, { groupId: BOOKS })], delivery: flat(6) },
+      ctxOf(groupsOnly, { seller: groupsOnly }),
+    );
+
+    expect(quote.refusal).toEqual({ code: 'TAX_RATE_MISSING', country: 'DE' });
+  });
+
+  it('refuses nothing where the delivery is shared by the rates of the items', () => {
+    const groupsOnly = country({
+      country: 'DE',
+      rule: 'seller',
+      deliveryVat: 'proportional',
+      rates: [rate(BOOKS, 7)],
+    });
+    const quote = quoteOwnTax(
+      { lines: [line(1, 107, 1, { groupId: BOOKS })], delivery: flat(6) },
+      ctxOf(groupsOnly, { seller: groupsOnly }),
+    );
+
+    expect(quote.refusal).toBeNull();
+    expect(quote.lines[0]).toMatchObject({ rate: 7, tax: 7 });
+  });
+});

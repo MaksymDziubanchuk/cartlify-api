@@ -69,7 +69,7 @@ const send = (
 async function statement() {
   const product = await createProduct({ price: 10, stock: 20 });
   products.push(product);
-  const orderId = await placeOrderOf(app, csrf, buyer, [{ item: product, quantity: 2 }], 'paid');
+  const orderId = await placeOrderOf(app, csrf, buyer, [{ item: product, quantity: 2 }], 'shipped');
   const items = await asAdmin((tx) =>
     tx.orderItem.findMany({ where: { orderId }, orderBy: { id: 'asc' }, select: { id: true } }),
   );
@@ -387,13 +387,16 @@ describe('the card of a statement', () => {
     const paymentId = await payByCard(Math.round(Number(total) * 100));
     const [paid] = await asAdmin(
       (tx) => tx.$queryRaw<{ result: string }[]>`
-        select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${paymentId}, ${total}::numeric) as result
+        select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${paymentId}, ${total}::numeric, 'eur', cartlify.order_items_mark(${orderId}::int)) as result
       `,
     );
     expect(paid!.result).toBe('PAID');
     const items = await asAdmin((tx) =>
       tx.orderItem.findMany({ where: { orderId }, orderBy: { id: 'asc' }, select: { id: true } }),
     );
+    // sent: the goods are with the buyer and come back by a parcel
+    const shipped = await send('POST', `/api/orders/${orderId}/shipments`, {});
+    expect(shipped.statusCode).toBe(200);
     const res = await send('POST', '/api/returns', {
       orderId,
       items: items.map((item) => ({ orderItemId: item.id, quantity: 1 })),

@@ -27,6 +27,7 @@ const orderOf = (orderId: number): PaymentPageOrder => ({
   reservationExpiresAt: new Date(Date.now() + 15 * 60_000),
   pageClosedAt: null,
   items: [{ name: 'Contract test item', unitPrice: 6.25, quantity: 2 }],
+  itemsMark: 'c'.repeat(64),
   deliveryPrice: 0,
   shipping: null,
   customerEmail: 'buyer@example.com',

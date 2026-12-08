@@ -68,7 +68,7 @@ const RECEIPT_REFUSALS =
   'The fiscal receipts, when RECEIPT_PROVIDER of the server changed since root wrote ' +
   'receiptMoment (root writes it again first, PUT /api/root/shop-settings): ' +
   '`RECEIPT_MOMENT_REQUIRED`, `RECEIPT_MOMENT_WITHOUT_PROVIDER`, `RECEIPT_MOMENT_FIXED`, ' +
-  '`RECEIPT_SELLER_COUNTRY_NOT_SUPPORTED`.';
+  '`RECEIPT_SELLER_COUNTRY_NOT_SUPPORTED`, `RECEIPT_MAX_ORDER_TOTAL_REQUIRED`.';
 
 const getShopCountriesSchema = {
   operationId: 'getShopCountries',

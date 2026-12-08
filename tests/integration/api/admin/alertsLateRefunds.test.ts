@@ -15,6 +15,7 @@ import {
   type TestProduct,
   type TestUser,
 } from '../../../helpers/factories.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 import {
   deliverOk,
   failedLateRefund,
@@ -75,6 +76,9 @@ const { alertOf, idsOf, dismiss, setThreshold, subscriptionOf, expectListed, exp
 
 const newAdmin = async () => {
   const user = await createUser({ role: 'ADMIN' });
+  // the lists of the refunds and of the disputes are money of the whole shop: the admin who reads
+  // them here has the right of the money (an admin without it: api/admin/financeAccess.test.ts)
+  await giveMoneyRight(root.id, user.id);
   await writeAlertNumbers(user);
   userIds.push(user.id);
   return user;
@@ -83,10 +87,10 @@ const newAdmin = async () => {
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
-  admin = await newAdmin();
   root = await createUser({ role: 'ROOT' });
   await writeAlertNumbers(root);
   userIds.push(root.id);
+  admin = await newAdmin();
   product = await createProduct({ price: 10, stock: 500 });
   products.push(product);
 });
@@ -168,13 +172,18 @@ const ended = async (disputeId: string, end: 'warning_closed' | 'won' | 'lost') 
 };
 
 describe('the kinds of the late refunds', () => {
-  it('go together after the chats, for admin and root', async () => {
+  // the first of the kinds of the money: after the kinds of every admin, and after the kinds of
+  // the newsletters for root
+  it('go together first among the kinds of the money, for a money admin and root', async () => {
     const someone = await newAdmin();
 
-    for (const actor of [someone, root]) {
+    for (const [actor, before] of [
+      [someone, 'shop_locale_missing'],
+      [root, 'newsletter_sending_halted'],
+    ] as const) {
       const kinds = (await alerts.alerts(actor)).map((alert) => alert.kind);
       const at = kinds.indexOf('late_refunds');
-      expect(at).toBe(kinds.indexOf('chats_waiting') + 1);
+      expect(at).toBe(kinds.indexOf(before) + 1);
       expect(kinds.slice(at, at + 3)).toEqual([
         'late_refunds',
         'late_refunds_in_transit',
@@ -191,16 +200,19 @@ describe('the kinds of the late refunds', () => {
     expect(await subscriptionOf(someone, 'late_refunds')).toEqual({
       kind: 'late_refunds',
       subscribed: false,
+      mail: 'none',
       threshold: days(7),
     });
     expect(await subscriptionOf(someone, 'late_refunds_in_transit')).toEqual({
       kind: 'late_refunds_in_transit',
       subscribed: false,
+      mail: 'none',
       threshold: days(3),
     });
     expect(await subscriptionOf(someone, 'late_refunds_failed')).toEqual({
       kind: 'late_refunds_failed',
       subscribed: false,
+      mail: 'none',
       threshold: null,
     });
     for (const value of [0, 366, 1.5, 'x']) {

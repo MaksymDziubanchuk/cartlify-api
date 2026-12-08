@@ -2,7 +2,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parse } from 'dotenv';
 
-import { newsletterWebhookPublicKey } from '../helpers/newsletterWebhookKey.js';
+import {
+  newsletterWebhookPublicKey,
+  ordersWebhookPublicKey,
+} from '../helpers/newsletterWebhookKey.js';
 
 // The dummy secret keys Cloudflare publishes for Turnstile (developers.cloudflare.com/turnstile/
 // troubleshooting/testing): siteverify answers each the same way for any response, so the tests need
@@ -26,6 +29,8 @@ function newsletterTestEnv(): Record<string, string> {
   return {
     SENDGRID_NEWSLETTER_API_KEY: 'SG.cartlify-tests-newsletter-mock',
     SENDGRID_NEWSLETTER_WEBHOOK_KEY: newsletterWebhookPublicKey(),
+    // the Event Webhook of the account of the orders (the bounces of the mails of the buyers)
+    SENDGRID_WEBHOOK_KEY: ordersWebhookPublicKey(),
     NEWSLETTER_EMAIL_FROM: 'news@shop.example.com',
     NEWSLETTER_BLOCK_SECRET: secret('cartlify-tests-newsletter-block-secret'),
     NEWSLETTER_LINK_SECRET: secret('cartlify-tests-newsletter-link-secret'),
@@ -61,6 +66,15 @@ const REQUIRED_AT_IMPORT: Record<string, string> = {
   // required when a test loads a module in development or production: the address of the API itself,
   // the one the tests fall back to without it (src/helpers/apiOrigin.ts)
   API_ORIGIN: 'http://localhost:4000',
+  // required the same way: the domain the tests fall back to without it (src/helpers/siteDomain.ts)
+  SITE_DOMAIN: 'example.com',
+  // required the same way: the address of the site, the key of the mail service (made up: the
+  // tests never reach it with this one) and the sender of the mails
+  WEB_ORIGIN: 'https://shop.example.com',
+  SENDGRID_API_KEY: 'SG.cartlify-tests-mock',
+  EMAIL_FROM: 'no-reply@shop.example.com',
+  // required the same way: the fewest days of the tax documents in a privacy policy (6 years)
+  RETENTION_TAX_DOCUMENTS_MIN_DAYS: '2190',
   ...CLOUDINARY_PLACEHOLDERS,
 };
 

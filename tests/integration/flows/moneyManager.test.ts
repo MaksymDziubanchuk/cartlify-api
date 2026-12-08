@@ -6,6 +6,7 @@ import { startApp, stopApp } from '../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../helpers/csrf.js';
 import {
   closeSessions,
+  createProduct,
   createUser,
   removeProducts,
   type TestProduct,
@@ -13,7 +14,8 @@ import {
 } from '../../helpers/factories.js';
 import { failedLateRefund } from '../../helpers/lateRefund.js';
 import { watchMail } from '../../helpers/mail.js';
-import { closeOpenSessions, realStripe } from '../../helpers/stripe.js';
+import { placePaidOrder } from '../../helpers/payments.js';
+import { closeOpenSessions, realStripe, refundsOf } from '../../helpers/stripe.js';
 
 // Who may handle the money the way root does, each step with what its actor sees. An admin finds a
 // late payment whose refund failed among the failed refunds of the alerts, and may not record the
@@ -36,7 +38,7 @@ beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
   root = await createUser({ role: 'ROOT', name: 'Money Root' });
-  admin = await createUser({ role: 'ADMIN', name: 'Olha Money' });
+  admin = await createUser({ role: 'ADMIN', money: false, name: 'Olha Money' });
   userIds.push(root.id, admin.id);
 });
 
@@ -97,9 +99,12 @@ describe('who may handle the money', () => {
       });
       expect(await kindsOf(admin)).not.toContain('hand_refunds_to_explain');
 
-      // a late payment whose refund failed: the admin finds it among the failed refunds
+      // a late payment whose refund failed: the refunds of the shop are closed to the admin, root
+      // finds it among the failed ones, and the admin may not record it
       const first = await failedLateRefund(deps, { name: 'Anna Koval' });
-      const [refund] = await failedOf(admin, first.orderId);
+      const closed = await get(admin, `/api/payments/refunds?orderId=${first.orderId}`);
+      expect([closed.statusCode, closed.json().errorCode]).toEqual([403, 'MONEY_MANAGER_REQUIRED']);
+      const [refund] = await failedOf(root, first.orderId);
       expect(refund).toBeDefined();
       const refused = await recordOutside(admin, refund!);
       expect(refused.statusCode).toBe(403);
@@ -158,7 +163,7 @@ describe('who may handle the money', () => {
       });
       expect(taken.statusCode).toBe(200);
       const second = await failedLateRefund(deps);
-      const [next] = await failedOf(admin, second.orderId);
+      const [next] = await failedOf(root, second.orderId);
       const again = await recordOutside(admin, next!);
       expect(again.statusCode).toBe(403);
       expect(again.json()).toMatchObject({ errorCode: 'MONEY_MANAGER_REQUIRED' });
@@ -168,4 +173,53 @@ describe('who may handle the money', () => {
       });
     },
   );
+});
+
+// An admin without the right of the money cancels a paid order: the cancel passes, the money waits
+// for root (CLAUDE.md, the right of the money, 3). Root finds the statement among the alerts and
+// sends the money; the money that waits does not depend on the right the admin is given later
+describe('the cancel of an admin without the right of the money', () => {
+  it('waits for root, who finds it among the alerts and sends the money', async () => {
+    const clerk = await createUser({ role: 'ADMIN', money: false, name: 'Ivan Clerk' });
+    const buyer = await createUser({ name: 'Anna Koval' });
+    userIds.push(clerk.id, buyer.id);
+    const product = await createProduct({ price: 20, stock: 5 });
+    products.push(product);
+    const { orderId, paymentId } = await placePaidOrder(app, csrf, buyer, product, {
+      quantity: 1,
+    });
+
+    // the admin reads the order and cancels all of it
+    const order = (await get(clerk, `/api/orders/${orderId}`)).json();
+    const made = await send(clerk, 'POST', '/api/returns', {
+      orderId,
+      items: (order.items as { id: number; quantity: number }[]).map((item) => ({
+        orderItemId: item.id,
+        quantity: item.quantity,
+      })),
+      basis: 'other',
+      reason: 'shop_cancel',
+    });
+    expect(made.statusCode).toBe(201);
+    expect(made.json().items).toEqual([
+      expect.objectContaining({ money: 'not_refunded', moneyAwaitsManager: true }),
+    ]);
+
+    // the money waits: root finds the statement by the alert of the money that waits for it
+    const alerts = (await get(root, '/api/admin/alerts')).json().alerts as Alert[];
+    const alert = alerts.find((one) => one.kind === 'returns_money_to_send')!;
+    expect(alert.count).toBeGreaterThan(0);
+    const query = new URLSearchParams({ ...alert.list.query, userId: String(buyer.id) });
+    const listed = (await get(root, `${alert.list.path}?${query}`)).json().items as {
+      id: number;
+    }[];
+    expect(listed.map((row) => row.id)).toEqual([made.json().id]);
+
+    const sent = await send(root, 'POST', `/api/returns/${listed[0]!.id}/refund`, {});
+    expect(sent.statusCode).toBe(200);
+    expect(sent.json().items).toEqual([expect.objectContaining({ moneyAwaitsManager: false })]);
+    const after = (await get(root, `${alert.list.path}?${query}`)).json();
+    expect(after.total).toBe(0);
+    expect(await refundsOf(paymentId)).toHaveLength(1);
+  });
 });

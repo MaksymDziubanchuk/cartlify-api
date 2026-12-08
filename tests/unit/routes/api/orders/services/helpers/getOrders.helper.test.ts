@@ -619,12 +619,12 @@ describe('the delivery filters of the desk', () => {
     });
   });
 
-  it('looks for the carrier among the sends that were not taken back, the wildcards as text', () => {
+  it('looks for the carrier among the sends of the order, the wildcards as text', () => {
     expect(buildOrdersWhere({ ...adminBase, carrier: 'D_H%L' })).toMatchObject({
       AND: [
         {
           shipments: {
-            some: { rolledBackAt: null, carrier: { contains: 'D\\_H\\%L', mode: 'insensitive' } },
+            some: { returnId: null, carrier: { contains: 'D\\_H\\%L', mode: 'insensitive' } },
           },
         },
       ],
@@ -633,9 +633,7 @@ describe('the delivery filters of the desk', () => {
 
   it('keeps the shipped orders whose send has no number', () => {
     expect(buildOrdersWhere({ ...adminBase, shippedWithoutNumber: true })).toMatchObject({
-      AND: [
-        { status: 'shipped', shipments: { some: { rolledBackAt: null, trackingNumber: null } } },
-      ],
+      AND: [{ status: 'shipped', shipments: { some: { returnId: null, trackingNumber: null } } }],
     });
   });
 
@@ -647,12 +645,16 @@ describe('the delivery filters of the desk', () => {
 
   // the cost and the time are about one send: a send that lacks its cost (no line of the money
   // journal of what the shop pays the carrier) and was sent before a time
-  it('keeps the orders with a send the shop owes something for and wrote no cost of, sent before a time', () => {
+  it('keeps the orders with a send the shop wrote no cost of, a voided parcel not, sent before a time', () => {
     const before = new Date('2026-03-01T00:00:00.000Z');
 
     expect(buildOrdersWhere({ ...adminBase, shippingCostMissing: true })).toMatchObject({
       AND: [
-        { shipments: { some: { expense: true, moneyLogs: { none: { purpose: 'shipping' } } } } },
+        {
+          shipments: {
+            some: { state: { not: 'voided' }, moneyLogs: { none: { purpose: 'shipping' } } },
+          },
+        },
       ],
     });
     expect(buildOrdersWhere({ ...adminBase, shippedTo: before })).toMatchObject({
@@ -665,7 +667,7 @@ describe('the delivery filters of the desk', () => {
         {
           shipments: {
             some: {
-              expense: true,
+              state: { not: 'voided' },
               moneyLogs: { none: { purpose: 'shipping' } },
               shippedAt: { lt: before },
             },

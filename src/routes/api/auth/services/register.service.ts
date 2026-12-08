@@ -1,14 +1,16 @@
 import { Prisma, Role } from '@prisma/client';
-import { getPgCode, prisma } from '@db/client.js';
+import { getPgCode, tx } from '@db/client.js';
 import { BadRequestError, ConflictError, InternalError } from '@utils/errors.js';
 import { makeVerifyToken } from '@helpers/makeTokens.js';
 import { hashToken } from '@helpers/tokenHash.js';
 import { hashPass } from '@helpers/safePass.js';
 import { assertEmail } from '@helpers/validateEmail.js';
+import { isDeletedEmail } from '@helpers/deletedEmail.js';
 import { canManageMoneyOf } from '@helpers/moneyManager.js';
 import { canManageNewslettersOf } from '@helpers/newsletterManager.js';
 import { enabledLocaleOf, mailLocaleOf } from '@helpers/locale.js';
 
+import { isEmailHeld } from './helpers/emailHeld.helper.js';
 import { sendVerifyEmail } from './helpers/sendVerifyEmail.helper.js';
 
 import { setAdminContext, setGuestContext, setUserContext } from '@db/dbContext.service.js';
@@ -41,18 +43,28 @@ async function writeAccount(
   // an account of the address already there: the system reads it, a guest sees no users
   await setAdminContext(tx);
   const [existing] = await tx.$queryRaw<
-    { id: number; isVerified: boolean; authProvider: string; role: Role }[]
+    { id: number; isVerified: boolean; authProvider: string; role: Role; blocked: boolean }[]
   >`
-    select id, "isVerified", "authProvider", role
+    select id, "isVerified", "authProvider", role, "blockedAt" is not null as blocked
     from cartlify.users
     where email = ${email}
   `;
+
+  // an address kept for someone: the one before a change of the email of another account while its
+  // link "this is not me" is open, or the mailbox of a blocked account, written any way
+  if (await isEmailHeld(tx, email)) throw new ConflictError('EMAIL_ALREADY_IN_USE');
 
   let id: number;
 
   if (existing) {
     // a verified account, one of a provider or of an admin belongs to someone
-    if (existing.isVerified || existing.authProvider !== 'LOCAL' || existing.role !== 'USER') {
+    // a blocked one too: no new registration with its address (decision 17 of the check of the logic)
+    if (
+      existing.isVerified ||
+      existing.authProvider !== 'LOCAL' ||
+      existing.role !== 'USER' ||
+      existing.blocked
+    ) {
       throw new ConflictError('EMAIL_ALREADY_IN_USE');
     }
 
@@ -136,6 +148,10 @@ export async function register({
 
   assertEmail(cleanEmail);
 
+  // the address a deleted account gets belongs to the shop: one registered ahead would make the
+  // deletion of that account fail on the taken address
+  if (isDeletedEmail(cleanEmail)) throw new ConflictError('EMAIL_ALREADY_IN_USE');
+
   // spaces at the edges of a password are dropped, the same at login and at password reset
   const cleanPassword = password?.trim() ?? '';
 
@@ -150,7 +166,7 @@ export async function register({
   let result: RegisterResponseDto;
 
   try {
-    result = await prisma.$transaction(async (tx) => {
+    result = await tx(async (tx) => {
       const id = await writeAccount(tx, {
         email: cleanEmail,
         passwordHash,

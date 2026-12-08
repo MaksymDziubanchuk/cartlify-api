@@ -8,6 +8,7 @@ import { startApp, stopApp } from '../../../helpers/app.js';
 import { drawnAvatarOf } from '../../../helpers/avatar.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { asAdmin } from '../../../helpers/db.js';
+import { afterAHeldWrite } from '../../../helpers/interleave.js';
 import {
   closeSessions,
   createProduct,
@@ -62,6 +63,47 @@ describe('POST /api/products/:productId/reviews', () => {
     expect(res.json()).toMatchObject({ productId: product.id, rating: 4 });
   });
 
+  it('answers the second request of a double click as a review that exists, and the other part of a second tab adds to it', async () => {
+    const product = await createProduct();
+    const author = await newUser();
+    // the first click wrote the rating and has not committed when the second one looks for it
+    const writeHeld = (payload: Record<string, unknown>) =>
+      afterAHeldWrite(
+        async (db) => {
+          await db.as({ role: 'USER', userId: author.id });
+          await db.rows(
+            'insert into cartlify.reviews ("productId", "userId", rating) values ($1, $2, 4) returning id',
+            product.id,
+            author.id,
+          );
+        },
+        'reviews',
+        () => writeReview(author, product.id, payload),
+      );
+
+    const again = await writeHeld({ rating: 4 });
+
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({ errorCode: 'REVIEW_ALREADY_EXISTS' });
+
+    const other = await newUser();
+    const comment = await afterAHeldWrite(
+      async (db) => {
+        await db.as({ role: 'USER', userId: other.id });
+        await db.rows(
+          'insert into cartlify.reviews ("productId", "userId", rating) values ($1, $2, 4) returning id',
+          product.id,
+          other.id,
+        );
+      },
+      'reviews',
+      () => writeReview(other, product.id, { comment: 'Works as described.' }),
+    );
+
+    expect(comment.statusCode).toBe(200);
+    expect(comment.json()).toMatchObject({ rating: 4, comment: 'Works as described.' });
+  });
+
   // the database refuses a review of a removed product as well; the route answers it as missing
   it('refuses a product removed from the catalog with 404 and writes nothing', async () => {
     const product = await createProduct();
@@ -74,6 +116,25 @@ describe('POST /api/products/:productId/reviews', () => {
     const written = await asAdmin((tx) => tx.review.count({ where: { productId: product.id } }));
     expect(written).toBe(0);
   });
+
+  // a product whose variants all lack a picture is hidden: its card and its reviews are 404 for a
+  // buyer, so is a new review, with a rating or a comment
+  it.each([{ rating: 4 }, { comment: 'Works as described.' }])(
+    'refuses a product with no variant a buyer sees with 404 and writes nothing (%j)',
+    async (payload) => {
+      const product = await createProduct();
+      await asAdmin((tx) =>
+        tx.variantImage.deleteMany({ where: { variantId: product.variantId } }),
+      );
+
+      const res = await writeReview(await newUser(), product.id, payload);
+
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toMatchObject({ errorCode: 'PRODUCT_NOT_FOUND' });
+      const written = await asAdmin((tx) => tx.review.count({ where: { productId: product.id } }));
+      expect(written).toBe(0);
+    },
+  );
 
   // a review that has votes already: the author adds the comment it missed, the answer showed 0
   it('answers with the votes the review has when the author adds the missing part', async () => {

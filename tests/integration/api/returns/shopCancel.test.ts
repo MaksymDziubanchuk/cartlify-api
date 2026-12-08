@@ -17,7 +17,13 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { watchMail } from '../../../helpers/mail.js';
-import { placeOrderOf } from '../../../helpers/orders.js';
+import {
+  deliverOrder,
+  deliveryBody,
+  placeOrderOf,
+  recordSend,
+  stepParcel,
+} from '../../../helpers/orders.js';
 import { placePaidOrder } from '../../../helpers/payments.js';
 import { whileLocked } from '../../../helpers/variants.js';
 import {
@@ -71,12 +77,17 @@ const post = (url: string, payload: Record<string, unknown> = {}, actor: TestUse
   });
 
 // an order paid by a card Stripe really took, sent or not; its product and first item
-async function paidOrder(units: number, stage: 'paid' | 'shipped' = 'paid') {
+async function paidOrder(
+  units: number,
+  stage: 'paid' | 'shipped' = 'paid',
+  delivery: Record<string, unknown> = deliveryBody,
+) {
   const product = await createProduct({ price: 10, stock: 30 });
   products.push(product);
   const { orderId, paymentId } = await placePaidOrder(app, csrf, buyer, product, {
     quantity: units,
     stage,
+    delivery,
   });
   const items = await asAdmin((tx) =>
     tx.orderItem.findMany({ where: { orderId }, orderBy: { id: 'asc' }, select: { id: true } }),
@@ -184,15 +195,13 @@ describe('shop_cancel: the shop cancels a paid order', () => {
     const { orderId, itemId } = await paidOrder(1);
     await post('/api/returns', cancelBody(orderId, itemId, 1));
 
-    const res = await app.inject({
-      method: 'PATCH',
-      url: `/api/orders/${orderId}/status`,
-      headers: withCsrf(csrf, accessCookie(admin)),
-      payload: { status: 'shipped' },
-    });
+    const res = await recordSend(app, csrf, admin, orderId);
 
     expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({ errorCode: 'ORDER_STATUS_TRANSITION_INVALID' });
+    expect(res.json()).toMatchObject({
+      errorCode: 'ORDER_STATUS_NOT_ALLOWED',
+      details: { status: 'cancelled' },
+    });
     expect((await statusOf(orderId)).status).toBe('cancelled');
   });
 
@@ -269,7 +278,7 @@ describe('shop_cancel: the shop cancels a paid order', () => {
     });
   });
 
-  it('lets one of two requests at once win: the cancel or the step to shipped, never both', async () => {
+  it('lets one of two requests at once win: the cancel or the send, never both', async () => {
     const { orderId, itemId, product } = await paidOrder(1);
     const before = await stockOf(product);
 
@@ -280,12 +289,7 @@ describe('shop_cancel: the shop cancels a paid order', () => {
       () =>
         Promise.all([
           post('/api/returns', cancelBody(orderId, itemId, 1)),
-          app.inject({
-            method: 'PATCH',
-            url: `/api/orders/${orderId}/status`,
-            headers: withCsrf(csrf, accessCookie(admin)),
-            payload: { status: 'shipped' },
-          }),
+          recordSend(app, csrf, admin, orderId),
         ]),
       { waiters: 2 },
     );
@@ -300,9 +304,7 @@ describe('shop_cancel: the shop cancels a paid order', () => {
 
   it('is refused for a delivered order, an order that waits for its payment and an order cancelled already, with no money asked of Stripe', async () => {
     const delivered = await paidOrder(1, 'shipped');
-    await asAdmin((tx) =>
-      tx.order.update({ where: { id: delivered.orderId }, data: { status: 'delivered' } }),
-    );
+    await deliverOrder(delivered.orderId);
     const waiting = await createProduct({ price: 10, stock: 5 });
     products.push(waiting);
     const waitingId = await placeOrderOf(
@@ -381,9 +383,17 @@ describe('shop_cancel: the shop cancels a paid order', () => {
 
 describe('refused: the buyer refused the parcel', () => {
   // the moment of the refusal is the admin's: here the time of the payment, the first there can be
+  // the buyer refused the parcel at the door: the moment of its send (never before it)
   const refusal = async (orderId: number, itemId: number, quantity: number, extra = {}) => {
     const { paidAt } = await asAdmin((tx) =>
       tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { paidAt: true } }),
+    );
+    const [send] = await asAdmin((tx) =>
+      tx.orderShipment.findMany({
+        where: { orderId, returnId: null, shippedAt: { not: null } },
+        orderBy: { shippedAt: 'desc' },
+        select: { shippedAt: true },
+      }),
     );
 
     return {
@@ -391,7 +401,7 @@ describe('refused: the buyer refused the parcel', () => {
       items: [{ orderItemId: itemId, quantity }],
       basis: 'withdrawal',
       reason: 'refused',
-      statedAt: paidAt!.toISOString(),
+      statedAt: (send?.shippedAt ?? paidAt)!.toISOString(),
       ...extra,
     };
   };
@@ -439,9 +449,7 @@ describe('refused: the buyer refused the parcel', () => {
   it('wants the moment of the refusal (400 RETURN_STATED_AT_INVALID) and refuses a delivered order (409)', async () => {
     const sent = await paidOrder(1, 'shipped');
     const delivered = await paidOrder(1, 'shipped');
-    await asAdmin((tx) =>
-      tx.order.update({ where: { id: delivered.orderId }, data: { status: 'delivered' } }),
-    );
+    await deliverOrder(delivered.orderId);
     const { statedAt: _gone, ...without } = await refusal(sent.orderId, sent.itemId, 1);
 
     const noMoment = await post('/api/returns', without);
@@ -454,19 +462,20 @@ describe('refused: the buyer refused the parcel', () => {
     expect([late.statusCode, late.json().errorCode]).toEqual([409, 'RETURN_ORDER_NOT_RETURNABLE']);
   });
 
-  it('keeps the order from becoming delivered while the parcel is on its way back (409 ORDER_HAS_OPEN_REFUSAL)', async () => {
+  // the order follows its parcels, but not to delivered while a refusal of it is open
+  it('keeps the order from becoming delivered while the parcel is on its way back', async () => {
     const { orderId, itemId } = await paidOrder(1, 'shipped');
-    await post('/api/returns', await refusal(orderId, itemId, 1));
+    const refused = await post('/api/returns', await refusal(orderId, itemId, 1));
+    expect(refused.statusCode).toBe(201);
+    // the one send of the order
+    const [parcel] = await asAdmin((tx) =>
+      tx.orderShipment.findMany({ where: { orderId, returnId: null }, select: { id: true } }),
+    );
 
-    const res = await app.inject({
-      method: 'PATCH',
-      url: `/api/orders/${orderId}/status`,
-      headers: withCsrf(csrf, accessCookie(admin)),
-      payload: { status: 'delivered' },
-    });
+    const res = await stepParcel(app, csrf, admin, orderId, parcel!.id, 'delivered');
 
-    expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({ errorCode: 'ORDER_HAS_OPEN_REFUSAL' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().status).toBe('shipped');
     expect((await statusOf(orderId)).status).toBe('shipped');
   });
 
@@ -492,4 +501,42 @@ describe('refused: the buyer refused the parcel', () => {
 
     expect({ status: res.statusCode, code: res.json().errorCode }).toEqual({ status, code });
   });
+});
+
+// a statement of an admin while the goods are on the shelf (decision 3 of the check of the logic):
+// whatever its basis and reason, the goods come back to the stock at once and the money goes back at
+// once, as for a cancel of the shop; and a step back of a sent order puts the goods its open
+// statements wait for on the shelf again
+describe('a statement of an admin for goods on the shelf', () => {
+  it.each([
+    ['a withdrawal the buyer told the shop of', { basis: 'withdrawal', reason: 'other' }],
+    ['a return outside the withdrawal', { basis: 'other', reason: 'defect' }],
+  ])(
+    'takes the goods of %s on a paid order not sent back at once and gives the money back',
+    async (_case, kind) => {
+      const { orderId, paymentId, itemId, product } = await paidOrder(2);
+      const before = await stockOf(product);
+      const mails = watchMail();
+
+      const res = await post('/api/returns', {
+        orderId,
+        items: [{ orderItemId: itemId, quantity: 1 }],
+        ...kind,
+      });
+
+      expect(res.statusCode).toBe(201);
+      expect(res.json()).toMatchObject({
+        order: { status: 'paid' },
+        items: [expect.objectContaining({ quantity: 1, goods: 'to_stock', money: 'refunded' })],
+      });
+      expect((await stockOf(product)).stock).toBe(before.stock + 1);
+      expect(await refundsOf(paymentId)).toEqual([expect.objectContaining({ amount: 1000 })]);
+      // the mail of the shop says the money follows, and asks for no parcel
+      const registered = mails.find(
+        (mail) => mail.to.includes(buyer.email) && mail.subject.includes('registered'),
+      )!;
+      expect(registered.text).toContain('goes back the way you paid');
+      expect(registered.text).not.toContain('Please send the goods back to us.');
+    },
+  );
 });

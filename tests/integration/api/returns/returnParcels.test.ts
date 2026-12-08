@@ -20,7 +20,7 @@ import { journalsOf, stepOf } from '../../../helpers/returnLog.js';
 // /api/returns/:returnId/proof/confirm says who paid the carrier (the shop, cost, or the buyer,
 // buyerPaid from the receipt), and POST /api/returns/:returnId/receive confirms a parcel not
 // confirmed yet in the same step (parcel), since goods that came or were lost have a result only
-// with it. The rules of the sums are the database's (db/returnParcels.test.ts); here the bodies, the
+// with it. The rules of the sums are the database's (db/returnParcels.shopwide.test.ts); here the bodies, the
 // answers and the admin log
 
 let app: FastifyInstance;
@@ -60,7 +60,7 @@ const post = (url: string, payload: Record<string, unknown> = {}, actor: TestUse
 async function statement() {
   const product = await createProduct({ price: 10, stock: 20 });
   products.push(product);
-  const orderId = await placeOrderOf(app, csrf, buyer, [{ item: product, quantity: 1 }], 'paid');
+  const orderId = await placeOrderOf(app, csrf, buyer, [{ item: product, quantity: 1 }], 'shipped');
   const [item] = await asAdmin((tx) =>
     tx.orderItem.findMany({ where: { orderId }, select: { id: true } }),
   );
@@ -189,12 +189,13 @@ describe('POST /api/returns/:returnId/receive with the parcel', () => {
         confirmedBy: expect.objectContaining({ id: admin.id }),
       }),
     ]);
-    // one action of the admin, its steps in order (all the goods are back); the number stays on the parcel
+    // one action of the admin, its steps in order (all the goods are back, the order was sent and
+    // stays so until their money goes); the number stays on the parcel
     const journals = await journalsOf(orderId);
     expect(journals.admin.at(-1)).toEqual([
       'return.receive',
       admin.id,
-      ['return.proof_confirm', 'return.receive', 'return.order_status'],
+      ['return.proof_confirm', 'return.receive'],
     ]);
     expect(JSON.stringify(journals.steps)).not.toContain('JD0146000555');
   });

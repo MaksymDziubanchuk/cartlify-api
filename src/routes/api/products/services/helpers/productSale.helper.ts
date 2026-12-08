@@ -44,7 +44,8 @@ export function normalizeSaleEnd(endsAt: string, now = Date.now()): Date {
   return end;
 }
 
-// how many days before a sale its lowest price is looked for (the EU rule of a price reduction)
+// how many days before a sale its lowest price is looked for (the EU rule of a price reduction);
+// the term of the log of prices keeps them (cleanup_price_change_log, db/05, counts the same 30)
 export const SALE_PRIOR_PRICE_DAYS = 30;
 
 // a line of the log of prices, the oldest first

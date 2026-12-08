@@ -1,11 +1,11 @@
-import swagger from '@fastify/swagger';
+import swagger, { type SwaggerTransformObject } from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import type { FastifyPluginAsync } from 'fastify';
 import fp from 'fastify-plugin';
 
 import authGuard, { authGuardWithoutRefresh } from '@middlewares/auth.js';
 import requireCaptcha from '@middlewares/requireCaptcha.js';
-import requireMoneyManager from '@middlewares/requireMoneyManager.js';
+import requireMoneyManager, { moneyGuardKeys, moneyGuards } from '@middlewares/requireMoneyManager.js';
 import requireNewsletterManager from '@middlewares/requireNewsletterManager.js';
 import { isRateLimitFree } from '@helpers/rateLimitFree.js';
 
@@ -120,7 +120,7 @@ type RouteHandlers = {
     onRequest?: unknown;
     preValidation?: unknown;
     preHandler?: unknown;
-    config?: { formBodySchema?: string };
+    config?: { formBodySchema?: string; moneyList?: boolean };
 };
 
 const hooksOf = (route: RouteHandlers): unknown[] =>
@@ -136,6 +136,22 @@ const allowedRolesOf = (hook: unknown): readonly string[] | undefined => {
     const roles = (hook as { allowedRoles?: unknown } | null)?.allowedRoles;
     return typeof hook === 'function' && Array.isArray(roles) ? (roles as string[]) : undefined;
 };
+
+// What guards a route against the money (x-money-guard of the operation): "all" for a route of the
+// money alone, the keys of the body its guard counts for a route that takes money among other things,
+// none for a route without a guard of the money; and the roles it lets in (x-roles). The guard test of
+// the fields of the money reads them (tests/integration/api/system/moneyFields.test.ts)
+const moneyGuardOf = (route: RouteHandlers): 'all' | string[] | undefined => {
+    const hooks = hooksOf(route);
+    if (hooks.includes(requireMoneyManager)) return 'all';
+    const keys = hooks.flatMap((hook) =>
+        moneyGuards.has(hook as never) ? [...(moneyGuardKeys.get(hook as never) ?? [])] : [],
+    );
+    return hooks.some((hook) => moneyGuards.has(hook as never)) ? keys : undefined;
+};
+
+const rolesOf = (route: RouteHandlers): readonly string[] | undefined =>
+    hooksOf(route).map(allowedRolesOf).find((roles) => roles !== undefined);
 
 // The refusals of the parts every route is built from: its request schema, the body parser, the
 // id and role guards, the session guard, the csrf check, the rate limit and the error handler.
@@ -161,14 +177,26 @@ const sharedRefusals = (
             text: 'the request does not match the schema of the route; `details` names every field that failed (in, field, message).',
         });
     }
+    if (schema.body || schema.querystring || schema.params) {
+        refusals.push({
+            status: '400',
+            code: 'TEXT_NUL_FORBIDDEN',
+            text: 'a text of the json body, of the query or of a path parameter holds a NUL sign, which the database keeps in no text.',
+        });
+    }
+    if (schema.params) {
+        refusals.push(
+            {
+                status: '400',
+                code: 'BAD_URL',
+                text: 'a path parameter is no valid url component (a broken %-sign).',
+            },
+            { status: '414', code: 'URI_TOO_LONG', text: 'a path parameter is over 100 signs.' },
+        );
+    }
     if (schema.body) {
         refusals.push(
             { status: '400', code: 'BAD_REQUEST', text: 'the body is not valid json.' },
-            {
-                status: '400',
-                code: 'TEXT_NUL_FORBIDDEN',
-                text: 'a text of the json body holds a NUL sign, which the database keeps in no text.',
-            },
             { status: '413', code: 'PAYLOAD_TOO_LARGE', text: 'the json body is over 1 MB.' },
             {
                 status: '415',
@@ -208,7 +236,7 @@ const sharedRefusals = (
             {
                 status: '401',
                 code: 'LOGIN_REQUIRED',
-                text: 'the session cookies are not valid any more (an expired or closed session); log in again.',
+                text: 'the session cookies are not valid any more (an expired or closed session; for an admin or root also a role root took away or a deleted account, asked of the database at every request); log in again.',
             },
             {
                 status: '503',
@@ -218,16 +246,23 @@ const sharedRefusals = (
             {
                 status: '401',
                 code: 'ACCESS_TOKEN_EXPIRED',
-                text: 'the access cookie names a role the account no longer has (root changed it) and the rights refused the request; renew the session with POST /api/auth/refresh, a role change closes the sessions, so the person logs in again.',
+                text: 'the access cookie of a customer names a role the account no longer has (root changed it) and the rights refused the request, or it is DELETE /api/users/me of an account root made an admin; renew the session with POST /api/auth/refresh, a role change closes the sessions, so the person logs in again.',
             },
         );
     }
     if (hooks.includes(authGuardWithoutRefresh)) {
-        refusals.push({
-            status: '401',
-            code: 'ACCESS_TOKEN_EXPIRED',
-            text: 'the access cookie is missing or over while a session cookie is there; renew the session with POST /api/auth/refresh and connect again.',
-        });
+        refusals.push(
+            {
+                status: '401',
+                code: 'ACCESS_TOKEN_EXPIRED',
+                text: 'the access cookie is missing or over while a session cookie is there, or the session of an admin or root is closed (its role, its account); renew the session with POST /api/auth/refresh and connect again.',
+            },
+            {
+                status: '503',
+                code: 'AUTH_TEMPORARILY_UNAVAILABLE',
+                text: 'the session of an admin or root could not be checked right now, try again.',
+            },
+        );
     }
     for (const roles of hooks.map(allowedRolesOf).filter((list) => list !== undefined)) {
         refusals.push({
@@ -247,11 +282,11 @@ const sharedRefusals = (
     }
     // the routes of the money root alone had: root, or an admin whom root allowed to handle the money,
     // read from the database at every request (a right root took away stops at once)
-    if (hooks.includes(requireMoneyManager)) {
+    if (hooks.includes(requireMoneyManager) || hooks.some((hook) => moneyGuards.has(hook as never))) {
         refusals.push({
             status: '403',
             code: 'MONEY_MANAGER_REQUIRED',
-            text: 'the account may not handle the money this way: only root and an admin whom root allowed may (the profile tells it in `canManageMoney`); the right is checked in the database at every request, so one root took away stops at once.',
+            text: (hooks.includes(requireMoneyManager) ? '' : 'the request carries money of the shop (a price, a sale, a tax group, a cost) and ') + 'the account may not handle the money this way: only root and an admin whom root allowed may (the profile tells it in `canManageMoney`); the right is checked in the database at every request, so one root took away stops at once.',
         });
     }
     // the captcha of a form: the same two refusals on every route that has it
@@ -289,6 +324,22 @@ const sharedRefusals = (
             status: '409',
             code: 'RESOURCE_BUSY',
             text: 'the database was too busy for the request (a lock it could not take in time, or a transaction whose time ran out); nothing was changed, repeat the request.',
+        });
+    }
+    // a check of the database a route of the orders gives no code of its own (src/helpers/orderCheckRefusal.ts)
+    if (needsCsrf && /^\/api\/orders(\/|$)/.test(url)) {
+        refusals.push({
+            status: '409',
+            code: 'ORDER_CHECK_FAILED',
+            text: 'a check of the database refused the change (`details.check` names it); nothing was changed.',
+        });
+    }
+    // the parts of a form are read one by one (src/helpers/formParts.ts)
+    if (route.config?.formBodySchema) {
+        refusals.push({
+            status: '400',
+            code: 'FORM_INVALID',
+            text: 'the multipart form is cut off or broken (no closing boundary, a broken header of a part).',
         });
     }
     // a route with a form that has files takes image files, the file storage keeps them
@@ -343,6 +394,27 @@ const addCsrfToken = async (request: { method?: string; headers?: Record<string,
     return request;
 };
 
+// json schema (draft 7, the one the routes validate with) gives exclusiveMinimum and
+// exclusiveMaximum as the bound itself, openapi 3.0 as a flag next to minimum and maximum: the
+// document takes the form of 3.0, which its tools (clients built from it, test generators) read
+const withOpenApi30Bounds = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(withOpenApi30Bounds);
+    if (!node || typeof node !== 'object') return node;
+
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(node)) out[key] = withOpenApi30Bounds(value);
+    for (const [flag, bound] of [
+        ['exclusiveMinimum', 'minimum'],
+        ['exclusiveMaximum', 'maximum'],
+    ] as const) {
+        if (typeof out[flag] === 'number') {
+            out[bound] = out[flag];
+            out[flag] = true;
+        }
+    }
+    return out;
+};
+
 // Register OpenAPI specification and Swagger UI
 const openApiPlugin: FastifyPluginAsync = async (app) => {
     // Register OpenAPI generator before API routes are registered
@@ -360,6 +432,13 @@ const openApiPlugin: FastifyPluginAsync = async (app) => {
                 securitySchemes: openApiSecuritySchemes,
             },
         },
+
+        transformObject: (documentObject) =>
+            withOpenApi30Bounds(
+                'openapiObject' in documentObject
+                    ? documentObject.openapiObject
+                    : documentObject.swaggerObject,
+            ) as ReturnType<SwaggerTransformObject>,
 
         // Adjust route schemas for documentation only, validation and serialization keep the originals
         transform: ({ schema, url, route }) => {
@@ -384,6 +463,9 @@ const openApiPlugin: FastifyPluginAsync = async (app) => {
                 url,
                 schema: {
                     ...schema,
+                    ...(moneyGuardOf(route) ? { 'x-money-guard': moneyGuardOf(route) } : {}),
+                    ...(rolesOf(route) ? { 'x-roles': rolesOf(route) } : {}),
+                    ...(route.config?.moneyList ? { 'x-money-list': true } : {}),
                     ...(needsCsrf ? { security: withCsrfToken(schema.security) } : {}),
                     ...(schema.params
                         ? { params: spreadExampleOverParams(schema.params, getSchema) }

@@ -5,6 +5,7 @@ import { maskUrlSecrets } from '@helpers/maskUrlSecrets.js';
 import { readActorRole } from '@db/actorRole.helper.js';
 import { getPgCode } from '@db/client.js';
 import { textsRefusalOf } from '@helpers/texts.js';
+import { orderCheckRefusalOf } from '@helpers/orderCheckRefusal.js';
 
 // the swagger contract: message is the standard http phrase of the status, for every error;
 // a status without a phrase gets the one of its class
@@ -100,7 +101,17 @@ export default function errorNormalizer(app: FastifyInstance) {
     // (src/helpers/texts.ts); the cause of an error of ours is asked too
     const textsRefusal =
       textsRefusalOf(raised) ?? (isAppError(raised) ? textsRefusalOf(raised.cause) : null);
+    // a check of the database an order service gave no code of its own (src/helpers/orderCheckRefusal.ts):
+    // the page gets a conflict, the log a warning that names the check
+    const checkRefusal = textsRefusal ? null : orderCheckRefusalOf(raised, req);
+    if (checkRefusal) {
+      req.log.warn(
+        { check: checkRefusal.details, url: maskUrlSecrets(req.url) },
+        'a check of the database refused an order request without a code of its own',
+      );
+    }
     const error = (textsRefusal ??
+      checkRefusal ??
       (await staleRoleRefusal(raised, req)) ??
       raised) as FastifyError;
 
@@ -160,4 +171,33 @@ export default function errorNormalizer(app: FastifyInstance) {
 
     return reply.status(statusCode).send(payload);
   });
+}
+
+// the router of fastify refuses a path parameter that is no valid url component (FST_ERR_BAD_URL)
+// or is longer than it reads (FST_ERR_MAX_PARAM_LENGTH) before any route: without this answer it
+// sends its own body, in no shape of the swagger contract. Its third case, a failed async
+// constraint, the app has none of: should one come, it is a server failure
+const FRAMEWORK_REFUSALS: Record<string, { statusCode: number; errorCode: string }> = {
+  FST_ERR_BAD_URL: { statusCode: 400, errorCode: 'BAD_URL' },
+  FST_ERR_MAX_PARAM_LENGTH: { statusCode: 414, errorCode: 'URI_TOO_LONG' },
+};
+
+export function frameworkErrorReply(error: FastifyError, req: FastifyRequest, reply: FastifyReply) {
+  const refusal = FRAMEWORK_REFUSALS[error.code];
+  const { statusCode, errorCode } = refusal ?? { statusCode: 500, errorCode: 'INTERNAL_ERROR' };
+
+  if (refusal) {
+    req.log.info(
+      { statusCode, errorCode, method: req.method, url: maskUrlSecrets(req.url) },
+      'request rejected',
+    );
+  } else {
+    req.log.error({ err: error }, 'request failed');
+  }
+  return reply.status(statusCode).send({
+    code: statusCode,
+    errorCode,
+    message: httpPhrase(statusCode),
+    reqId: req.id,
+  } satisfies ApiErrorResponse);
 }

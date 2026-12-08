@@ -64,6 +64,9 @@ import { MAX_PRODUCT_IMAGES } from '@config/limits.js';
 import { BadRequestError } from '@utils/errors.js';
 import { partyFromFormFields } from '@helpers/party.js';
 import { formTextField, formTextsOf, type TextsPatch } from '@helpers/texts.js';
+import { formParts } from '@helpers/formParts.js';
+import requireMoneyManager from '@middlewares/requireMoneyManager.js';
+import { MAX_ID } from '@schemas/idPathParam.js';
 import {
   reserveNextProductId,
   beginProductImageUpload,
@@ -125,12 +128,12 @@ const getAllProducts: ControllerRouter<
     ? (q.categoryIds
         .flatMap((v) => String(v).split(','))
         .map((s) => Number(String(s).trim()))
-        .filter((n) => Number.isInteger(n) && n > 0) as CategoryId[])
+        .filter((n) => Number.isInteger(n) && n > 0 && n <= MAX_ID) as CategoryId[])
     : typeof q.categoryIds === 'string' && q.categoryIds.trim()
       ? (q.categoryIds
           .split(',')
           .map((s) => Number(s.trim()))
-          .filter((n) => Number.isInteger(n) && n > 0) as CategoryId[])
+          .filter((n) => Number.isInteger(n) && n > 0 && n <= MAX_ID) as CategoryId[])
       : undefined;
 
   const args = pickDefined<FindAllProductsDto>(
@@ -273,7 +276,7 @@ const postProduct: ControllerRouter<
 
   try {
     // parse multipart parts manually because file streams must be consumed during parsing
-    for await (const part of req.parts()) {
+    for await (const part of formParts(req)) {
       if (part.type === 'file') {
         // accept only images field, drain everything else
         if (part.fieldname !== 'images' && part.fieldname !== 'images[]') {
@@ -450,7 +453,7 @@ const updateProductById: ControllerRouter<
 
   if (req.isMultipart()) {
     // parse multipart parts manually; a form carries the text fields of the json body
-    for await (const part of req.parts()) {
+    for await (const part of formParts(req)) {
       if (part.type === 'file') {
         // the pictures of a product are its gallery: POST /api/products/:productId/images
         part.file.resume();
@@ -486,6 +489,9 @@ const updateProductById: ControllerRouter<
         else popularityOverrideUntil = t;
       }
     }
+    // the guard of the route sees no parts of a form: the tax of a product is money of the shop, for
+    // root and an admin with the right of the money (decision 1 of the fourth check)
+    if (taxGroupId !== undefined || taxExceptions !== undefined) await requireMoneyManager(req);
     description = formTextsOf(description as string | undefined, descriptionLanguages);
   } else {
     // a json body changes the fields; the pictures are the business of the gallery routes

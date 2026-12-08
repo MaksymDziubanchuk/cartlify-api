@@ -3,6 +3,7 @@ import { amountOfMinor, minorOf } from '@helpers/money.js';
 
 import {
   TAX_PARCEL_LIMIT,
+  TAX_RATE_MISSING,
   TAX_SALES_STOPPED,
   type TaxDelivery,
   type TaxLine,
@@ -96,6 +97,8 @@ type Computed = {
   itemsCents: number;
   netCents: number;
   grossCents: number;
+  // the country whose record has no rate in force for a line or the delivery: no tax is 0 there
+  missing: string | null;
 };
 
 // the cart sold by one rule
@@ -115,9 +118,13 @@ function computeUnder(
     destination.exportPrice === 'without_seller_vat';
 
   // the rate of the seller in each line, for the price without the tax of the seller
-  const sellerRates = input.lines.map((line) =>
-    lowered ? (rateFor(ctx.seller!, line, ctx.at) ?? 0) : 0,
-  );
+  let missing: string | null = null;
+  const sellerRates = input.lines.map((line) => {
+    if (!lowered) return 0;
+    const found = rateFor(ctx.seller!, line, ctx.at);
+    if (found === null) missing ??= ctx.seller!.country;
+    return found ?? 0;
+  });
 
   // the tax of a line in cents until the end, where it becomes an amount like the prices
   const lines: TaxLine[] = input.lines.map((line, i) => {
@@ -127,6 +134,7 @@ function computeUnder(
       : catalogCents;
     const totalCents = unitCents * line.quantity;
     const rate = taxing ? rateFor(taxing, line, ctx.at) : null;
+    if (taxing && rate === null) missing ??= taxing.country;
     const taxCents = rate === null ? 0 : taxInCents(totalCents, rate);
 
     return {
@@ -156,10 +164,14 @@ function computeUnder(
     // the price without the tax of the seller: the main rate of the seller, or the rates of the
     // items in proportion to their prices (the prices of the catalog), as root chose for the country
     if (lowered && flatCents !== null && flatCents > 0) {
+      const sellerMain = rateOf(ctx.seller!, null, ctx.at);
+      if (sellerMain === null && destination.deliveryVat === 'main') {
+        missing ??= ctx.seller!.country;
+      }
       const sellerTaxCents = shareOfRates(
         flatCents,
         destination.deliveryVat,
-        rateOf(ctx.seller!, null, ctx.at) ?? 0,
+        sellerMain ?? 0,
         input.lines.map((line, i) => ({
           rate: sellerRates[i]!,
           weight: centsOf(line.unitPrice) * line.quantity,
@@ -170,13 +182,17 @@ function computeUnder(
 
     const free = freeFrom !== null && itemsCents >= centsOf(freeFrom);
     const priceCents = flatCents === null || free ? 0 : flatCents;
+    const taxingMain = taxing ? rateOf(taxing, null, ctx.at) : null;
+    if (taxing && priceCents > 0 && taxingMain === null && destination.deliveryVat === 'main') {
+      missing ??= taxing.country;
+    }
 
     const parts =
       taxing && priceCents > 0
         ? shareOfRates(
             priceCents,
             destination.deliveryVat,
-            rateOf(taxing, null, ctx.at) ?? 0,
+            taxingMain ?? 0,
             lines.map((line) => ({ rate: line.rate ?? 0, weight: centsOf(line.total) })),
           ).map((part) => ({
             rate: part.rate,
@@ -205,6 +221,7 @@ function computeUnder(
     itemsCents,
     netCents: grossCents - taxCents,
     grossCents,
+    missing,
   };
 }
 
@@ -326,7 +343,7 @@ export function quoteOwnTax(input: OwnTaxInput, ctx: OwnTaxContext): Omit<TaxQuo
   return finish(
     computed,
     sold,
-    refusal,
+    refusal ?? (computed.missing ? { code: TAX_RATE_MISSING, country: computed.missing } : null),
     sold === 'seller' ? (seller?.country ?? null) : sold ? destination.country : null,
   );
 }

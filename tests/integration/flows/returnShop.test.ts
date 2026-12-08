@@ -13,6 +13,7 @@ import {
   type TestUser,
 } from '../../helpers/factories.js';
 import { watchMail } from '../../helpers/mail.js';
+import { deliverByHand, recordSend } from '../../helpers/orders.js';
 import { placePaidOrderOf } from '../../helpers/payments.js';
 import { journeyOf, mailTo, statementCodeIn } from '../../helpers/returnJourney.js';
 import { refundsOf } from '../../helpers/stripe.js';
@@ -68,8 +69,15 @@ const orderCardOf = async (orderId: number) =>
     shipments: Array<{ shippedAt: string }>;
   };
 
-const step = async (orderId: number, status: string) =>
-  expect((await j.patch(admin, `/api/orders/${orderId}/status`, { status })).statusCode).toBe(200);
+// the admin records the send (shipped), or marks its parcel delivered from the card of the order
+// (delivered): the order follows its parcel
+const step = async (orderId: number, status: 'shipped' | 'delivered') =>
+  expect(
+    (status === 'shipped'
+      ? await recordSend(app, csrf, admin, orderId)
+      : await deliverByHand(app, csrf, admin, orderId)
+    ).statusCode,
+  ).toBe(200);
 
 describe('the returns the shop starts', () => {
   it('cancels a paid order the shop cannot send: the goods back at once, the order cancelled, the money back', async () => {

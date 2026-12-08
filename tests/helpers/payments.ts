@@ -9,7 +9,7 @@ import { accessCookie } from './actors.js';
 import { withCsrf, type Csrf } from './csrf.js';
 import { asAdmin, testTx } from './db.js';
 import type { TestUser } from './factories.js';
-import { placeOrderOf, type Buyable, type OrderLine } from './orders.js';
+import { placeOrderOf, shipOrder, type Buyable, type OrderLine } from './orders.js';
 import { payByCard, payCheckoutSession, rememberSession, stripeEvent } from './stripe.js';
 
 export const CHECKOUT_URL = '/api/payments/checkout/sessions';
@@ -89,13 +89,13 @@ export async function placePaidOrderOf(
 
   const paid = await asAdmin(
     (tx) => tx.$queryRaw<{ result: string }[]>`
-      select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${paymentId}, ${total}::numeric) as result
+      select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${paymentId}, ${total}::numeric, 'eur', cartlify.order_items_mark(${orderId}::int)) as result
     `,
   );
   if (paid[0]?.result !== 'PAID') throw new Error(`paying the order answered ${paid[0]?.result}`);
 
   if (opts.stage === 'shipped') {
-    await asAdmin((tx) => tx.order.update({ where: { id: orderId }, data: { status: 'shipped' } }));
+    await shipOrder(orderId);
   }
   return { orderId, paymentId };
 }
@@ -138,7 +138,8 @@ export async function confirmInDatabase(
       create: { orderId, ...deliveryRow },
       update: deliveryRow,
     });
-    await tx.$executeRaw`select cartlify.confirm_order(${orderId}::int, ${reserveFor}::interval)`;
+    // the manual delivery the server prices: free here
+    await tx.$executeRaw`select cartlify.confirm_order(${orderId}::int, ${reserveFor}::interval, 0::numeric)`;
   });
   if (opts.endedReservation) await new Promise((resolve) => setTimeout(resolve, 1_100));
 }

@@ -2,9 +2,14 @@ import { Prisma } from '@prisma/client';
 
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
+import { isMoneyManager } from '@db/moneyManager.helper.js';
 import { InternalError } from '@utils/errors.js';
 import { requestText } from '@helpers/texts.js';
-import { buildAccountingReport, shopMoneyOf } from './services/accountingReport.service.js';
+import {
+  buildAccountingReport,
+  shopMoneyOf,
+  shopRevenueOf,
+} from './services/accountingReport.service.js';
 import { reportCategories, reportCategoriesCsv } from './services/accountingCategories.service.js';
 import {
   reportProducts,
@@ -14,6 +19,7 @@ import {
 } from './services/accountingProducts.service.js';
 import { reportTimeline, reportTimelineCsv } from './services/accountingTimeline.service.js';
 import { listStockBatches } from './services/stockBatches.service.js';
+import { correctStockBatch } from './services/correctStockBatch.service.js';
 import { listStockMovements } from './services/stockMovements.service.js';
 import { auditLogCsv, listAuditLog } from './services/auditLog.service.js';
 import {
@@ -46,13 +52,14 @@ import {
   setAlertDismissal,
   setAlertSubscription,
   setAlertThreshold,
+  setAlertMail,
+  setAlertDigest,
   closeInformationalAlert,
 } from './services/alerts.service.js';
 import type {
   AdminStatsDto,
   AdminStatsOrdersByStatusDto,
   AdminStatsOrdersDto,
-  AdminStatsOrdersRevenueDto,
   AdminStatsPeriodDto,
   AdminStatsProductsDto,
   AdminStatsReviewsDto,
@@ -146,6 +153,9 @@ function parseUsers(value: unknown): AdminStatsUsersDto {
     newInPeriod: toNumber(users.newInPeriod, 'users.newInPeriod'),
     new7d: toNumber(users.new7d, 'users.new7d'),
     new30d: toNumber(users.new30d, 'users.new30d'),
+    deletedInPeriod: toNumber(users.deletedInPeriod, 'users.deletedInPeriod'),
+    deleted7d: toNumber(users.deleted7d, 'users.deleted7d'),
+    deleted30d: toNumber(users.deleted30d, 'users.deleted30d'),
     verifiedTotal: toNumber(users.verifiedTotal, 'users.verifiedTotal'),
     verifiedRate: toNumber(users.verifiedRate, 'users.verifiedRate'),
   };
@@ -165,17 +175,6 @@ function parseOrdersByStatus(value: unknown): AdminStatsOrdersByStatusDto {
   };
 }
 
-function parseOrdersRevenue(value: unknown, path = 'orders.revenue'): AdminStatsOrdersRevenueDto {
-  const revenue = toRecord(value, path);
-
-  return {
-    total: toNumber(revenue.total, `${path}.total`),
-    inPeriod: toNumber(revenue.inPeriod, `${path}.inPeriod`),
-    last7d: toNumber(revenue.last7d, `${path}.last7d`),
-    last30d: toNumber(revenue.last30d, `${path}.last30d`),
-  };
-}
-
 function parseOrders(value: unknown): AdminStatsOrdersDto {
   const orders = toRecord(value, 'orders');
 
@@ -184,9 +183,10 @@ function parseOrders(value: unknown): AdminStatsOrdersDto {
     confirmedTotal: toNumber(orders.confirmedTotal, 'orders.confirmedTotal'),
     pendingCartsTotal: toNumber(orders.pendingCartsTotal, 'orders.pendingCartsTotal'),
     byStatus: parseOrdersByStatus(orders.byStatus),
-    revenue: parseOrdersRevenue(orders.revenue),
-    deliveryRevenue: parseOrdersRevenue(orders.deliveryRevenue, 'orders.deliveryRevenue'),
-    returned: parseOrdersRevenue(orders.returned, 'orders.returned'),
+    // the money of the report of the accounting, read by showAllStats
+    revenue: null,
+    deliveryRevenue: null,
+    returned: null,
     averageOrderValue: toNumber(orders.averageOrderValue, 'orders.averageOrderValue'),
     itemsSold: toNumber(orders.itemsSold, 'orders.itemsSold'),
   };
@@ -315,7 +315,7 @@ async function showAllStats({
   actorId,
   actorRole,
 }: AdminStatsDto): Promise<GetAdminStatsResponseDto> {
-  const { rows, money } = await tx(
+  const { rows, money, revenues } = await tx(
     async (db) => {
       // set rls context for security_invoker view
       await setUserContext(db, {
@@ -348,8 +348,22 @@ async function showAllStats({
       // the income, the expenses and the margins by the code of the report of the accounting, in the
       // same snapshot: the statistics and the report of the period say the same
       const money = await shopMoneyOf(db, { from, to });
+      // the revenue, its delivery and what went back, all time, in the period and the last 7 and 30
+      // days: the money of the report of the accounting too
+      const now = new Date();
+      const day = 86_400_000;
+      const periods = {
+        total: { from: new Date(0), to: now },
+        inPeriod: { from, to },
+        last7d: { from: new Date(now.getTime() - 7 * day), to: now },
+        last30d: { from: new Date(now.getTime() - 30 * day), to: now },
+      };
+      const revenues: Record<string, Awaited<ReturnType<typeof shopRevenueOf>>> = {};
+      for (const [name, period] of Object.entries(periods)) {
+        revenues[name] = await shopRevenueOf(db, period);
+      }
 
-      return { rows, money };
+      return { rows, money, revenues };
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 15_000 },
   );
@@ -362,7 +376,46 @@ async function showAllStats({
     });
   }
 
-  return mapStatsViewRow(row, money);
+  const of = (part: 'revenue' | 'deliveryRevenue' | 'returned') => ({
+    total: revenues.total![part],
+    inPeriod: revenues.inPeriod![part],
+    last7d: revenues.last7d![part],
+    last30d: revenues.last30d![part],
+  });
+  const viewed = mapStatsViewRow(row, money);
+  const stats = {
+    ...viewed,
+    orders: {
+      ...viewed.orders,
+      revenue: of('revenue'),
+      deliveryRevenue: of('deliveryRevenue'),
+      returned: of('returned'),
+    },
+  };
+
+  // the money of the shop is for root and an admin root allowed to handle the money: any other admin
+  // gets the counts without it
+  const mayMoney =
+    actorRole === 'ROOT' || (await isMoneyManager({ userId: Number(actorId), role: actorRole }));
+  if (mayMoney) return stats;
+
+  return {
+    ...stats,
+    orders: {
+      ...stats.orders,
+      revenue: null,
+      deliveryRevenue: null,
+      returned: null,
+      averageOrderValue: null,
+    },
+    products: {
+      ...stats.products,
+      topProductsByRevenue: null,
+      topVariantsByRevenue: null,
+      topCategoriesByRevenue: null,
+    },
+    money: null,
+  };
 }
 
 export const adminServices = {
@@ -377,6 +430,7 @@ export const adminServices = {
   reportTimeline,
   reportTimelineCsv,
   listStockBatches,
+  correctStockBatch,
   listStockMovements,
   listAuditLog,
   auditLogCsv,
@@ -405,6 +459,8 @@ export const adminServices = {
   getAlertSubscriptions,
   setAlertSubscription,
   setAlertThreshold,
+  setAlertMail,
+  setAlertDigest,
   closeInformationalAlert,
   getAlertDismissals,
   setAlertDismissal,

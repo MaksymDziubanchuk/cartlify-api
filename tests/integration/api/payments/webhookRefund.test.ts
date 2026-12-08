@@ -19,7 +19,15 @@ import {
 import { moneyOfPayment } from '../../../helpers/lateRefund.js';
 import { takeLogs } from '../../../helpers/logs.js';
 import { watchMail } from '../../../helpers/mail.js';
-import { loseReservation, orderRowOf, placeOrder } from '../../../helpers/orders.js';
+import {
+  deliverOrder,
+  loseReservation,
+  orderRowOf,
+  placeOrder,
+  placeOrderOf,
+  seenItemsTotal,
+  shipOrder,
+} from '../../../helpers/orders.js';
 import {
   deleteOrderAsOwner,
   openPaymentPage,
@@ -35,6 +43,7 @@ import {
   stripeEvent,
   withStripeOutOfReach,
 } from '../../../helpers/stripe.js';
+import { stripVariantImages } from '../../../helpers/variants.js';
 
 // POST /api/payments/stripe/webhook with a payment the order cannot take: the stock is gone, another
 // payment paid it, the items changed, the order is gone. The money goes back in full at Stripe and
@@ -70,12 +79,16 @@ async function paymentAfterTheStockIsGone(buyer: Parameters<typeof createUser>[0
   return { ...order, ...paid };
 }
 
-const confirmAgain = (user: TestUser, orderId: number) =>
+const confirmAgain = async (user: TestUser, orderId: number) =>
   app.inject({
     method: 'POST',
     url: '/api/orders/current/confirm',
     headers: withCsrf(csrf, accessCookie(user)),
-    payload: { orderId, expectedDeliveryPrice: 0 },
+    payload: {
+      orderId,
+      expectedItemsTotal: await seenItemsTotal(app, user, orderId),
+      expectedDeliveryPrice: 0,
+    },
   });
 
 // what the money journal keeps of the payment: the late payment for the buyer with the reason, and
@@ -123,6 +136,67 @@ afterAll(async () => {
 });
 
 describe('POST /api/payments/stripe/webhook: a payment the order cannot take', () => {
+  // the reservation was gone and the buyer changed the items for others of the same sum, then paid
+  // the old page: the page names the items it was opened for, the order does not take its money
+  it('returns a payment of a page whose items changed for the same sum', async () => {
+    const user = await createUser();
+    userIds.push(user.id);
+    const lamp = await createProduct({ price: 25.5, stock: 5 });
+    const mug = await createProduct({ price: 25.5, stock: 5 });
+    const orderId = await placeOrderOf(
+      app,
+      csrf,
+      user,
+      [
+        { item: lamp, quantity: 1 },
+        { item: mug, quantity: 1 },
+      ],
+      'waiting',
+    );
+    const sessionId = await openPaymentPage(app, csrf, user, orderId);
+    await loseReservation(orderId);
+    const { items } = await orderRowOf(orderId);
+    const lampItem = items.find((item) => item.variantId === lamp.variantId)!;
+    const mugItem = items.find((item) => item.variantId === mug.variantId)!;
+    const headers = withCsrf(csrf, accessCookie(user));
+    const removed = await app.inject({
+      method: 'DELETE',
+      url: `/api/orders/${orderId}/items/${mugItem.id}`,
+      headers,
+    });
+    const changed = await app.inject({
+      method: 'PATCH',
+      url: `/api/orders/${orderId}/items/${lampItem.id}`,
+      headers,
+      payload: { quantity: 2 },
+    });
+    expect([removed.statusCode, changed.statusCode]).toEqual([200, 200]);
+    const mails = watchMail();
+    const { paymentId, event } = await payPage(sessionId);
+
+    const res = await deliver(app, event);
+
+    expect(res.statusCode).toBe(200);
+    const refunds = await refundsOf(paymentId);
+    expect(refunds).toEqual([expect.objectContaining({ amount: 5100 })]);
+    expect(await orderStateOf(orderId)).toMatchObject({
+      status: 'unconfirmed',
+      paymentProvider: null,
+      paymentId: null,
+    });
+    expect(await moneyOfPayment(paymentId)).toEqual(
+      lateRecord(user, {
+        orderId,
+        orderRef: orderId,
+        reason: 'ITEMS_CHANGED',
+        refundId: refunds[0]!.id,
+      }),
+    );
+    expect(mails.find((mail) => mail.to.includes(user.email))?.text).toContain(
+      'the items of the order changed after the payment page was opened',
+    );
+  });
+
   it('returns a late payment in full when the stock is gone', async () => {
     const { user, product, orderId, paymentId, event } = await paymentAfterTheStockIsGone();
 
@@ -152,6 +226,22 @@ describe('POST /api/payments/stripe/webhook: a payment the order cannot take', (
     );
   });
 
+  // a variant a buyer does not see (no picture) is not for sale: once the reservation is gone, the
+  // payment of its page takes no units of it and the money goes back (reserve_variant_stock, db/05)
+  it('returns a late payment of a variant that lost its pictures since the confirmation', async () => {
+    const order = await orderWithPage();
+    await loseReservation(order.orderId);
+    await stripVariantImages(order.product.variantId);
+    const { paymentId, event } = await payPage(order.sessionId);
+
+    const res = await deliver(app, event);
+
+    expect(res.statusCode).toBe(200);
+    expect(await refundsOf(paymentId)).toEqual([expect.objectContaining({ amount: 5100 })]);
+    expect(await orderStateOf(order.orderId)).toMatchObject({ status: 'unconfirmed' });
+    expect(await stockOf(order.product.id)).toEqual({ stock: 5, reservedStock: 0 });
+  });
+
   // the buyer paid the page of an earlier confirmation as well, in another tab
   it.each([
     ['paid', 'ALREADY_PAID_OTHER_PAYMENT'],
@@ -164,10 +254,10 @@ describe('POST /api/payments/stripe/webhook: a payment the order cannot take', (
     const second = await payPage(secondPage);
     expect((await deliver(app, second.event)).statusCode).toBe(200);
     if (stage === 'delivered') {
-      // the steps go one by one: shipped, then delivered
+      // the order follows its parcels: a send recorded, then delivered
       await asAdmin(async (tx) => {
-        await tx.order.update({ where: { id: orderId }, data: { status: 'shipped' } });
-        await tx.order.update({ where: { id: orderId }, data: { status: 'delivered' } });
+        await shipOrder(orderId, tx);
+        await deliverOrder(orderId, tx);
       });
     }
     const first = await payPage(firstPage);
@@ -227,6 +317,39 @@ describe('POST /api/payments/stripe/webhook: a payment the order cannot take', (
         refundId: expect.any(String),
       }),
     );
+  });
+
+  // the page charges in the currency of the shop (docs/payments.md): a page paid in another one
+  // (the buyer's own currency of Stripe) is no payment of the order, its money goes back whole
+  it('returns a payment in another currency than the shop takes, and logs it', async () => {
+    const { orderId, sessionId } = await orderWithPage();
+    const { paymentId, event } = await payPage(sessionId);
+    const object = event.data.object as { currency: string };
+
+    const res = await deliver(app, { ...event, data: { object: { ...object, currency: 'pln' } } });
+
+    expect(res.statusCode).toBe(200);
+    expect(await refundsOf(paymentId)).toEqual([expect.objectContaining({ amount: 5100 })]);
+    expect((await orderStateOf(orderId))?.status).not.toBe('paid');
+    const lines = await moneyOfPayment(paymentId);
+    expect(lines.map((line) => line.event)).not.toContain('money.payment');
+    expect(lines.map((line) => line.event)).toContain('money.late_payment');
+    expect(JSON.stringify(lines)).toContain('AMOUNT_MISMATCH');
+    expect(
+      takeLogs({ msg: 'a payment came in another currency than the one of the shop' }),
+    ).toEqual([expect.objectContaining({ level: 50, paymentId, currency: 'pln' })]);
+    // the admins are told where they look: a failure of the system log the alert counts
+    const signals = await asAdmin((tx) =>
+      tx.systemLog.findMany({
+        where: {
+          event: 'webhook.failed',
+          errorCode: 'PAYMENT_CURRENCY_FOREIGN',
+          entityId: orderId,
+        },
+        select: { source: true },
+      }),
+    );
+    expect(signals).toEqual([{ source: 'payment.webhook' }]);
   });
 
   // the order is deleted (the account went, for example), the page names the buyer; the line keeps

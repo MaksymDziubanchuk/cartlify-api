@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { ReviewVoteAction as ReviewVoteActionDb } from '@prisma/client';
 import { encodeCursor, decodeCursor } from '@helpers/codeCursor.js';
 
@@ -63,7 +63,7 @@ export async function findReviews({
       : actorIdIn;
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       // set db session context only when we need user vote under rls
       if (actorRole === 'USER') {
         await setUserContext(tx, { userId: userId, role: actorRole });

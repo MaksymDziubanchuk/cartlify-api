@@ -32,6 +32,10 @@ export type OutgoingMail = {
   tags?: Readonly<Record<string, string>>;
   // the group the provider counts the mail in, in its statistics
   category?: string;
+  // the mail goes also to an address the provider keeps on the list of bounces of the stream (one
+  // that did not exist when it was mailed last): for the mail a person has just asked for at that
+  // address, the confirmation of the form. The list of complaints still holds for it
+  reachBounced?: boolean;
 };
 
 // The errors a provider throws for a mail it did not take (InternalError, the reason in
@@ -46,22 +50,32 @@ export const MAIL_PROVIDER_NOT_CONFIGURED = 'MAIL_PROVIDER_NOT_CONFIGURED';
 
 export type MailRefusal = 'refused' | 'account' | 'busy';
 
-// What the provider reports about a mail of the newsletters that the app keeps:
+// What the provider reports about a mail that the app keeps:
 // bounced - the address does not exist;
 // dropped - the mail did not arrive, for a reason that is not the address (the receiving server
 //   refused the sender or the content, the provider did not send it);
-// complained - the reader marked the mail as spam.
+// complained - the reader marked the mail as spam;
+// delivered - the receiving server took the mail (the mails of the buyers whose bounce is watched:
+//   the next mail of a kind that arrived forgets the bounce of the one before).
 // A drop the provider made because it knows the address from before says so (dropReason): as one
-// that bounced, or as one that complained
-export type MailEventKind = 'bounced' | 'dropped' | 'complained';
+// that bounced, or as one that complained. A mail the receiving server only put off is none of
+// them: the provider tries it again itself, and reports its end
+export type MailEventKind = 'bounced' | 'dropped' | 'complained' | 'delivered';
 export type MailDropReason = 'address_bounced' | 'address_complained';
 
 export type MailEvent = {
   kind: MailEventKind;
   dropReason: MailDropReason | null;
+  // the text of the provider (or of the receiving server) about why the mail did not arrive, with
+  // no address in it and at most MAIL_REASON_MAX characters; null when it gave none or it arrived
+  reason: string | null;
+  // when it happened, by the provider; null when it did not say
+  at: Date | null;
   // what the mail carried (OutgoingMail.tags), as the provider gave it back
   tags: Readonly<Record<string, unknown>>;
 };
+
+export const MAIL_REASON_MAX = 300;
 
 // a batch of events read: the events the app keeps, in the order the provider sent them; how many
 // were of a kind the app does not keep (delivered, opened, ...), and how many were no event at all
@@ -109,5 +123,9 @@ export interface MailProvider extends Provider<MailProviderName> {
   // provider drops every mail to it. True when it is off (taken off, or never there), false when it
   // could not be done; never throws, the warning in the log names no address
   clearComplaint(email: string, log: Pick<FastifyBaseLogger, 'warn'>): Promise<boolean>;
+  // takes an address off the list of bounces of the newsletter stream (the addresses that did not
+  // exist when the provider mailed them): while it is there the provider drops every mail to it but
+  // one that asks to reach it (reachBounced). Answers and fails as clearComplaint does
+  clearBounce(email: string, log: Pick<FastifyBaseLogger, 'warn'>): Promise<boolean>;
   webhook: MailWebhook;
 }

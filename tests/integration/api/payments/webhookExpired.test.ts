@@ -70,7 +70,7 @@ const payByAnotherPage = (orderId: number) =>
       select: { total: true },
     });
     await tx.$queryRaw`
-      select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${`pi_test_other_${orderId}`}, ${total}::numeric)
+      select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${`pi_test_other_${orderId}`}, ${total}::numeric, 'eur', cartlify.order_items_mark(${orderId}::int))
     `;
   });
 

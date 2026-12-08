@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { prisma } from '@db/client.js';
+import { prisma, tx } from '@db/client.js';
 import {
   UnauthorizedError,
   isAppError,
@@ -140,7 +140,7 @@ export async function findMe({ userId }: FindMeByIdDto): Promise<UserResponseDto
   if (!Number.isInteger(id)) throw new UnauthorizedError('LOGIN_REQUIRED');
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       // set db session context for RLS policies
       await setUserContext(tx, { userId: id, role: 'USER' });
 

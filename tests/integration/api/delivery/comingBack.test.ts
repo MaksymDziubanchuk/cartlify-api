@@ -17,6 +17,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { watchMail } from '../../../helpers/mail.js';
+import { inRoleTx } from '../../../helpers/ownerDb.js';
 import { deliveryHarness } from '../../../helpers/providers.js';
 import { resetShopSettings, setShopSettings } from '../../../helpers/shopSettings.js';
 
@@ -64,7 +65,8 @@ const box = (orderItemId: number) => ({
 type Parcel = { id: number; parcelId: string; reference: string; trackingNumber: string | null };
 
 // an order of a mug and a lamp sent by the carrier: one parcel of both, or two, taken by the carrier
-async function sentOrder(two = false) {
+// (all of them, or the ones named: the order is sent once the carrier took them all)
+async function sentOrder(two = false, opts: { collect?: number[] } = {}) {
   setShopSettings(CARRIER_SHOP);
   const mug = await createProduct({ price: 10, stock: 5, ...SIZED });
   const lamp = await createProduct({ price: 30, stock: 5, ...SIZED });
@@ -102,8 +104,9 @@ async function sentOrder(two = false) {
   const { paidAt } = await asAdmin((tx) =>
     tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { paidAt: true } }),
   );
-  for (const parcel of parcels) await event('collected', parcel, paidAt!);
-  expect(await statusOf(orderId)).toBe('shipped');
+  const collect = opts.collect ?? parcels.map((_one, index) => index);
+  for (const index of collect) await event('collected', parcels[index]!, paidAt!);
+  if (collect.length === parcels.length) expect(await statusOf(orderId)).toBe('shipped');
   return { buyer, orderId, mugItem: mugItem!, lampItem: lampItem!, parcels, paidAt: paidAt! };
 }
 
@@ -138,6 +141,7 @@ const refusedBy = (parcel: Parcel, at: Date) =>
           at,
           trackingNumber: parcel.trackingNumber,
           refused: true,
+          code: null,
         },
       ],
       { info: jest.fn(), warn: jest.fn(), error: jest.fn() } as never,
@@ -185,41 +189,41 @@ const tellRefusal = (orderId: number, orderItemId: number, statedAt: Date) =>
   });
 
 describe('a parcel that goes back to the shop', () => {
-  it('waits for the admin without a reason; the refusal the admin tells takes the parcel', async () => {
-    const { orderId, mugItem, lampItem, parcels, paidAt } = await sentOrder();
+  // decision 13 of the check of the logic: a parcel that goes back, for whatever reason (not
+  // collected in time, refused at the door, a wrong address), is a refusal: the system opens the
+  // statement of the whole parcel at the moment of the event, and mails the buyer the same way
+  it('opens the statement of the system for a parcel that goes back for any reason, at the moment of the event', async () => {
+    const { buyer, orderId, mugItem, lampItem, parcels } = await sentOrder();
+    const mails = watchMail();
 
     await event('returning', parcels[0]!);
 
     expect(await stateOf(parcels[0]!.id)).toBe('returning');
-    expect(await statementsOf(orderId)).toEqual([]);
-    expect(await statusOf(orderId)).toBe('shipped');
-
-    // the admin names one item: a refused parcel is refused whole
-    const res = await tellRefusal(orderId, mugItem, paidAt);
-    expect(res.statusCode).toBe(201);
     expect(await statementsOf(orderId)).toEqual([
-      expect.objectContaining({
+      {
+        source: 'system',
+        basis: 'withdrawal',
         reason: 'refused',
-        statedAt: paidAt,
+        statedAt: expect.any(Date),
         items: [
           { orderItemId: mugItem, quantity: 1 },
           { orderItemId: lampItem, quantity: 1 },
         ],
-      }),
+      },
     ]);
+    expect(mails.filter((mail) => mail.to.includes(buyer.email))).toHaveLength(1);
   });
 
   it('takes only the units of the parcel coming back when another one of the order was delivered', async () => {
-    const { orderId, mugItem, lampItem, parcels, paidAt } = await sentOrder(true);
+    const { orderId, mugItem, lampItem, parcels } = await sentOrder(true);
     await event('delivered', parcels[1]!);
+
     await event('returning', parcels[0]!);
 
-    const res = await tellRefusal(orderId, lampItem, paidAt);
-
-    expect(res.statusCode).toBe(201);
     expect((await statementsOf(orderId))[0]!.items).toEqual([
       { orderItemId: mugItem, quantity: 1 },
     ]);
+    expect(lampItem).not.toBe(mugItem);
   });
 
   it('lets the admin tell a refusal no event announced: it takes the parcels on their way, not the delivered one', async () => {
@@ -357,28 +361,96 @@ describe('a parcel that goes back to the shop', () => {
     expect((await statementsOf(orderId)).map((one) => one.source)).toEqual(['account']);
   });
 
-  it('is back at the shop: the admin tells the refusal with the moment it came back', async () => {
-    const { orderId, mugItem, parcels, paidAt } = await sentOrder();
-    await event('returning', parcels[0]!);
+  // decision 10 of the second check: the provider tells the last state it saw, so a parcel may be
+  // back at the shop with no event of its way back: it is the same refusal, the system opens the
+  // statement of the whole parcel and mails the buyer
+  it('is back at the shop with no event of its way back: the system opens the statement the same way', async () => {
+    const { buyer, orderId, mugItem, lampItem, parcels } = await sentOrder();
+    const mails = watchMail();
 
     await event('returned', parcels[0]!);
 
     expect(await stateOf(parcels[0]!.id)).toBe('returned');
-    const res = await tellRefusal(orderId, mugItem, paidAt);
-    expect(res.statusCode).toBe(201);
-    expect((await statementsOf(orderId))[0]!.items).toHaveLength(2);
+    expect(await statementsOf(orderId)).toEqual([
+      {
+        source: 'system',
+        basis: 'withdrawal',
+        reason: 'refused',
+        statedAt: expect.any(Date),
+        items: [
+          { orderItemId: mugItem, quantity: 1 },
+          { orderItemId: lampItem, quantity: 1 },
+        ],
+      },
+    ]);
+    expect(mails.filter((mail) => mail.to.includes(buyer.email))).toHaveLength(1);
+  });
+
+  it('opens one statement for a parcel that goes back and then is back', async () => {
+    const { orderId, parcels } = await sentOrder();
+
+    await event('returning', parcels[0]!);
+    await event('returned', parcels[0]!);
+
+    expect(await stateOf(parcels[0]!.id)).toBe('returned');
+    expect(await statementsOf(orderId)).toHaveLength(1);
+  });
+
+  // the contract may say the buyer pays the way back of a withdrawal: a parcel that went back is not
+  // such a way back, the shop keeps nothing of the money for it
+  it('keeps nothing for the way back of a parcel that went back, whoever the contract says pays it', async () => {
+    const { orderId, parcels } = await sentOrder();
+    // the contract of the order says the buyer pays the way back (a column only the confirmation writes)
+    await inRoleTx(
+      'postgres',
+      (db) =>
+        db.rows(
+          `update cartlify.orders
+           set "returnShippingPaidBy" = 'buyer', "withdrawalDays" = coalesce("withdrawalDays", 14)
+           where id = $1`,
+          orderId,
+        ),
+      { commit: true },
+    );
+    await event('returning', parcels[0]!);
+    await event('returned', parcels[0]!);
+    const [made] = await asAdmin((tx) =>
+      tx.orderReturn.findMany({
+        where: { orderId },
+        select: { id: true, items: { select: { id: true, quantity: true } } },
+      }),
+    );
+    // the goods are back on the shelf, their money is the shop's to give
+    const received = await asStaff(`/api/returns/${made!.id}/receive`, {
+      parcel: { cost: 0 },
+      results: made!.items.map((row) => ({
+        itemId: row.id,
+        quantity: row.quantity,
+        goods: 'to_stock',
+      })),
+    });
+    expect(received.statusCode).toBe(200);
+
+    const res = await asStaff(`/api/returns/${made!.id}/refund`, { returnShippingDeduction: 1 });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ errorCode: 'RETURN_DEDUCTION_NOT_ALLOWED' });
   });
 });
 
 describe('an order whose parcels end differently', () => {
-  it('delivers a parcel that went back and reached the buyer after all', async () => {
+  // the way back opened the refusal of the system (decision 13 of the check of the logic): the
+  // parcel is delivered, the order waits for the admin with the open refusal, as one the admin told
+  // (the alert parcels_ahead_of_order)
+  it('delivers a parcel that went back and reached the buyer after all, the order waits for the admin', async () => {
     const { orderId, parcels } = await sentOrder();
     await event('returning', parcels[0]!);
 
     await event('delivered', parcels[0]!);
 
     expect(await stateOf(parcels[0]!.id)).toBe('delivered');
-    expect(await statusOf(orderId)).toBe('delivered');
+    expect(await statusOf(orderId)).toBe('shipped');
+    expect((await statementsOf(orderId)).map((one) => one.reason)).toEqual(['refused']);
   });
 
   it('is delivered by the parcel that reached the buyer once a statement holds the units of the lost one', async () => {
@@ -417,6 +489,57 @@ describe('an order whose parcels end differently', () => {
     const delivered = mails.find((mail) => mail.subject.includes('is delivered'))!;
     expect(delivered.text.split('\n').filter((line) => / x \d+ = /.test(line))).toHaveLength(1);
     expect(delivered.text).toContain(`The other items of the order are in return ${code}.`);
+  });
+
+  // the refusal of the parcel that went back closes with its goods in and its money back: the order
+  // follows the parcel that reached the buyer, and the buyer is mailed it is delivered, with the end
+  // of the period (decision 6 of the final check of the logic, the mails of the moves of the order)
+  it('is delivered by the parcel that reached the buyer once the refusal of the other closes, and mails the buyer', async () => {
+    const { buyer, orderId, parcels } = await sentOrder(true);
+    await event('delivered', parcels[1]!);
+    await event('returning', parcels[0]!);
+    await event('returned', parcels[0]!);
+    expect(await statusOf(orderId)).toBe('shipped');
+    const [refusal] = await asAdmin((tx) =>
+      tx.orderReturn.findMany({
+        where: { orderId, reason: 'refused' },
+        select: { id: true, items: { select: { id: true, quantity: true } } },
+      }),
+    );
+    const received = await asStaff(`/api/returns/${refusal!.id}/receive`, {
+      parcel: { buyerPaid: 0 },
+      results: refusal!.items.map((item) => ({
+        itemId: item.id,
+        quantity: item.quantity,
+        goods: 'to_stock',
+      })),
+    });
+    expect(received.statusCode).toBe(200);
+    expect(await statusOf(orderId)).toBe('shipped');
+    const mails = watchMail();
+
+    const root = await createUser({ role: 'ROOT' });
+    userIds.push(root.id);
+    const back = await app.inject({
+      method: 'POST',
+      url: `/api/returns/${refusal!.id}/refund/outside`,
+      headers: withCsrf(csrf, accessCookie(root)),
+      payload: { method: 'bank_transfer', note: 'REFUSED-1', at: new Date().toISOString() },
+    });
+
+    expect(back.statusCode).toBe(200);
+    expect(await statusOf(orderId)).toBe('delivered');
+    const delivered = mails.find(
+      (mail) => mail.to.includes(buyer.email) && mail.subject.includes('is delivered'),
+    )!;
+    expect(delivered.text).toContain(
+      'You may withdraw from the contract without giving a reason until',
+    );
+    expect(
+      mails.filter(
+        (mail) => mail.to.includes(buyer.email) && mail.subject.includes('is delivered'),
+      ),
+    ).toHaveLength(1);
   });
 
   it('keeps an order no parcel of which reached the buyer sent, and cancels it once its money is back', async () => {
@@ -461,6 +584,52 @@ describe('an order whose parcels end differently', () => {
     });
     expect(lost.statusCode).toBe(200);
     expect(await statusOf(orderId)).toBe('cancelled');
+  });
+});
+
+// the carrier took one parcel of two (the order is shipped with it, decision 6 of the final check
+// of the logic) and lost it; the statement of its goods closed with them lost while the other parcel
+// waited: the order stays shipped, and goes on once the carrier takes the parcel left (the unit of
+// the lost parcel travelled, it still counts in its parcel)
+describe('a parcel the carrier lost while the other waits', () => {
+  it('keeps the order sent until the carrier takes the parcel left', async () => {
+    const { orderId, mugItem, parcels } = await sentOrder(true, { collect: [0] });
+    expect(await statusOf(orderId)).toBe('shipped');
+    await event('lost', parcels[0]!);
+
+    const res = await asStaff('/api/returns', {
+      orderId,
+      items: [{ orderItemId: mugItem, quantity: 1 }],
+      basis: 'other',
+      reason: 'not_delivered',
+    });
+    expect(res.statusCode).toBe(201);
+    const returnId = res.json().id as number;
+    expect(
+      (await asStaff(`/api/returns/${returnId}/proof/confirm`, { buyerPaid: 0 })).statusCode,
+    ).toBe(200);
+    const root = await createUser({ role: 'ROOT' });
+    userIds.push(root.id);
+    const back = await app.inject({
+      method: 'POST',
+      url: `/api/returns/${returnId}/refund/outside`,
+      headers: withCsrf(csrf, accessCookie(root)),
+      payload: { method: 'bank_transfer', note: 'LOST-PARCEL-1', at: new Date().toISOString() },
+    });
+    expect(back.statusCode).toBe(200);
+    const lost = await asStaff(`/api/returns/${returnId}/receive`, {
+      results: (back.json().items as { id: number; quantity: number }[]).map((item) => ({
+        itemId: item.id,
+        quantity: item.quantity,
+        goods: 'lost',
+      })),
+    });
+    expect(lost.statusCode).toBe(200);
+    expect(await statusOf(orderId)).toBe('shipped');
+
+    await event('collected', parcels[1]!);
+
+    expect(await statusOf(orderId)).toBe('shipped');
   });
 });
 

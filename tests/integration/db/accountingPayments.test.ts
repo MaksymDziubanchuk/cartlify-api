@@ -23,7 +23,7 @@ import {
   synced,
   withdrawal,
 } from '../../helpers/dbMoney.js';
-import { paidOrderOf } from '../../helpers/dbOrders.js';
+import { paidOrderOf, shipIn } from '../../helpers/dbOrders.js';
 import {
   closeSessions,
   createProduct,
@@ -98,12 +98,17 @@ const NOTHING: Numbers = {
   late_received: 0,
   late_refunded: 0,
   compensations_given: 0,
+  compensations_tax: 0,
+  decided_tax: 0,
   received_buyers: 0,
   received_carriers: 0,
+  received_buyers_corrected: 0,
+  received_carriers_corrected: 0,
   dispute_goods: 0,
   dispute_delivery_used: 0,
   hand_delivery: 0,
   hand_delivery_used: 0,
+  payment_fees: 0,
 };
 
 // an order of two units at 25 paid through pay_order, not sent: its payment is pi_db_<id>
@@ -342,10 +347,7 @@ describe('what the bank took for a dispute lost on an order sent', () => {
     const { lost, decided } = await inRolledBackTx(async (db) => {
       const orderId = await paidOrder(db);
       await db.as({ role: 'ADMIN', userId: admin.id });
-      await db.rows(
-        `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-        orderId,
-      );
+      await shipIn(db, orderId);
       const before = await paymentsOf(db);
       const providerDisputeId = newDisputeId();
       const snapshot = {
@@ -408,10 +410,7 @@ describe('the compensations and the money that came back', () => {
     const paid = await inRolledBackTx(async (db) => {
       const orderId = await paidOrder(db);
       await db.as({ role: 'ADMIN', userId: admin.id });
-      await db.rows(
-        `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-        orderId,
-      );
+      await shipIn(db, orderId);
       const [send] = await db.rows<{ id: number }>(
         `insert into cartlify.order_shipments ("orderId", carrier) values ($1::int, 'DHL') returning id`,
         orderId,

@@ -1,7 +1,6 @@
 import { Prisma } from '@prisma/client';
 
 import { CONSENT_EVENTS } from '@config/journalEvents.js';
-import { HIDDEN_ID, hiddenAccount, hiddenText } from '@helpers/rootHidden.js';
 import { textInSql } from '@helpers/texts.js';
 
 import {
@@ -14,7 +13,6 @@ import {
   type JournalDef,
   type JournalQuery,
   listJournal,
-  rootNotPickedSql,
 } from './helpers/journal.helper.js';
 
 import type {
@@ -28,8 +26,9 @@ import type { Role } from 'types/user.js';
 // the log of consents for admin and root (GET /api/admin/consent-log): who agreed to which version
 // of the terms and of the contract, where (the registration, a login, an account made through a
 // provider, the agreement a customer gives by itself, an order), from which address and browser.
-// The policies let every admin read it. Only a customer agrees, but the journal holds the same
-// rule as the others: what it knows of root is hidden from an admin
+// The policies let every admin read it. Only a customer agrees, but an account that agreed may
+// become root later: an admin sees no line of root at all, as in the journal of the accounts (a
+// consent given at a login keeps the time of the login)
 
 export type ConsentLogArgs = JournalArgs & {
   // the values of the filters of the other columns, by their names
@@ -76,7 +75,7 @@ type ConsentItem = Partial<AdminConsentLogItemDto> & Record<string, unknown>;
 
 const CONSENT_DEF: JournalDef<ConsentRow, ConsentItem> = {
   fileName: 'consent-log',
-  // a line whose account is root's: an admin does not see its address and browser
+  // a line whose account is root's: no line of an admin
   rootLine: Prisma.sql`u.role = 'ROOT'::cartlify."Role"`,
   from: Prisma.sql`cartlify.legal_acceptances AS l
     JOIN cartlify.users AS u ON u.id = l."userId"
@@ -105,34 +104,26 @@ const CONSENT_DEF: JournalDef<ConsentRow, ConsentItem> = {
   sorts: CONSENT_SORTS,
   events: CONSENT_EVENTS,
   reason: 'ADMIN_CONSENT_LOG_UNEXPECTED',
-  itemOf: (row, viewer) => {
-    const hide = viewer !== 'ROOT' && row.userRoleNow === 'ROOT';
-
-    return {
+  itemOf: (row) =>
+    ({
       id: row.id,
       createdAt: row.createdAt.toISOString(),
-      userId: hide ? HIDDEN_ID : (row.userId as UserId),
-      user: hide
-        ? {
-            ...hiddenAccount(row.userName, row.userDeleted ? null : row.userEmail),
-            deleted: row.userDeleted,
-          }
-        : {
-            id: row.userId as UserId,
-            name: row.userName,
-            // a deleted account keeps its lines, not its address
-            email: row.userDeleted ? null : row.userEmail,
-            role: row.userRoleNow,
-            deleted: row.userDeleted,
-          },
+      userId: row.userId as UserId,
+      user: {
+        id: row.userId as UserId,
+        name: row.userName,
+        // a deleted account keeps its lines, not its address
+        email: row.userDeleted ? null : row.userEmail,
+        role: row.userRoleNow,
+        deleted: row.userDeleted,
+      },
       documentId: row.documentId,
       document: { kind: row.kind, version: row.version, title: row.title, locale: row.locale },
       orderId: row.orderId,
-      ip: hide ? hiddenText(row.ip) : row.ip,
-      userAgent: hide ? hiddenText(row.userAgent) : row.userAgent,
+      ip: row.ip,
+      userAgent: row.userAgent,
       event: row.event,
-    } as ConsentItem;
-  },
+    }) as ConsentItem,
   csv: {
     id: [{ header: 'id', kind: 'number', value: (row) => row.id as number }],
     createdAt: [{ header: 'createdAt', kind: 'text', value: (row) => row.createdAt as string }],
@@ -202,8 +193,11 @@ function filtersOf(args: ConsentLogArgs): Prisma.Sql[] {
     parts.push(Prisma.sql`d.kind = ${args.kind}::cartlify."LegalDocumentKind"`);
 
   parts.push(...columnFiltersSql(CONSENT_DEF, CONSENT_FILTERS, args.filterValues, args.actorRole));
-  // a filter of a person picks none of the lines of root for an admin (journal.helper.ts)
-  parts.push(...rootNotPickedSql(args.actorRole, args.userId !== undefined, CONSENT_DEF.rootLine!));
+  // the lines of root are no lines for an admin at all: a consent given at a login tells when root
+  // came in
+  if (args.actorRole !== 'ROOT') {
+    parts.push(Prisma.sql`NOT COALESCE(${CONSENT_DEF.rootLine!}, false)`);
+  }
   return parts;
 }
 

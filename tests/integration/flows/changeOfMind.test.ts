@@ -10,7 +10,7 @@ import {
   stockOf,
   type TestUser,
 } from '../../helpers/factories.js';
-import { shippingData } from '../../helpers/orders.js';
+import { seenItemsTotal, shippingData } from '../../helpers/orders.js';
 import { openPaymentPage, payPage } from '../../helpers/payments.js';
 import { journeyOf } from '../../helpers/returnJourney.js';
 import { closeOpenSessions, deliver, tryCardOnPage } from '../../helpers/stripe.js';
@@ -73,6 +73,7 @@ describe('a buyer who changes their mind', () => {
 
     const confirmed = await j.post(buyer, '/api/orders/current/confirm', {
       orderId: cart.id,
+      expectedItemsTotal: left.json().itemsTotal,
       ...shippingData,
     });
     expect(confirmed.statusCode).toBe(200);
@@ -110,6 +111,7 @@ describe('a buyer who changes their mind', () => {
     );
     const again = await j.post(buyer, '/api/orders/current/confirm', {
       orderId: cart.id,
+      expectedItemsTotal: await seenItemsTotal(app, buyer, cart.id),
       expectedDeliveryPrice: 0,
     });
     expect(again.statusCode).toBe(200);

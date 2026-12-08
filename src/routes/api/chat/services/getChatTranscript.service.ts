@@ -1,5 +1,5 @@
 import { t } from '@config/i18n.js';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setActorContext } from '@db/dbContext.service.js';
 import { ForbiddenError, InternalError, isAppError, NotFoundError } from '@utils/errors.js';
 
@@ -32,7 +32,7 @@ export async function getChatTranscriptService({
   const userId = Number(actorId);
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       await setActorContext(tx, { actorId, role: actorRole });
 
       const thread = await tx.chatThread.findUnique({

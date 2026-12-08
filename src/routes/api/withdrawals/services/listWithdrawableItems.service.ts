@@ -1,4 +1,4 @@
-import { isRetryableTxError, prisma } from '@db/client.js';
+import { isRetryableTxError, tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { withdrawalRightOf } from '@helpers/withdrawal.js';
 import { isWithdrawalCode } from '@helpers/withdrawalCode.js';
@@ -31,7 +31,7 @@ export async function listWithdrawableItems(
   const viaCode = isWithdrawalCode(facts.orderId, facts.code);
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       await setAdminContext(tx);
 
       const order = await formOrderOf(tx, facts.orderId);

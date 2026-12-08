@@ -4,9 +4,14 @@ import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { getPgMessage, tx } from '@db/client.js';
 import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
 import { mailLocaleOf } from '@helpers/locale.js';
+import { blockedEmailHashOf } from '@helpers/blockedEmail.js';
+import { deletedEmailOf } from '@helpers/deletedEmail.js';
 import { requireSiteDomain } from '@helpers/siteDomain.js';
 import { itemNameOf } from '@routes/api/orders/services/helpers/itemName.helper.js';
+import { chatWsBroadcaster } from '@routes/api/chat/ws/chatWs.broadcaster.js';
+import { chatWsConnectionManager } from '@routes/api/chat/ws/chatWs.connectionManager.js';
 import { isRedisReady } from '@redis/client.js';
+import { forgetMailsOfAccount } from '@redis/mailRetries.js';
 import { ConflictError, InternalError, NotFoundError, isAppError } from '@utils/errors.js';
 import { fileStorage, isOwnFile } from '@providers/files/index.js';
 import {
@@ -41,6 +46,8 @@ export type DeleteAccountArgs = {
   // false refuses with ACCOUNT_HAS_OPEN_ORDERS while the account has an order that lives on after
   // it and that the person should know of (see OpenOrderReason); a root deletes without asking
   confirmOpenOrders: boolean;
+  // the person chose to take their reviews with the account (the ratings are counted again)
+  deleteReviews?: boolean;
   log: AccountDeletionLogger;
 };
 
@@ -53,6 +60,8 @@ type ErasedAccount = {
   // how many subscriptions to the newsletter the deletion ended; the mail says so when it is not 0
   newsletterEnded: number;
   open: OpenOrder[];
+  // the chats the deletion closed: their sockets hear it after the commit
+  closedChats: { id: string; closedAt: Date | null }[];
 };
 
 const itemsOf = (order: OpenOrder): AccountDeletedItem[] =>
@@ -62,25 +71,12 @@ const itemsOf = (order: OpenOrder): AccountDeletedItem[] =>
     quantity: item.quantity,
   }));
 
-// the address a deleted account gets: on the domain of the site, so a mail that still goes to it
-// never leaves for a domain of someone else; the old address stays readable in it, cut and
-// made safe for the email format
-function deletedEmailOf(userId: number, email: string, domain: string): string {
-  const previous = email
-    .toLowerCase()
-    .replace(/@/g, '_at_')
-    .replace(/[^a-z0-9_]+/g, '_')
-    .slice(0, 32);
-
-  return `deleted+${userId}+${previous}@${domain}`;
-}
-
 // everything in the database in one transaction. A waiting order goes back to the cart through
 // the system function, then the carts are deleted; paid and shipped orders, favorites, reviews,
 // chat messages and login logs stay. The row stays too (orders keep pointing at it), emptied of
 // everything personal; the role stays, so a deleted admin is still seen as one
 async function eraseAccount(
-  { userId, systemActorId, confirmOpenOrders }: DeleteAccountArgs,
+  { userId, systemActorId, confirmOpenOrders, deleteReviews }: DeleteAccountArgs,
   domain: string,
 ): Promise<ErasedAccount> {
   return tx(
@@ -97,9 +93,12 @@ async function eraseAccount(
           publicId: string | null;
           locale: string | null;
           deletedAt: Date | null;
+          role: string;
+          blocked: boolean;
         }[]
       >`
-        select id, email, name, "publicId" as "publicId", locale, "deletedAt" as "deletedAt"
+        select id, email, name, "publicId" as "publicId", locale, "deletedAt" as "deletedAt", role,
+          "blockedAt" is not null as blocked
         from cartlify.users
         where id = ${userId}::int
         for update
@@ -108,6 +107,10 @@ async function eraseAccount(
       // a deleted account is no account: a second click would empty the row once more and mail
       // the person again
       if (!user || user.deletedAt) throw new NotFoundError('USER_NOT_FOUND');
+
+      // root has no one above: a root is removed only by the owner of the database, by hand, and
+      // the rights of the database keep the second step of a root from any other root
+      if (user.role === 'ROOT') throw new ConflictError('USER_IS_ROOT');
 
       const { open, listed } = await readOpenOrders(db, userId);
       if (listed.length && !confirmOpenOrders) {
@@ -133,7 +136,7 @@ async function eraseAccount(
 
       // open chats leave the admin queue, the messages stay; a chat closed with its account has a
       // time and no outcome (no one closed it)
-      await db.chatThread.updateMany({
+      const closedChats = await db.chatThread.updateManyAndReturn({
         where: { userId, status: 'open' },
         data: {
           status: 'closed',
@@ -142,7 +145,14 @@ async function eraseAccount(
           adminRequestedAt: null,
           adminUnreadSince: null,
         },
+        select: { id: true, closedAt: true },
       });
+
+      // the reviews go with the account when the person chose it; the triggers of the reviews count
+      // the ratings and the popularity of the products again in the same transaction
+      const reviewsDeleted = deleteReviews
+        ? (await db.review.deleteMany({ where: { userId } })).count
+        : 0;
 
       // every session ends, and the second step of the login of an admin with it (the secret, the
       // codes, the trusted browsers): the row of a deleted account stays, nothing cascades
@@ -157,37 +167,14 @@ async function eraseAccount(
         select cartlify.newsletter_end_for_account(${userId}::int) as ended
       `;
 
-      // empty the row of everything personal; the name Guest is what reviews and chats show
-      // for the account, deletedAt is what marks it deleted
       const deletedAt = new Date();
       await db.user.update({
         where: { id: userId },
-        data: {
-          email: deletedEmailOf(userId, user.email, domain),
-          passwordHash: null,
-          authProvider: 'LOCAL',
-          providerSub: null,
-          isVerified: false,
-          deletedAt,
-          name: DELETED_USER_NAME,
-          avatarUrl: null,
-          publicId: null,
-          locale: null,
-          phone: null,
-        },
+        data: deletedAccountRow(userId, domain, deletedAt, user),
         select: { id: true },
       });
 
-      // the lines of the account log take the email the account has now; the rest of the log stays
-      // as it is
-      await db.$executeRaw`select cartlify.anonymize_account_log(${userId}::int)`;
-      // the avatar, the words of its reviews taken down and the notes on its chats in the admin log;
-      // the lines of its orders and statements follow the terms of the privacy policy
-      await db.$executeRaw`select cartlify.anonymize_admin_audit_person(${userId}::int)`;
-
-      // a text an admin searched in a list that found the account may be its email or phone: it goes
-      // from the access log, who saw the account stays
-      await db.$executeRaw`select cartlify.anonymize_person_access_search(${userId}::int)`;
+      await anonymizeJournalsOf(db, userId);
 
       // the heaviest step of root keeps a line in the admin log, with nothing of the person in
       // it; the user who deletes their own account is no admin and writes none
@@ -199,7 +186,12 @@ async function eraseAccount(
           entityId: userId,
           action: 'OTHER',
           event: 'user.delete',
-          changes: [{ field: 'deletedAt', old: null, new: deletedAt.toISOString() }],
+          changes: [
+            { field: 'deletedAt', old: null, new: deletedAt.toISOString() },
+            ...(reviewsDeleted > 0
+              ? [{ field: 'reviewsDeleted', old: null, new: reviewsDeleted }]
+              : []),
+          ],
         });
       }
 
@@ -210,6 +202,7 @@ async function eraseAccount(
         locale: user.locale,
         newsletterEnded: ended,
         open,
+        closedChats,
       };
     },
     {
@@ -220,6 +213,47 @@ async function eraseAccount(
   );
 }
 
+// the row of a deleted account, empty of everything personal: the name Guest is what reviews and
+// chats show for the account, deletedAt is what marks it deleted. The words of root about the person
+// go; a blocked account keeps that it was blocked, why (a reason of the list) and the keyed hash of
+// its address, so that the address opens no new account (the term of the privacy policy empties the
+// hash)
+function deletedAccountRow(
+  userId: number,
+  domain: string,
+  deletedAt: Date,
+  user: { email: string; blocked: boolean },
+): Prisma.UserUpdateInput {
+  return {
+    email: deletedEmailOf(userId, domain),
+    passwordHash: null,
+    authProvider: 'LOCAL',
+    providerSub: null,
+    isVerified: false,
+    deletedAt,
+    name: DELETED_USER_NAME,
+    avatarUrl: null,
+    publicId: null,
+    locale: null,
+    phone: null,
+    pendingEmail: null,
+    previousEmail: null,
+    blockNote: null,
+    ...(user.blocked ? { blockedEmailHash: blockedEmailHashOf(user.email) } : {}),
+  };
+}
+
+// what the journals keep of a deleted account: the lines of the account log take the email the
+// account has now (the rest of the log stays as it is); the avatar, the words of its reviews taken
+// down and the notes on its chats in the admin log (the lines of its orders and statements follow
+// the terms of the privacy policy); a text an admin searched in a list that found the account may be
+// its email or phone: it goes from the access log, who saw the account stays
+async function anonymizeJournalsOf(db: Prisma.TransactionClient, userId: number): Promise<void> {
+  await db.$executeRaw`select cartlify.anonymize_account_log(${userId}::int)`;
+  await db.$executeRaw`select cartlify.anonymize_admin_audit_person(${userId}::int)`;
+  await db.$executeRaw`select cartlify.anonymize_person_access_search(${userId}::int)`;
+}
+
 // the payment page of a cancelled order is closed by the provider that opened it, and its answer
 // tells what happened to the money. Nothing here can undo the deletion: a failure is logged and
 // the payment is unknown
@@ -227,21 +261,21 @@ export async function closeCheckoutOf(
   orderId: number,
   log: AccountDeletionLogger,
 ): Promise<CancelledOrderPayment> {
-  // the link from the order to its payment page lives in redis
-  if (!isRedisReady()) return 'unknown';
-
   try {
-    // the reservation timer has nothing to release any more
-    await cancelOrderReservationExpiry(orderId);
+    // the reservation timer has nothing to release any more; it lives in Redis, and Redis not
+    // there must not leave the page open: a leftover timer touches only a waiting order
+    if (isRedisReady()) await cancelOrderReservationExpiry(orderId).catch(() => undefined);
 
-    // no page was opened for the order, or redis lost the link: nothing can be said for sure
+    // the link of the page: Redis keeps it, and the order beside it. No page was opened for the
+    // order, or both lost the link: nothing can be said for sure
     const page = await getOrderPaymentPageLink(orderId);
     if (!page) return 'unknown';
 
     const closed = await getPaymentProvider(page.provider).closePaymentPage(page.pageId);
 
     if (closed.state === 'closed') {
-      await deleteOrderPaymentPageLink(orderId);
+      // the page is closed whatever becomes of its link
+      await deleteOrderPaymentPageLink(orderId).catch(() => undefined);
       return 'not_taken';
     }
 
@@ -289,6 +323,18 @@ export async function deleteAccount(args: DeleteAccountArgs): Promise<void> {
 
   const { log, userId } = args;
 
+  // the sockets of the chats that closed with the account hear it, as at any close of a chat: an
+  // admin in the chat stops writing into it
+  for (const chat of erased.closedChats) {
+    chatWsBroadcaster.broadcastToThread(chat.id, {
+      type: 'thread:closed',
+      payload: { threadId: chat.id, closedAt: chat.closedAt },
+    });
+    chatWsConnectionManager.removeThread(chat.id);
+  }
+  // the chat sockets of the account close: a deleted admin hears no chat of a customer any more
+  chatWsConnectionManager.closeActor(userId, 'SESSION_CLOSED');
+
   const cancelled: AccountDeletedCancelled[] = [];
   for (const order of erased.open) {
     if (order.status !== 'waiting') continue;
@@ -321,6 +367,17 @@ export async function deleteAccount(args: DeleteAccountArgs): Promise<void> {
       log.error({ err, userId }, 'avatar of a deleted account was not removed');
     }
   }
+
+  // the mails of the account that wait for another try go with it (they carry its address and its
+  // name); the mail that tells it is deleted is the only one left (decision 3 of the fourth check).
+  // Without Redis they stay: the mails of the account read it again before a try and are not sent
+  // to a deleted one (moneyMailRetries.helper.ts), the log tells it
+  if (!isRedisReady()) {
+    log.error({ userId }, 'the queued mails of a deleted account were not taken off: no redis');
+  }
+  await forgetMailsOfAccount(userId).catch((err: unknown) =>
+    log.error({ err, userId }, 'the queued mails of a deleted account were not taken off'),
+  );
 
   await sendAccountDeletedEmail(
     {

@@ -311,6 +311,9 @@ export const fiskalyReceiptProvider: ReceiptProvider = {
   // a taxpayer of Spain; the invoice is the receipt, registered when it is made (at the payment)
   sellerCountries: () => ['ES'],
   fixedMoment: () => 'payment',
+  // every receipt is a simplified invoice, which in Spain goes up to 3000 for a retail sale
+  // (RD 1619/2012, art. 4); a larger one needs the tax number of the buyer, which the shop never asks
+  simplifiedLimit: () => 3000,
   issue,
   status,
 };

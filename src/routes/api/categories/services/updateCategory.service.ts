@@ -1,8 +1,8 @@
 import { Prisma } from '@prisma/client';
-import { getPgMessage, prisma } from '@db/client.js';
+import { getPgMessage, tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
-import { asTexts, mergeTexts } from '@helpers/texts.js';
+import { asTexts, mergeTexts, sameTexts } from '@helpers/texts.js';
 import { parseWithdrawalRule } from '@helpers/withdrawal.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 
@@ -66,7 +66,7 @@ export async function updateCategory({
   }
 
   try {
-    const updated = await prisma.$transaction(async (tx) => {
+    const updated = await tx(async (tx) => {
       // set db session context for rls policies
       await setUserContext(tx, { userId: actorId, role: actorRole });
 
@@ -103,9 +103,12 @@ export async function updateCategory({
         ...(withdrawalNorm !== undefined ? { withdrawal: withdrawalNorm } : {}),
       };
 
-      // the rules the products of the branch have before the change, to say how many it moved
+      // the rules the products of the branch have before the change, to say how many it moved: a
+      // rule sent, or another parent, whose rules the branch inherits now
       const rulesBefore =
-        withdrawalNorm !== undefined ? await withdrawalsOfBranch(tx, categoryIdRaw) : null;
+        withdrawalNorm !== undefined || parentId !== undefined
+          ? await withdrawalsOfBranch(tx, categoryIdRaw)
+          : null;
 
       const after = await tx.category.update({
         where: { id: categoryIdRaw },
@@ -126,7 +129,8 @@ export async function updateCategory({
       // build diff list only for fields present in input
       const changes: AuditChange[] = [];
 
-      if (name !== undefined && before.name !== after.name) {
+      // the texts are objects of two reads: the same texts are no change
+      if (name !== undefined && !sameTexts(asTexts(before.name), asTexts(after.name))) {
         changes.push({ field: 'name', old: before.name, new: after.name });
       }
 
@@ -134,7 +138,10 @@ export async function updateCategory({
         changes.push({ field: 'slug', old: before.slug, new: after.slug });
       }
 
-      if (description !== undefined && before.description !== after.description) {
+      if (
+        description !== undefined &&
+        !sameTexts(asTexts(before.description), asTexts(after.description))
+      ) {
         changes.push({ field: 'description', old: before.description, new: after.description });
       }
 
@@ -153,6 +160,12 @@ export async function updateCategory({
         affectedProducts = [...rulesAfter].filter(
           ([id, rule]) => rulesBefore.get(id) !== rule,
         ).length;
+      }
+
+      // the line says it too: how many products the change took to another rule (none moved is no
+      // field of the line, the answer says 0)
+      if (changes.length && affectedProducts) {
+        changes.push({ field: 'affectedProducts', old: null, new: affectedProducts });
       }
 
       // write admin audit log when something actually changed

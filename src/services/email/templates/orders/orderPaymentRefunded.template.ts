@@ -10,6 +10,7 @@ export type PaymentRefundReason =
   | 'OUT_OF_STOCK'
   | 'ALREADY_PAID_OTHER_PAYMENT'
   | 'AMOUNT_MISMATCH'
+  | 'ITEMS_CHANGED'
   | 'ORDER_NOT_PAYABLE'
   | 'ORDER_NOT_FOUND';
 

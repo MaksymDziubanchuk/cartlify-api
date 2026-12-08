@@ -69,7 +69,7 @@ const newUser = async (
 
 // an admin root allowed to run the newsletters
 const newManager = async (opts: { numbers?: boolean } = {}) => {
-  const admin = await newUser({ role: 'ADMIN' }, opts);
+  const admin = await newUser({ role: 'ADMIN', money: false }, opts);
   await giveNewsletterRight(root.id, admin.id);
   return admin;
 };
@@ -79,7 +79,7 @@ beforeAll(async () => {
   csrf = await getCsrf(app);
   api = campaignApi(app, csrf);
   root = await newUser({ role: 'ROOT' });
-  plainAdmin = await newUser({ role: 'ADMIN' });
+  plainAdmin = await newUser({ role: 'ADMIN', money: false });
   buyer = await newUser();
 });
 
@@ -217,13 +217,23 @@ describe('who sees the alerts of the newsletters', () => {
 
     expect(kinds.slice(kinds.indexOf(KINDS[0]))).toEqual([
       ...KINDS,
+      'late_refunds',
+      'late_refunds_in_transit',
+      'late_refunds_failed',
+      'return_refunds_in_transit',
+      'return_refunds_failed',
       'hand_refunds_in_transit',
       'hand_refunds_failed',
       'compensation_refunds_in_transit',
       'compensation_refunds_failed',
+      'dispute_refunds_in_transit',
       'dispute_refunds_failed',
+      'disputes_to_answer',
+      'disputes_lost',
+      'payment_fees_foreign',
       'bank_money_to_decide',
       'returns_money_short',
+      'returns_money_to_send',
       'hand_refunds_to_explain',
       'hand_refunds_to_decide',
       'fraud_warnings',
@@ -232,10 +242,12 @@ describe('who sees the alerts of the newsletters', () => {
       'receipts_not_issued',
       'receipts_refused',
       'admin_actions',
+      'shop_mails_bouncing',
       'tax_threshold_near',
       'tax_threshold_passed',
       'tax_threshold_dropped',
       'tax_sales_stopped',
+      'tax_vat_change_pending',
       'tax_parcel_limit_refusals',
       'tax_rate_soon',
       'tax_threshold_period_ended',
@@ -330,7 +342,7 @@ describe('who sees the alerts of the newsletters', () => {
   });
 
   it('starts showing the kinds to an admin the moment root allows the admin, in the session that is open', async () => {
-    const admin = await newUser({ role: 'ADMIN' });
+    const admin = await newUser({ role: 'ADMIN', money: false });
     expect(await kindsOf(admin)).not.toContain(KINDS[0]);
 
     await giveNewsletterRight(root.id, admin.id);

@@ -7,6 +7,9 @@ import type {
   AdminAlertDismissalParamsDto,
   AdminAlertKindParamsDto,
   AdminAlertSubscriptionDto,
+  AdminAlertSubscriptionsDto,
+  AdminAlertMailBodyDto,
+  AdminAlertDigestDto,
   AdminAlertThresholdBodyDto,
   AdminAlertSeenDto,
   GetAdminAlertsQueryDto,
@@ -51,6 +54,8 @@ import type {
   GetAdminStatsResponseDto,
   GetAdminStockBatchesResponseDto,
   GetAdminStockMovementsResponseDto,
+  AdminStockBatchParamsDto,
+  AdminStockBatchCorrectBodyDto,
 } from 'types/dto/admin.dto.js';
 import { BadRequestError, UnauthorizedError } from '@utils/errors.js';
 import { isDbYear } from '@helpers/dbDate.js';
@@ -297,6 +302,26 @@ const getStockBatches: ControllerRouter<
   return reply.code(200).send(result);
 };
 
+// root corrects a batch written wrong at its delivery
+const patchStockBatch: ControllerRouter<
+  AdminStockBatchParamsDto,
+  AdminStockBatchCorrectBodyDto,
+  {},
+  GetAdminStockBatchesResponseDto
+> = async (req, reply) => {
+  if (!req.user) throw new UnauthorizedError('LOGIN_REQUIRED');
+
+  const result = await adminServices.correctStockBatch({
+    actorId: req.user.id,
+    actorRole: req.user.role,
+    batchId: Number(req.params.batchId),
+    unitCost: req.body.unitCost,
+    expiresAt: req.body.expiresAt,
+    note: req.body.note,
+  });
+  return reply.code(200).send(result);
+};
+
 // the steps of the stock in one journal, a page at a time
 const getStockMovements: ControllerRouter<
   {},
@@ -530,17 +555,16 @@ const getAlerts: ControllerRouter<
     {
       subscribed: req.query.subscribed === true,
       kinds: req.query.kinds === undefined ? undefined : req.query.kinds.split(','),
+      groups: req.query.group === undefined ? undefined : req.query.group.split(','),
     },
   );
   return reply.code(200).send(result);
 };
 
-const getAlertSubscriptions: ControllerRouter<
-  {},
-  {},
-  {},
-  { items: AdminAlertSubscriptionDto[] }
-> = async (req, reply) => {
+const getAlertSubscriptions: ControllerRouter<{}, {}, {}, AdminAlertSubscriptionsDto> = async (
+  req,
+  reply,
+) => {
   if (!req.user) throw new UnauthorizedError('LOGIN_REQUIRED');
 
   const result = await adminServices.getAlertSubscriptions({
@@ -582,6 +606,39 @@ const putAlertThreshold: ControllerRouter<
     kind: req.params.kind,
     value: req.body.value,
     window: req.body.window ?? null,
+  });
+  return reply.code(200).send(result);
+};
+
+// the mails of a kind of alerts for the actor
+const putAlertMail: ControllerRouter<
+  AdminAlertKindParamsDto,
+  AdminAlertMailBodyDto,
+  {},
+  AdminAlertSubscriptionDto
+> = async (req, reply) => {
+  if (!req.user) throw new UnauthorizedError('LOGIN_REQUIRED');
+
+  const result = await adminServices.setAlertMail({
+    actorId: req.user.id,
+    actorRole: req.user.role,
+    kind: req.params.kind,
+    mail: req.body.mail,
+  });
+  return reply.code(200).send(result);
+};
+
+// the hours of the digest of the alerts of the actor
+const putAlertDigest: ControllerRouter<{}, AdminAlertDigestDto, {}, AdminAlertDigestDto> = async (
+  req,
+  reply,
+) => {
+  if (!req.user) throw new UnauthorizedError('LOGIN_REQUIRED');
+
+  const result = await adminServices.setAlertDigest({
+    actorId: req.user.id,
+    actorRole: req.user.role,
+    hours: req.body.hours,
   });
   return reply.code(200).send(result);
 };
@@ -660,6 +717,7 @@ export const adminController = {
   getAccountingTimeline,
   getVatReport,
   getStockBatches,
+  patchStockBatch,
   getStockMovements,
   getAuditLog,
   getStockLog,
@@ -678,6 +736,8 @@ export const adminController = {
   putAlertSubscription: alertSubscription(true),
   deleteAlertSubscription: alertSubscription(false),
   putAlertThreshold,
+  putAlertMail,
+  putAlertDigest,
   putAlertSeen,
   deleteAlertThreshold,
   getAlertDismissals,

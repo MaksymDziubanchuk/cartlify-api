@@ -2,7 +2,7 @@ import { BadRequestError, ForbiddenError } from '@utils/errors.js';
 
 import { isAdminCallOffered } from './adminCall.helper.js';
 import { readChatHistoryPage } from './chatHistory.helper.js';
-import { customerThreadOf } from './chatSupport.helper.js';
+import { customerMessageOf, customerThreadOf } from './chatSupport.helper.js';
 
 import type { ChatThread, Prisma } from '@prisma/client';
 import type { CurrentChatDto, CurrentChatResponseDto } from 'types/dto/chats.dto.js';
@@ -54,7 +54,7 @@ export async function currentChatOf(
   return {
     thread: customerThreadOf(thread),
     adminCallAvailable,
-    messages,
+    messages: messages.map(customerMessageOf),
     nextCursor,
     ws: {
       // the language of this request goes on to the socket, which cannot be sent a header

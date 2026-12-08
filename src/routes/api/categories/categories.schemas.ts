@@ -48,6 +48,7 @@ const updateCategoryBodyExample = {
 
 const deleteCategoryResponseExample = {
   message: 'Category deleted successfully.',
+  affectedProducts: 0,
 };
 
 // Schema for category listing
@@ -208,7 +209,9 @@ const patchCategorySchema = {
     'goes from the top down, so a category never goes inside its own branch (409 ' +
     'CATEGORY_PARENT_CYCLE), and the children of a new parent category come to it one PATCH each. ' +
     'A new `withdrawal` (null gives it up) changes the rule of the products that follow the ' +
-    'category, and the answer says how many took another rule (`affectedProducts`).',
+    'category, and the answer says how many took another rule (`affectedProducts`); a move to ' +
+    'another parent counts them too. The line of the journal of the admins names the number when ' +
+    'it is not 0 (`affectedProducts`).',
 
   params: {
     $ref: 'categoriesUpdateParamsSchema#',
@@ -280,7 +283,9 @@ const deleteCategorySchema = {
   description:
     'Deletes a category by category id. This operation is restricted to privileged users. ' +
     'Its direct children go to its parent, or to the top for a top category, with their ' +
-    'branches; each move goes to the journal of the admins. A category with products stays.',
+    'branches; each move goes to the journal of the admins. A category with products stays. ' +
+    '`affectedProducts`: the products of those branches whose rule of withdrawal changed; the ' +
+    'line of the deletion in the journal of the admins names the number when it is not 0.',
 
   params: {
     $ref: 'categoriesDeleteParamsSchema#',

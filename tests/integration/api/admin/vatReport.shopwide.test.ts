@@ -14,6 +14,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { setUserContext } from '@db/dbContext.service.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 
 // The report of the tax for the declarations (GET /api/admin/reports/vat, docs/taxes.md): the tax of
 // the money of a period from the money journal, by the rule, the country and the rate: the sales,
@@ -73,6 +74,8 @@ beforeAll(async () => {
   app = await startApp();
   root = await createUser({ role: 'ROOT' });
   admin = await createUser({ role: 'ADMIN' });
+  // the money of the shop is for an admin root allowed to handle the money (decision 21)
+  await giveMoneyRight(root.id, admin.id);
   buyer = await createUser();
   product = await createProduct({ price: 10, stock: 40 });
 

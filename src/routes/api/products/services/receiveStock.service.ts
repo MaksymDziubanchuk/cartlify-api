@@ -7,7 +7,7 @@ import { writeStockOperationAuditLog } from '@db/adminAudit.helper.js';
 import { expiredUnitsOf } from '@db/expiredStock.helper.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import { decimalToNumber } from '@helpers/safeNormalizer.js';
-import { InternalError, ResourceBusyError, isAppError } from '@utils/errors.js';
+import { ConflictError, InternalError, ResourceBusyError, isAppError } from '@utils/errors.js';
 
 import {
   deliverySteps,
@@ -32,20 +32,30 @@ import type {
 // (cartlify.receive_variant_batch, db/05): the stock of the variant grows by it and the stock log
 // keeps a line for it with the delivery, the batch, the supplier, the invoice and the note, in the
 // name of the admin. The admin log keeps one line for the whole delivery, with the same id of the
-// delivery. A variant taken out of sale takes in nothing
+// delivery; the client may give that id itself, and a delivery of an id taken in before is
+// refused (stock_marks). A variant taken out of sale takes in nothing
 export async function receiveStock(dto: ReceiveStockDto): Promise<ReceiveStockResponseDto> {
   const { actorId, actorRole } = dto;
   assertAdminActor(actorId, actorRole);
 
   const delivery = normalizeDeliveryInput(dto);
   const items: DeliveryItem[] = await withVariantIds(delivery.items, dto, { deleted: false });
-  const deliveryId = randomUUID();
+  const deliveryId = dto.deliveryId?.toLowerCase() ?? randomUUID();
 
   try {
     return await tx(
       async (db) => {
         await setUserContext(db, { userId: actorId, role: actorRole });
         await db.$executeRawUnsafe(`SET LOCAL lock_timeout = '1500ms'`);
+
+        // each delivery takes the mark of its id, the one the server gives too: a repeat of the
+        // request the client named (an answer lost on the way), or an id copied from an earlier
+        // answer, finds it and does nothing; two at once wait for each other on the mark, the second
+        // sees it once the first commits
+        const [mark] = await db.$queryRaw<{ taken: boolean }[]>`
+          select cartlify.mark_stock_request('delivery', ${deliveryId}::uuid) as taken
+        `;
+        if (!mark?.taken) throw new ConflictError('STOCK_DELIVERY_REPEATED', { deliveryId });
 
         // the rows of the variants are locked by the id of the variant, in every request
         const batchIds: number[] = [];

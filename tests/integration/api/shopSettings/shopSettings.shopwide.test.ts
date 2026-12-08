@@ -258,6 +258,12 @@ describe('PUT /api/root/shop-settings', () => {
       null,
     ],
     [
+      'a sender in a special territory (the Canary Islands)',
+      { deliverySender: { ...SENDER, country: 'ES', postalCode: '35001' } },
+      'DELIVERY_REGION_NOT_SERVED',
+      { country: 'ES', postalCode: '35001' },
+    ],
+    [
       'a sender with a phone not in the international form',
       { deliverySender: { ...SENDER, phone: '0960000000' } },
       'VALIDATION_ERROR',

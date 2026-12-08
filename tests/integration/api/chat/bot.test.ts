@@ -35,7 +35,15 @@ import {
   stopModel,
   type ModelCall,
 } from '../../../helpers/openai.js';
-import { deliveryBody, placeOrder } from '../../../helpers/orders.js';
+import {
+  deliverByHand,
+  deliveryBody,
+  parcelsSeenBy,
+  placeOrder,
+  recordSend,
+  seenStatusOf,
+  stepParcel,
+} from '../../../helpers/orders.js';
 import { placePaidOrder } from '../../../helpers/payments.js';
 import { cancelAndRefund } from '../../../helpers/returns.js';
 
@@ -437,8 +445,9 @@ describe('what the bot knows of the customer', () => {
     const user = { id: chat.userId!, role: 'USER' as const, email: '', password: '' };
 
     const orderIds: number[] = [];
+    // a buyer has at most three orders waiting for their payment (LIMIT_WAITING_ORDERS_PER_USER)
     for (let i = 0; i < 6; i += 1)
-      orderIds.push(await placeOrder(app, csrf, user, product, 'waiting'));
+      orderIds.push(await placeOrder(app, csrf, user, product, i < 3 ? 'paid' : 'waiting'));
     const cart = await placeOrder(app, csrf, user, product, 'cart');
 
     const other = await createUser();
@@ -457,17 +466,30 @@ describe('what the bot knows of the customer', () => {
     expect(listed).not.toContain(otherOrder);
   });
 
-  // an admin moves the order of the customer the way the desk does
-  async function adminMoves(orderId: number, payload: Record<string, unknown>) {
+  // an admin works the order of the customer the way the desk does: records its send, marks its
+  // parcel delivered and takes that back (the order follows its parcels), makes a pickup ready
+  async function adminMoves(
+    orderId: number,
+    step: 'send' | 'deliver' | 'deliver_back' | 'ready',
+    shipments?: Record<string, unknown>[],
+  ) {
     const csrf = await getCsrf(app);
     const admin = await createUser({ role: 'ADMIN' });
     userIds.push(admin.id);
-    const res = await app.inject({
-      method: 'PATCH',
-      url: `/api/orders/${orderId}/status`,
-      headers: withCsrf(csrf, accessCookie(admin)),
-      payload,
-    });
+    const parcel = async () => (await parcelsSeenBy(app, admin, orderId))[0]!.id;
+    const res =
+      step === 'send'
+        ? await recordSend(app, csrf, admin, orderId, shipments)
+        : step === 'deliver'
+          ? await deliverByHand(app, csrf, admin, orderId)
+          : step === 'deliver_back'
+            ? await stepParcel(app, csrf, admin, orderId, await parcel(), 'sent')
+            : await app.inject({
+                method: 'PATCH',
+                url: `/api/orders/${orderId}/status`,
+                headers: withCsrf(csrf, accessCookie(admin)),
+                payload: { from: await seenStatusOf(orderId), status: 'shipped' },
+              });
     expect(res.statusCode).toBe(200);
   }
 
@@ -522,16 +544,13 @@ describe('what the bot knows of the customer', () => {
 
   it('tells the model the carrier and the number an admin wrote when the order was sent', async () => {
     const { chat, orderId } = await customerWithOrder('paid');
-    await adminMoves(orderId, {
-      status: 'shipped',
-      shipments: [
-        {
-          carrier: 'DHL',
-          trackingNumber: 'JD0146',
-          trackingUrl: 'https://dhl.example.com/JD0146',
-        },
-      ],
-    });
+    await adminMoves(orderId, 'send', [
+      {
+        carrier: 'DHL',
+        trackingNumber: 'JD0146',
+        trackingUrl: 'https://dhl.example.com/JD0146',
+      },
+    ]);
     const calls = answerAsModel();
 
     await ask(chat, 'Where is my order now?');
@@ -547,7 +566,7 @@ describe('what the bot knows of the customer', () => {
   it('tells the model a pickup is ready to collect, not on its way', async () => {
     const { address: _address, ...person } = deliveryBody;
     const { chat, orderId } = await customerWithOrder('paid', { ...person, method: 'pickup' });
-    await adminMoves(orderId, { status: 'shipped' });
+    await adminMoves(orderId, 'ready');
     const calls = answerAsModel();
 
     await ask(chat, 'Can I come for my order?');
@@ -558,31 +577,24 @@ describe('what the bot knows of the customer', () => {
     expect(ordersMessageOf(calls[0]!)).toContain('delivery: pickup at the shop');
   });
 
-  // an order with a send or a step taken back: the bot says nothing and hands it to an admin
+  // an order with a step taken back: the bot says nothing and hands it to an admin
   it.each([
-    [
-      'a send taken back',
-      async (orderId: number) => {
-        await adminMoves(orderId, { status: 'shipped', shipments: [{ carrier: 'DHL' }] });
-        await adminMoves(orderId, { status: 'paid', keepShippingCost: false });
-      },
-    ],
     [
       // no send is taken back here, the order only lost a step: the order keeps the time of it
       'a delivery taken back',
       async (orderId: number) => {
-        await adminMoves(orderId, { status: 'shipped', shipments: [{ carrier: 'DHL' }] });
-        await adminMoves(orderId, { status: 'delivered' });
-        await adminMoves(orderId, { status: 'shipped' });
+        await adminMoves(orderId, 'send', [{ carrier: 'DHL' }]);
+        await adminMoves(orderId, 'deliver');
+        await adminMoves(orderId, 'deliver_back');
       },
     ],
     [
       // the lines of the journal of the admins go after its term: the order still knows the step
       'a delivery taken back whose lines of the journal are gone',
       async (orderId: number) => {
-        await adminMoves(orderId, { status: 'shipped', shipments: [{ carrier: 'DHL' }] });
-        await adminMoves(orderId, { status: 'delivered' });
-        await adminMoves(orderId, { status: 'shipped' });
+        await adminMoves(orderId, 'send', [{ carrier: 'DHL' }]);
+        await adminMoves(orderId, 'deliver');
+        await adminMoves(orderId, 'deliver_back');
         await inOwnerTx(
           (db) =>
             db.rows(

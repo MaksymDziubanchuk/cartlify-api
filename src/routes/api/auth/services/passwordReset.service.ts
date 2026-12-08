@@ -1,5 +1,5 @@
 import type { AuthProvider } from '@prisma/client';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 
 import { AppError, BadRequestError, InternalError, isAppError } from '@utils/errors.js';
 
@@ -21,6 +21,7 @@ import type { PasswordForgotDto, PasswordResetDto } from 'types/dto/auth.dto.js'
 import type { MessageResponseDto } from 'types/common.js';
 import type { Role } from 'types/user.js';
 import { insertAccountLog } from './helpers/accountLog.helper.js';
+import { chatWsConnectionManager } from '@routes/api/chat/ws/chatWs.connectionManager.js';
 
 // password reset request flow
 // create reset token row
@@ -48,7 +49,7 @@ export async function passwordForgot(
   let sendJob: ResetMailJob | null = null;
 
   try {
-    const res = await prisma.$transaction(async (tx) => {
+    const res = await tx(async (tx) => {
       await setAdminContext(tx);
 
       // load user by email
@@ -63,6 +64,7 @@ export async function passwordForgot(
       select id, email, "authProvider" as "authProvider", locale
       from cartlify.users
       where email = ${cleanEmail}
+        and "deletedAt" is null
       limit 1
     `;
 
@@ -71,11 +73,8 @@ export async function passwordForgot(
 
       const u = rows[0];
 
-      // skip non-local accounts
-      if (u.authProvider !== 'LOCAL') {
-        return genericOk;
-      }
-
+      // an account of a provider of accounts gets the link too: it sets its first password by it
+      // (decision 16 of the check of the logic), the link proves the mailbox
       // the newest link is the one the person waits for: the links mailed before are closed, an
       // old one lying in a mailbox would be a way in
       await tx.userToken.updateMany({
@@ -138,7 +137,7 @@ export async function passwordForgot(
 }
 
 // password reset flow
-// consume reset token once
+// consume reset token once, confirming the email
 // rotate password and revoke sessions
 export async function passwordReset({
   token,
@@ -159,22 +158,16 @@ export async function passwordReset({
   const tokenHash = hashToken(cleanToken);
   const now = new Date();
   try {
-    return await prisma.$transaction(async (tx) => {
+    const done = await tx(async (tx) => {
       await setAdminContext(tx);
 
-      // consume valid reset token
-      const consumed = await tx.$queryRaw<{ userId: number }[]>`
-      update cartlify.user_tokens ut
-      set "usedAt" = ${now}
-      where ut.type = 'RESET_PASSWORD'::cartlify."UserTokenType"
-        and ut."usedAt" is null
-        and ut."expiresAt" > now()
-        and ut.token = ${tokenHash}
-      returning ut."userId" as "userId"
-    `;
+      // take the link: it closes, and the email of its account is confirmed with it (the link came
+      // to that mailbox)
+      const taken = await tx.$queryRaw<{ userId: number | null }[]>`
+        select cartlify.auth_take_reset_link(${tokenHash}::text) as "userId"
+      `;
 
-      // require consumed token row
-      const userId = consumed[0]?.userId;
+      const userId = taken[0]?.userId;
       if (!userId) throw new BadRequestError('RESET_TOKEN_INVALID_OR_EXPIRED');
 
       // load user role and switch into owner context
@@ -210,8 +203,13 @@ export async function passwordReset({
         data: { usedAt: now },
       });
 
-      return { message: 'Password reset successful' };
+      return { userId, message: 'Password reset successful' as const };
     });
+
+    // after the commit: the chat sockets of the person close with the sessions
+    chatWsConnectionManager.closeActor(done.userId, 'SESSION_CLOSED');
+
+    return { message: done.message };
   } catch (err) {
     if (isAppError(err)) throw err;
 

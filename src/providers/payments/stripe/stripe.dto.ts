@@ -30,7 +30,8 @@ export type StripeWebhookSkip =
   | 'NOT_AN_ORDER'
   | 'OBJECT_INVALID'
   | 'REFUNDED'
-  | 'UNKNOWN_REFUND';
+  | 'UNKNOWN_REFUND'
+  | 'DISPUTE_STATE_UNKNOWN';
 
 export interface StripeWebhookResponseDto {
   received: true;

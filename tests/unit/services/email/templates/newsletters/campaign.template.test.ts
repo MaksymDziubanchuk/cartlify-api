@@ -1307,9 +1307,9 @@ describe('the address of the shop', () => {
       unsubscribeUrl: UNSUBSCRIBE,
     });
 
-    // the address of the frontend in the tests, when none is set
+    // the address of the frontend of the unit tests (tests/setup/isolateEnv.ts)
     expect(hrefs(out.html)).toContain(
-      'http://localhost:3000/sale?utm_source=newsletter&utm_campaign=41',
+      'https://shop.example.com/sale?utm_source=newsletter&utm_campaign=41',
     );
   });
 

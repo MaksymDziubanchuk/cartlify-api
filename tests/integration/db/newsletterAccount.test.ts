@@ -1088,7 +1088,7 @@ describe('the export of an account that was deleted', () => {
     await db.rows(
       `update cartlify.users set email = $2, "deletedAt" = now() at time zone 'utc' where id = $1`,
       user.id,
-      `deleted+${user.id}+${user.email}`.toLowerCase(),
+      `deleted+${user.id}@shop.example.com`,
     );
   }
 

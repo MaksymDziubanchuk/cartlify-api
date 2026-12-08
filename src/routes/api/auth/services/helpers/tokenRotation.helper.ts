@@ -7,6 +7,7 @@ import { createPlaceholder } from '@helpers/placeholder.js';
 import { hashToken, verifyTokenHash } from '@helpers/tokenHash.js';
 import { signRefreshToken, signAccessToken, verifyRefreshToken } from '@utils/jwt.js';
 import { insertAccountLog } from './accountLog.helper.js';
+import { getPgMessage } from '@db/client.js';
 
 export type Tx = Prisma.TransactionClient;
 
@@ -21,6 +22,9 @@ export type RefreshTokenRow = {
   revokedAt: Date | null;
   sessionId: string | null;
   userAgent: string | null;
+  // the wrong codes of the second step typed in the session, and their pause (twoFactorProof.helper.ts)
+  failedCodes: number;
+  codesPausedUntil: Date | null;
 };
 
 // the browser a session is shown with, as long as a header of a browser may sensibly be
@@ -30,7 +34,10 @@ export const sessionUserAgent = (userAgent: string | undefined): string | null =
   userAgent?.trim().slice(0, USER_AGENT_MAX_LENGTH) || null;
 
 // fetch refresh token row
+// two renewals of one token at once (two tabs of one browser) go one after the other: the second
+// finds the token used by the first
 export async function getRefreshTokenRow(tx: Tx, jwtId: number): Promise<RefreshTokenRow | null> {
+  await tx.$queryRaw`select 1 from cartlify.user_tokens where id = ${jwtId} for update`;
   return tx.userToken.findUnique({
     where: { id: jwtId },
     select: {
@@ -43,6 +50,8 @@ export async function getRefreshTokenRow(tx: Tx, jwtId: number): Promise<Refresh
       revokedAt: true,
       sessionId: true,
       userAgent: true,
+      failedCodes: true,
+      codesPausedUntil: true,
     },
   });
 }
@@ -109,23 +118,38 @@ export function calcFixedDeadlineMaxAgeSec(expiresAt: Date, now: Date): number {
 // placeholder first, hash later
 export async function createRefreshRowFixedDeadline(
   tx: Tx,
-  args: { userId: number; expiresAt: Date; sessionId: string; userAgent: string | null },
+  args: {
+    userId: number;
+    expiresAt: Date;
+    sessionId: string;
+    userAgent: string | null;
+    // the count of the wrong codes of the session goes on with it
+    codes: { failedCodes: number; codesPausedUntil: Date | null };
+  },
 ): Promise<number> {
-  const { userId, expiresAt, sessionId, userAgent } = args;
+  const { userId, expiresAt, sessionId, userAgent, codes } = args;
 
   const placeholder = createPlaceholder(32, 'hex');
 
-  const created = await tx.userToken.create({
-    data: {
-      userId,
-      type: 'REFRESH_TOKEN',
-      token: placeholder,
-      expiresAt,
-      sessionId,
-      userAgent,
-    },
-    select: { id: true },
-  });
+  // the database opens no session of a blocked account (decision 17 of the check of the logic)
+  const created = await tx.userToken
+    .create({
+      data: {
+        userId,
+        type: 'REFRESH_TOKEN',
+        token: placeholder,
+        expiresAt,
+        sessionId,
+        userAgent,
+        failedCodes: codes.failedCodes,
+        codesPausedUntil: codes.codesPausedUntil,
+      },
+      select: { id: true },
+    })
+    .catch((err: unknown) => {
+      if (getPgMessage(err) === 'ACCOUNT_BLOCKED') throw new ForbiddenError('ACCOUNT_BLOCKED');
+      throw err;
+    });
 
   const newJwtId = created?.id;
   if (!newJwtId) throw new InternalError({ reason: 'REFRESH_TOKEN_ROW_CREATE_FAILED' });
@@ -165,6 +189,13 @@ export function assertRefreshRowBasicsOrThrow(
 // cookie of a session the reset of the password closed must not end the new one on the laptop.
 // A token closed by its renewal coming back was copied: every session of the user is closed
 // validate hash matches stored token
+// a token renewed a moment ago that comes back from another tab of the same browser: the tabs
+// renewed at once and the browser has the new token already
+export const REFRESH_REUSE_GRACE_MS = 30_000;
+
+// 'renew': the token is the live token of its session; 'renewed': it was renewed by another tab
+// within REFRESH_REUSE_GRACE_MS and its session goes on with the new one, the caller gives an
+// access token only
 export async function assertNotReusedAndHashOkOrThrow(
   tx: Tx,
   args: {
@@ -175,10 +206,29 @@ export async function assertNotReusedAndHashOkOrThrow(
     reuseMessage: string;
     hashMismatchMessage: string;
   },
-): Promise<void> {
+): Promise<'renew' | 'renewed'> {
   const { row, refreshToken, now, userId, reuseMessage, hashMismatchMessage } = args;
 
   if (row.revokedAt) throw new UnauthorizedError('REFRESH_TOKEN_REVOKED');
+
+  const ok = verifyTokenHash(refreshToken, row.token);
+
+  // the token itself, renewed by the other tab a moment ago, while its session is open: no theft
+  if (row.usedAt && ok && now.getTime() - row.usedAt.getTime() <= REFRESH_REUSE_GRACE_MS) {
+    const live = row.sessionId
+      ? await tx.userToken.findFirst({
+          where: {
+            sessionId: row.sessionId,
+            type: 'REFRESH_TOKEN',
+            usedAt: null,
+            revokedAt: null,
+            expiresAt: { gt: now },
+          },
+          select: { id: true },
+        })
+      : null;
+    if (live) return 'renewed';
+  }
 
   // a renewed token that came back, or one that is not the token of its row: a theft, every
   // session closes and the account log keeps it (the caller commits before it throws)
@@ -188,13 +238,22 @@ export async function assertNotReusedAndHashOkOrThrow(
     throw new ForbiddenError(reuseMessage);
   }
 
-  const ok = verifyTokenHash(refreshToken, row.token);
   if (!ok) {
     await closeAllSessions(tx, { userId, at: now });
     await insertAccountLog(tx, { userId, event: 'session.theft' });
     throw new ForbiddenError(hashMismatchMessage);
   }
+  return 'renew';
 }
+
+// the access token of a session the other tab renewed a moment ago: the refresh token stays the
+// one that tab got
+export const accessTokenOnly = (
+  user: { id: number; role: Role },
+  rememberMe: boolean,
+  sessionId: string,
+): string =>
+  signAccessToken({ userId: user.id, role: user.role, type: 'access', sessionId }, rememberMe);
 
 // block expired token in db
 // close the session before throwing, it ended and was not renewed
@@ -224,25 +283,29 @@ export async function rotateFixedDeadlineTokens(
     // session opened before sessions had ids gets one now
     sessionId: string | null;
     userAgent: string | null;
+    codes: { failedCodes: number; codesPausedUntil: Date | null };
   },
 ): Promise<{
   accessToken: string;
   refreshToken: string;
   refreshMaxAgeSec: number;
+  sessionId: string;
 }> {
-  const { oldJwtId, sessionExpiresAt, now, user, rememberMe, sessionId, userAgent } = args;
+  const { oldJwtId, sessionExpiresAt, now, user, rememberMe, sessionId, userAgent, codes } = args;
 
   // compute refresh maxAge from deadline
   const refreshMaxAgeSec = calcFixedDeadlineMaxAgeSec(sessionExpiresAt, now);
 
   await markRefreshTokenUsed(tx, { jwtId: oldJwtId, at: now });
 
-  // create new refresh row for deadline
+  // create new refresh row for deadline; the session keeps its id
+  const ownSessionId = sessionId ?? randomUUID();
   const newJwtId = await createRefreshRowFixedDeadline(tx, {
     userId: user.id,
     expiresAt: sessionExpiresAt,
-    sessionId: sessionId ?? randomUUID(),
+    sessionId: ownSessionId,
     userAgent,
+    codes,
   });
 
   // sign refresh token with new jwt id
@@ -260,11 +323,11 @@ export async function rotateFixedDeadlineTokens(
 
   // issue access token for session
   const accessToken = signAccessToken(
-    { userId: user.id, role: user.role, type: 'access' },
+    { userId: user.id, role: user.role, type: 'access', sessionId: ownSessionId },
     rememberMe,
   );
 
-  return { accessToken, refreshToken: newRefreshToken, refreshMaxAgeSec };
+  return { accessToken, refreshToken: newRefreshToken, refreshMaxAgeSec, sessionId: ownSessionId };
 }
 
 // issue tokens on login flow
@@ -274,26 +337,32 @@ export async function issueTokensOnLogin(
   args: { userId: number; role: Role; rememberMe: boolean; userAgent?: string },
 ): Promise<{ accessToken: string; refreshToken: string }> {
   const { userId, role, rememberMe } = args;
+  // the session the login opens: its refresh rows and its access tokens name it
+  const sessionId = randomUUID();
 
   // sign access token for response
-  const accessToken = signAccessToken({ userId, role, type: 'access' }, rememberMe);
+  const accessToken = signAccessToken({ userId, role, type: 'access', sessionId }, rememberMe);
 
   const placeholder = createPlaceholder(32, 'hex');
 
   // create refresh row with placeholder
   // a new session, with the browser that opened it
+  // the database opens no session of a blocked account (decision 17 of the check of the logic)
   const created = await tx.$queryRaw<{ id: number }[]>`
     insert into cartlify.user_tokens ("userId", type, token, "expiresAt", "sessionId", "userAgent")
     values (
       ${userId},
       'REFRESH_TOKEN'::cartlify."UserTokenType",
       ${placeholder},
-      now() + interval '1 second',
-      ${randomUUID()}::uuid,
+      (now() at time zone 'UTC') + interval '1 second',
+      ${sessionId}::uuid,
       ${sessionUserAgent(args.userAgent)}
     )
     returning id
-  `;
+  `.catch((err: unknown) => {
+    if (getPgMessage(err) === 'ACCOUNT_BLOCKED') throw new ForbiddenError('ACCOUNT_BLOCKED');
+    throw err;
+  });
 
   const jwtId = created[0]?.id;
   if (!jwtId) throw new InternalError({ reason: 'REFRESH_TOKEN_ROW_CREATE_FAILED' });

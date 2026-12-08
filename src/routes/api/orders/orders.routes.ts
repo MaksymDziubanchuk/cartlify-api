@@ -1,11 +1,24 @@
 import { FastifyInstance } from 'fastify';
 import authGuard from '@middlewares/auth.js';
-import requireMoneyManager from '@middlewares/requireMoneyManager.js';
+import requireMoneyManager, {
+  namesAnyOf,
+  requireMoneyManagerWhen,
+} from '@middlewares/requireMoneyManager.js';
 import requireRole from '@middlewares/requireRole.js';
 import validateId from '@middlewares/validateId.js';
 import { requestLimits } from '../../../plugins/requestLimits.js';
 import { ordersSchema } from './orders.schemas.js';
 import { ordersController } from './orders.controllers.js';
+
+// what a send cost is money of the shop: a request that writes it is for root and an admin with the
+// right of the money (decision 1 of the fourth check); the details of the send are any admin's
+const sendCost = requireMoneyManagerWhen(namesAnyOf(['cost']));
+// a send by hand that writes what the shop pays the carrier (the cost of a parcel, a line of the
+// money journal when it is above 0) changes what the shop owes the carrier: money of the shop too; a
+// send without a cost is any admin's
+const sendCostRecorded = requireMoneyManagerWhen(
+  namesAnyOf(['cost'], (_key, value) => value !== null && value !== 0),
+);
 
 export default async function ordersRouter(app: FastifyInstance) {
   app.get(
@@ -115,6 +128,53 @@ export default async function ordersRouter(app: FastifyInstance) {
     ordersController.postParcelVoidConfirmation,
   );
 
+  // an admin cancels the reserve of an order that waits for its payment (a variant of it was taken
+  // out of sale): the order goes back to the cart, its payment page closes
+  app.post(
+    '/:orderId/reserve-cancel',
+    {
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('orderId')],
+      schema: ordersSchema.postReserveCancelSchema,
+    },
+    ordersController.postReserveCancel,
+  );
+
+  // the mails of the buyers that did not arrive, each apart (the list of the alert
+  // buyer_mails_bounced), and the admin who reached a buyer another way
+  app.get(
+    '/bounced-mails',
+    {
+      config: {
+        personalData: {
+          kind: 'none',
+          why: 'the kinds of the mails that did not arrive and the text of the provider, no address',
+        },
+      },
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      schema: ordersSchema.getBouncedMailsSchema,
+    },
+    ordersController.getBouncedMails,
+  );
+
+  app.delete(
+    '/:orderId/bounced-mails',
+    {
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('orderId')],
+      schema: ordersSchema.deleteBouncedMailsSchema,
+    },
+    ordersController.deleteBouncedMails,
+  );
+
+  // a label the shop could not keep, cancelled by the admin in the dashboard of its carrier
+  app.post(
+    '/:orderId/unkept-parcels/:parcelId/confirmation',
+    {
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('orderId')],
+      schema: ordersSchema.postUnkeptParcelConfirmationSchema,
+    },
+    ordersController.postUnkeptParcelConfirmation,
+  );
+
   // the commercial invoice of a parcel with the tax number of the shop, to print (docs/taxes.md)
   app.get(
     '/:orderId/shipments/:shipmentId/customs-invoice',
@@ -143,7 +203,7 @@ export default async function ordersRouter(app: FastifyInstance) {
   app.get(
     '/',
     {
-      config: { personalData: { kind: 'list', place: 'orders' } },
+      config: { personalData: { kind: 'list', place: 'orders' }, moneyList: true },
       preHandler: [authGuard, requireRole(['USER', 'ADMIN', 'ROOT'])],
       schema: ordersSchema.getOrdersSchema,
     },
@@ -184,13 +244,14 @@ export default async function ordersRouter(app: FastifyInstance) {
     },
     ordersController.getDocumentPdf,
   );
-  // a fiscal receipt the admin registered by hand at the fiscal service
+  // a fiscal receipt root or a money admin registered by hand at the fiscal service
   app.post(
     '/:orderId/documents/:documentId/receipt-confirmation',
     {
       preHandler: [
         authGuard,
         requireRole(['ADMIN', 'ROOT']),
+        requireMoneyManager,
         validateId('orderId'),
         validateId('documentId'),
       ],
@@ -199,6 +260,7 @@ export default async function ordersRouter(app: FastifyInstance) {
     ordersController.confirmReceipt,
   );
 
+  // the steps of a pickup: ready, collected, and one step back of each
   app.post(
     '/status',
     {
@@ -217,6 +279,36 @@ export default async function ordersRouter(app: FastifyInstance) {
     ordersController.putOrderStatus,
   );
 
+  // the send by hand of a paid manual order: its parcels, the order follows them to shipped
+  app.post(
+    '/:orderId/shipments',
+    {
+      preHandler: [
+        authGuard,
+        requireRole(['ADMIN', 'ROOT']),
+        validateId('orderId'),
+        sendCostRecorded,
+      ],
+      schema: ordersSchema.postSendSchema,
+    },
+    ordersController.postSend,
+  );
+
+  // a step of a parcel to the buyer: delivered by hand, and back; the order follows its parcels
+  app.post(
+    '/:orderId/shipments/:shipmentId/state',
+    {
+      preHandler: [
+        authGuard,
+        requireRole(['ADMIN', 'ROOT']),
+        validateId('orderId'),
+        validateId('shipmentId'),
+      ],
+      schema: ordersSchema.postParcelStateSchema,
+    },
+    ordersController.postParcelState,
+  );
+
   // what the shop pays the carrier, the details of a send
   app.patch(
     '/:orderId/shipments/:shipmentId',
@@ -226,6 +318,7 @@ export default async function ordersRouter(app: FastifyInstance) {
         requireRole(['ADMIN', 'ROOT']),
         validateId('orderId'),
         validateId('shipmentId'),
+        sendCost,
       ],
       schema: ordersSchema.patchShipmentSchema,
     },
@@ -246,6 +339,21 @@ export default async function ordersRouter(app: FastifyInstance) {
       schema: ordersSchema.postCarrierMoneySchema,
     },
     ordersController.postCarrierMoney,
+  );
+  // a sum of money a carrier paid written wrong, corrected
+  app.post(
+    '/:orderId/carrier-money/:moneyLogId/correction',
+    {
+      preHandler: [
+        authGuard,
+        requireRole(['ADMIN', 'ROOT']),
+        requireMoneyManager,
+        validateId('orderId'),
+        validateId('moneyLogId'),
+      ],
+      schema: ordersSchema.postCarrierMoneyCorrectionSchema,
+    },
+    ordersController.postCarrierMoneyCorrection,
   );
 
   // root decides on what holds a paid order from its sending and is root's to let go

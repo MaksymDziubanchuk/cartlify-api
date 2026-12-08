@@ -57,6 +57,8 @@ import { journalsOf, stepOf } from '../../../helpers/returnLog.js';
 let app: FastifyInstance;
 let csrf: Csrf;
 let admin: TestUser;
+// an admin without the right of the money, for what such an admin may not do
+let clerk: TestUser;
 let root: TestUser;
 const userIds: number[] = [];
 const products: TestProduct[] = [];
@@ -71,8 +73,9 @@ beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
   admin = await createUser({ role: 'ADMIN' });
+  clerk = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
-  userIds.push(admin.id, root.id);
+  userIds.push(admin.id, clerk.id, root.id);
 });
 
 afterEach(() => {
@@ -234,6 +237,38 @@ describeMock('a dispute of an order not sent', () => {
     expect(rows).toHaveLength(1);
   });
 
+  // a state the app does not know (an appeal of Stripe the shop turned on) never passes: the event is
+  // acknowledged with the reason, not answered 500 for three days, and the log says it at error
+  it('acknowledges an event of a dispute in a state it does not know, skipped, and logs it', async () => {
+    const order = await paidOrder();
+    const disputeId = openDispute(order.paymentId);
+    const retrieve = appStripe.disputes.retrieve.bind(appStripe.disputes);
+    jest.spyOn(appStripe.disputes, 'retrieve').mockImplementation((async (
+      ...args: Parameters<typeof retrieve>
+    ) => ({
+      ...(await retrieve(...args)),
+      status: 'appeal_needs_response',
+    })) as never);
+
+    const res = await deliver(app, await disputeEvent('charge.dispute.updated', disputeId));
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ received: true, skipped: 'DISPUTE_STATE_UNKNOWN' });
+    expect(takeLogs({ msg: 'stripe event was skipped' })).toHaveLength(1);
+    expect(takeLogs({ msg: 'a dispute is in a state the app does not know' })).toEqual([
+      expect.objectContaining({ level: 50, disputeId, status: 'appeal_needs_response' }),
+    ]);
+    // the admins are told where they look: a failure of the system log the alert counts
+    const signals = await asAdmin((tx) =>
+      tx.systemLog.findMany({
+        where: { event: 'webhook.failed', errorCode: 'DISPUTE_STATE_UNKNOWN' },
+        select: { meta: true },
+      }),
+    );
+    expect(signals.filter((line) => JSON.stringify(line.meta).includes(disputeId))).toHaveLength(1);
+    expect(await rowOf(disputeId)).toBeNull();
+  });
+
   it('puts the draft at the next event when Stripe could not take it, and logs it', async () => {
     const order = await paidOrder();
     const disputeId = openDispute(order.paymentId);
@@ -290,9 +325,8 @@ describeMock('a dispute of an order not sent', () => {
     });
     expect(made.statusCode).toBe(201);
     // the transfer of the cancel waits for the bank
-    expect(takeLogs({ msg: 'return refund was not started' })).toEqual([
-      expect.objectContaining({ code: 'RETURN_REFUND_DISPUTED' }),
-    ]);
+    // nothing can go now: information, no warning nor error
+    expect(takeLogs({ msg: 'return refund was not started' })).toEqual([]);
     expect(await refundsOf(order.paymentId)).toEqual([]);
 
     await ended(disputeId, 'won');
@@ -399,9 +433,8 @@ describeMock('a dispute of an order not sent', () => {
       reason: 'shop_cancel',
     });
     expect(made.statusCode).toBe(201);
-    expect(takeLogs({ msg: 'return refund was not started' })).toEqual([
-      expect.objectContaining({ code: 'RETURN_REFUND_DISPUTED' }),
-    ]);
+    // nothing can go now: information, no warning nor error
+    expect(takeLogs({ msg: 'return refund was not started' })).toEqual([]);
 
     await ended(disputeId, 'lost');
 
@@ -691,7 +724,8 @@ describe('a dispute of a payment that is none of the shop', () => {
 
 type ListItem = Record<string, unknown> & { id: number; providerDisputeId: string };
 
-const listOf = async (query: string, actor: TestUser = admin) => {
+// the disputes of the whole shop are for root and an admin with the right of the money
+const listOf = async (query: string, actor: TestUser = root) => {
   const res = await get(`/api/payments/disputes?${query}`, actor);
   expect(res.statusCode).toBe(200);
   return res.json() as {
@@ -703,10 +737,11 @@ const listOf = async (query: string, actor: TestUser = admin) => {
 };
 
 describeMock('GET /api/payments/disputes', () => {
-  it('lets admin and root, not a buyer or a visitor', async () => {
+  it('lets root, not an admin without the right of the money, a buyer or a visitor', async () => {
     const order = await paidOrder();
 
-    expect((await get('/api/payments/disputes', admin)).statusCode).toBe(200);
+    const plain = await get('/api/payments/disputes', clerk);
+    expect([plain.statusCode, plain.json().errorCode]).toEqual([403, 'MONEY_MANAGER_REQUIRED']);
     expect((await get('/api/payments/disputes', root)).statusCode).toBe(200);
     for (const actor of [order.buyer, null]) {
       const res = await get('/api/payments/disputes', actor);
@@ -809,14 +844,14 @@ describeMock('GET /api/payments/disputes', () => {
     ['orderId=0'],
     ['cursor=***'],
   ])('refuses %s (VALIDATION_ERROR)', async (query) => {
-    const res = await get(`/api/payments/disputes?${query}`);
+    const res = await get(`/api/payments/disputes?${query}`, root);
 
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ errorCode: 'VALIDATION_ERROR' });
   });
 
   it('refuses a cursor that is none of the list (CURSOR_INVALID)', async () => {
-    const res = await get(`/api/payments/disputes?cursor=bm90LWEtY3Vyc29y`);
+    const res = await get(`/api/payments/disputes?cursor=bm90LWEtY3Vyc29y`, root);
 
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ errorCode: 'CURSOR_INVALID' });
@@ -863,6 +898,27 @@ describeMock('GET /api/payments/disputes/:disputeId', () => {
         },
       ],
     });
+  });
+
+  // the sums of a dispute and its lines of the money journal are money of the shop (CLAUDE.md, the
+  // right of the money); the total of the order is what its buyer sees
+  it('gives an admin without the right of the money the dispute without its sums', async () => {
+    const order = await paidOrder();
+    const disputeId = await disputed(order.paymentId);
+    await ended(disputeId, 'lost');
+    const row = (await rowOf(disputeId))!;
+
+    const res = await get(`/api/payments/disputes/${row.id}`, clerk);
+    const allowed = await get(`/api/payments/disputes/${row.id}`, admin);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      withdrawn: null,
+      money: [],
+      order: { id: order.orderId, total: 20 },
+      returns: [expect.objectContaining({ refundedTotal: null, moneyLeft: null })],
+    });
+    expect(allowed.json()).toMatchObject({ withdrawn: 20, returns: [{ refundedTotal: 20 }] });
   });
 
   // what each open statement still owes, for the decision on the money of the bank
@@ -923,7 +979,7 @@ describeMock('a dispute of an order a carrier took a parcel of', () => {
     const paymentId = await payByCard(Math.round(Number(total) * 100));
     const paid = await asAdmin(
       (tx) => tx.$queryRaw<{ result: string }[]>`
-        select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${paymentId}, ${total}::numeric) as result
+        select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${paymentId}, ${total}::numeric, 'eur', cartlify.order_items_mark(${orderId}::int)) as result
       `,
     );
     expect(paid[0]?.result).toBe('PAID');
@@ -959,12 +1015,14 @@ describeMock('a dispute of an order a carrier took a parcel of', () => {
 
     await ended(order.disputeId, 'lost');
 
-    // the order goes on as a sent one: the admin sends it by hand (the alert parcels_ahead_of_order)
-    expect(await orderOf(order.orderId)).toEqual({ status: 'paid', holds: [] });
+    // nothing holds it any more: the order follows the parcel the carrier took (follow_order_parcels,
+    // decision 6 of the final check of the logic)
+    expect(await orderOf(order.orderId)).toEqual({ status: 'shipped', holds: [] });
     expect(await statementsOf(order.orderId)).toEqual([]);
     const [line] = await disputeLinesOf(order.paymentId);
     expect(line).toMatchObject({ amount: '-12.00', returnId: null, moneyUse: null });
-    expect(mails).toEqual([]);
+    // the buyer is told the order is on its way, as by the event of the carrier it waited for
+    expect(mails.map((mail) => mail.subject)).toEqual([expect.stringContaining('is shipped')]);
 
     // the worker that cancels the orders of the lost disputes leaves it alone too
     const log = {
@@ -974,6 +1032,6 @@ describeMock('a dispute of an order a carrier took a parcel of', () => {
     };
     await followDisputes(log, { paymentId: order.paymentId });
     expect(await statementsOf(order.orderId)).toEqual([]);
-    expect((await orderOf(order.orderId)).status).toBe('paid');
+    expect((await orderOf(order.orderId)).status).toBe('shipped');
   });
 });

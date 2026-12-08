@@ -18,12 +18,15 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import {
+  deliverOrder,
+  deliveryAnswer,
   loseReservation,
   orderRowOf,
   placeOrder,
   placeOrderOf,
   placeUnconfirmedOrder,
-  deliveryAnswer,
+  seenItemsTotal,
+  shipOrder,
   shippingData,
 } from '../../../helpers/orders.js';
 import { markVariantDeleted, stripVariantImages } from '../../../helpers/variants.js';
@@ -78,7 +81,11 @@ async function unconfirmedOrderOf(user: TestUser, items: [number, number][]): Pr
     method: 'POST',
     url: '/api/orders/current/confirm',
     headers: withCsrf(csrf, accessCookie(user)),
-    payload: { orderId, ...shippingData },
+    payload: {
+      orderId,
+      expectedItemsTotal: await seenItemsTotal(app, user, orderId),
+      ...shippingData,
+    },
   });
   await loseReservation(orderId);
   return orderId;
@@ -137,7 +144,7 @@ describe('GET /api/orders/:orderId', () => {
     const orderId = await placeOrder(app, csrf, user, await newProduct(), 'paid');
     const paid = (await getOrder(user, orderId)).json();
 
-    await asAdmin((tx) => tx.order.update({ where: { id: orderId }, data: { status: 'shipped' } }));
+    await shipOrder(orderId);
     const shipped = (await getOrder(user, orderId)).json();
 
     expect(paid.paidAt).toEqual(expect.any(String));
@@ -219,7 +226,7 @@ describe('GET /api/orders/:orderId', () => {
     expect(res.json()).not.toHaveProperty('reservationExpiresAt');
   });
 
-  it('drops the items of deleted products from an unconfirmed order for good', async () => {
+  it('shows an unconfirmed order without the items of deleted products and keeps them', async () => {
     const user = await newUser();
     const gone = await newProduct({ price: 10 });
     const kept = await newProduct({ price: 4 });
@@ -237,7 +244,9 @@ describe('GET /api/orders/:orderId', () => {
       items: [{ variant: { id: kept.variantId }, quantity: 2 }],
     });
     expect(res.json().items).toHaveLength(1);
+    // the read keeps nothing: the confirmation drops the item (readKeepsNothing.test.ts)
     expect((await orderRowOf(orderId)).items.map((item) => item.variantId)).toEqual([
+      gone.variantId,
       kept.variantId,
     ]);
   });
@@ -355,9 +364,7 @@ describe('GET /api/orders/:orderId', () => {
       const user = await newUser();
       const product = await newProduct();
       const orderId = await placeOrder(app, csrf, user, product, 'shipped');
-      await asAdmin((tx) =>
-        tx.order.update({ where: { id: orderId }, data: { status: 'delivered' } }),
-      );
+      await deliverOrder(orderId);
       if (how === 'pictures') await stripVariantImages(product.variantId);
       else await deleteProductFromCatalog(product.id);
 
@@ -457,7 +464,7 @@ describe('GET /api/orders/:orderId', () => {
 
     const paid = await asAdmin(
       (tx) => tx.$queryRaw<{ result: string }[]>`
-        select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${`pi_test_${orderId}`}, ${10}::numeric) as result
+        select cartlify.pay_order(${orderId}::int, 'stripe'::cartlify."PaymentProvider", ${`pi_test_${orderId}`}, ${10}::numeric, 'eur', cartlify.order_items_mark(${orderId}::int)) as result
       `,
     );
     const paidAt = await updatedAtOf(user, orderId);

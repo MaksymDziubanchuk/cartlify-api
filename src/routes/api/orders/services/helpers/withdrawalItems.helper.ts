@@ -5,33 +5,23 @@ import type { Prisma } from '@prisma/client';
 
 type OrderItemRow = { id: number; quantity: number; withdrawal: WithdrawalRuleName };
 
-// the units of the items that statements hold, by item. A row whose money was refused holds none;
-// with overManual neither does an open row of a statement of the form without the code that no
-// admin accepted yet (its goods still expected, no money back): a statement of the account or of
-// the code takes those units over (create_return gives them up with the code stated_again)
+// the units of the items that statements hold, by item, as create_return counts them
+// (item_units_stated, db/05): a row whose money was refused holds none, nor do the units of goods
+// that never came whose money the buyer gave back; with overManual neither does an open row of a
+// statement of the form without the code that no admin accepted yet (its goods still expected, no
+// money back): a statement of the account or of the code takes those units over (create_return
+// gives them up with the code stated_again)
 export async function unitsHeldOf(
   db: Prisma.TransactionClient,
   itemIds: number[],
   overManual: boolean,
 ): Promise<Map<number, number>> {
-  const held = await db.orderReturnItem.groupBy({
-    by: ['orderItemId'],
-    where: {
-      orderItemId: { in: itemIds },
-      money: { not: 'refused' },
-      ...(overManual
-        ? {
-            NOT: {
-              return: { source: 'form_manual', closedAt: null, acceptedAt: null },
-              goods: 'expected',
-              money: 'not_refunded',
-            },
-          }
-        : {}),
-    },
-    _sum: { quantity: true },
-  });
-  return new Map(held.map((one) => [one.orderItemId, one._sum.quantity ?? 0]));
+  const held = await db.$queryRaw<{ id: number; held: number }[]>`
+    select oi.id, cartlify.item_units_stated(oi.id, null, ${overManual}) as held
+    from cartlify.order_items as oi
+    where oi.id = any(${itemIds}::int[])
+  `;
+  return new Map(held.map((one) => [one.id, one.held]));
 }
 
 // the units a buyer withdraws from: the ones named, or, when none are, whatever is left of the order

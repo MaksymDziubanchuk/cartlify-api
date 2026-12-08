@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, jest } from '@jes
 import { setUserContext } from '@db/dbContext.service.js';
 import { asAutomation } from '@db/systemLog.helper.js';
 import { autoCloseSupportChats } from '@routes/api/chat/services/autoCloseChats.service.js';
+import { closeAdminChatThreadService } from '@routes/api/chat/services/closeAdminChatThread.service.js';
 
 import { startApp, stopApp } from '../../helpers/app.js';
 import { asAdmin, testTx } from '../../helpers/db.js';
@@ -188,6 +189,22 @@ describe('the chats of the support the customer gives no answer in', () => {
     expect((await chatOf(threadId)).status).toBe('open');
   });
 
+  // root shortened the wait after the warning: the warning promised the minutes of the setting in
+  // force when it was given (the rows of shop_settings), not of the one in force now (answer 42 of
+  // the check of the logic)
+  it('closes no sooner than the warning said when root shortened the wait after it', async () => {
+    const { threadId } = await answeredChat(16);
+    await warnedAgo(threadId, 0);
+    setShopSettings({ chatAutoCloseMinutes: 10 });
+
+    const twoMinutesOn = await asAutomation('worker.chat_auto_close', () =>
+      autoCloseSupportChats(log, { threadIds: [threadId], now: Date.now() + 2 * MINUTE }),
+    );
+
+    expect(twoMinutesOn).toEqual({ warned: 0, closed: 0 });
+    expect((await chatOf(threadId)).status).toBe('open');
+  });
+
   it('warns again for a new wait: a warning before the latest answer of an admin is of a wait before', async () => {
     const { threadId } = await answeredChat(16);
     await warnedAgo(threadId, 30);
@@ -232,5 +249,49 @@ describe('the chats of the support the customer gives no answer in', () => {
     expect(await serverMessagesOf(threadId)).toEqual([
       `This conversation is closed. Conversation number: ${threadId}.`,
     ]);
+  });
+
+  // an admin closes the chat at the very moment the worker does (B6.7): one of them closes it, with
+  // one message in the chat and one line of a journal; the other finds it closed
+  it('closes once when an admin and the worker close the chat at the same time', async () => {
+    const { threadId } = await answeredChat(16);
+    await warnedAgo(threadId, 5);
+
+    const [byAdmin, byWorker] = await Promise.allSettled([
+      closeAdminChatThreadService({
+        actorId: admin.id as never,
+        actorRole: 'ADMIN',
+        threadId,
+        outcome: 'resolved',
+      }),
+      run(threadId),
+    ]);
+
+    const adminClosed = byAdmin.status === 'fulfilled';
+    const workerClosed = byWorker.status === 'fulfilled' && byWorker.value.closed === 1;
+    expect([adminClosed, workerClosed].filter(Boolean)).toHaveLength(1);
+    if (!adminClosed) {
+      expect(byAdmin).toMatchObject({ reason: { errorCode: 'CHAT_THREAD_ALREADY_CLOSED' } });
+    }
+    expect(await chatOf(threadId)).toMatchObject({
+      status: 'closed',
+      closeOutcome: adminClosed ? 'resolved' : 'no_reply',
+      closedById: adminClosed ? admin.id : null,
+    });
+    expect(await serverMessagesOf(threadId)).toEqual([
+      `This conversation is closed. Conversation number: ${threadId}.`,
+    ]);
+    const adminLines = await asAdmin((tx) =>
+      tx.adminAuditLog.count({
+        where: {
+          event: 'chat.close',
+          meta: { array_contains: [{ field: 'threadId', old: null, new: threadId }] },
+        },
+      }),
+    );
+    const systemLines = (await systemLinesOf(threadId)).filter(
+      (line) => line.event === 'chat.auto_close',
+    ).length;
+    expect(adminLines + systemLines).toBe(1);
   });
 });

@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 
 import { accessCookie } from '../../../helpers/actors.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { shopToday } from '@helpers/shopDay.js';
@@ -136,6 +138,9 @@ beforeAll(async () => {
   csrf = await getCsrf(app);
   admin = await newUser({ role: 'ADMIN' });
   root = await newUser({ role: 'ROOT' });
+  // the answer of a write-off tells what the units cost to an admin with the right of the money
+  // (the one without it: api/admin/financeAccess.test.ts)
+  await giveMoneyRight(root.id, admin.id);
 });
 
 afterAll(async () => {
@@ -147,6 +152,78 @@ afterAll(async () => {
 });
 
 describe('POST /api/products/stock/deliveries', () => {
+  it('takes in a delivery the client named once: a repeat is refused and takes in nothing', async () => {
+    const product = await newProduct();
+    const deliveryId = randomUUID();
+    const payload = {
+      deliveryId,
+      source: 'supplier',
+      items: [{ variantId: product.variantId, quantity: 3, unitCost: 2 }],
+    };
+
+    const first = await deliver(payload);
+    const again = await deliver({ ...payload, deliveryId: deliveryId.toUpperCase() });
+
+    expect(first.statusCode).toBe(201);
+    expect(first.json().deliveryId).toBe(deliveryId);
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({
+      errorCode: 'STOCK_DELIVERY_REPEATED',
+      details: { deliveryId },
+    });
+    expect(await stockOf(product.id)).toEqual({ stock: 3, reservedStock: 0 });
+    expect(await batchesOf(product.variantId)).toHaveLength(1);
+  });
+
+  // a client that sends the id of an earlier answer: that delivery is taken in already
+  it('refuses a delivery with the id the server gave an earlier one', async () => {
+    const product = await newProduct();
+    const payload = {
+      source: 'supplier',
+      items: [{ variantId: product.variantId, quantity: 2, unitCost: 1 }],
+    };
+
+    const first = await deliver(payload);
+    const again = await deliver({ ...payload, deliveryId: first.json().deliveryId });
+
+    expect(first.statusCode).toBe(201);
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({ errorCode: 'STOCK_DELIVERY_REPEATED' });
+    expect(await stockOf(product.id)).toEqual({ stock: 2, reservedStock: 0 });
+  });
+
+  it('lets one of two deliveries of the same id sent at once through', async () => {
+    const product = await newProduct();
+    const payload = {
+      deliveryId: randomUUID(),
+      source: 'supplier',
+      items: [{ variantId: product.variantId, quantity: 2, unitCost: 1 }],
+    };
+
+    const results = await Promise.all([deliver(payload), deliver(payload)]);
+
+    expect(results.map((res) => res.statusCode).sort()).toEqual([201, 409]);
+    expect(await stockOf(product.id)).toEqual({ stock: 2, reservedStock: 0 });
+  });
+
+  // a delivery refused takes no mark: the client tries again with the same id
+  it('takes in a delivery whose first try was refused, with the same id', async () => {
+    const product = await newProduct();
+    const deliveryId = randomUUID();
+    const items = [{ variantId: product.variantId, quantity: 2 }];
+
+    const refused = await deliver({ deliveryId, source: 'supplier', items });
+    const taken = await deliver({
+      deliveryId,
+      source: 'supplier',
+      items: [{ ...items[0], unitCost: 1 }],
+    });
+
+    expect(refused.statusCode).toBe(400);
+    expect(taken.statusCode).toBe(201);
+    expect(await stockOf(product.id)).toEqual({ stock: 2, reservedStock: 0 });
+  });
+
   it('takes in the batches of a delivery of several variants and answers with them', async () => {
     const first = await newProduct({ name: `Delivered ${uniqueTag()}` });
     const secondSku = sku();
@@ -948,6 +1025,45 @@ describe('POST /api/products/stock/deliveries', () => {
 });
 
 describe('POST /api/products/stock/write-offs', () => {
+  it('writes off a write-off the client named once: a repeat is refused and writes off nothing', async () => {
+    const product = await newProduct();
+    await receiveBatch(product.id, { quantity: 5, unitCost: 2 });
+    const writeOffId = randomUUID();
+    const payload = {
+      writeOffId,
+      reason: 'damaged',
+      items: [{ variantId: product.variantId, quantity: 1 }],
+    };
+
+    const first = await writeOff(payload);
+    const again = await writeOff({ ...payload, writeOffId: writeOffId.toUpperCase() });
+
+    expect(first.statusCode).toBe(201);
+    expect(first.json().writeOffId).toBe(writeOffId);
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({
+      errorCode: 'STOCK_WRITE_OFF_REPEATED',
+      details: { writeOffId },
+    });
+    expect(await stockOf(product.id)).toEqual({ stock: 4, reservedStock: 0 });
+    expect(await linesOf(product.variantId, 'stock.write_off')).toHaveLength(1);
+  });
+
+  it('lets one of two write-offs of the same id sent at once through', async () => {
+    const product = await newProduct();
+    await receiveBatch(product.id, { quantity: 5, unitCost: 2 });
+    const payload = {
+      writeOffId: randomUUID(),
+      reason: 'damaged',
+      items: [{ variantId: product.variantId, quantity: 1 }],
+    };
+
+    const results = await Promise.all([writeOff(payload), writeOff(payload)]);
+
+    expect(results.map((res) => res.statusCode).sort()).toEqual([201, 409]);
+    expect(await stockOf(product.id)).toEqual({ stock: 4, reservedStock: 0 });
+  });
+
   it('writes off units of the batch an admin names and answers with what it took', async () => {
     const product = await newProduct({ name: `Written off ${uniqueTag()}` });
     const first = await receiveBatch(product.id, { quantity: 4, unitCost: 2 });

@@ -11,7 +11,12 @@ import {
 } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
-import { closeSessions, createUser, type TestUser } from '../../../helpers/factories.js';
+import {
+  closeSessions,
+  createResetToken,
+  createUser,
+  type TestUser,
+} from '../../../helpers/factories.js';
 import { watchMail } from '../../../helpers/mail.js';
 
 let app: FastifyInstance;
@@ -208,6 +213,35 @@ describe('DELETE /api/auth/sessions/:sessionId', () => {
 });
 
 describe('POST /api/auth/password/change', () => {
+  // a reset link the person asked for and did not use, then the password changed in the profile: the
+  // link of the old password opens nothing
+  it('closes the reset links of the account', async () => {
+    const user = await newUser();
+    const token = await createResetToken(user.id);
+    const laptop = await signInFrom(user, LAPTOP);
+    expect(
+      (
+        await changePassword(laptop, {
+          currentPassword: user.password,
+          newPassword: 'changed-password-2',
+        })
+      ).statusCode,
+    ).toBe(204);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/password/reset',
+      headers: withCsrf(csrf),
+      payload: { token, newPassword: 'reset-password-3' },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ errorCode: 'RESET_TOKEN_INVALID_OR_EXPIRED' });
+    expect(
+      (await logIn(app, csrf, { email: user.email, password: 'changed-password-2' })).statusCode,
+    ).toBe(200);
+  });
+
   it('changes the password, ends the other sessions, keeps this one and tells the owner', async () => {
     const user = await newUser();
     const phone = await signInFrom(user, PHONE);

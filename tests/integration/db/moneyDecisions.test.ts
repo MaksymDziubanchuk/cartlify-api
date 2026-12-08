@@ -1,9 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 
 import { prisma } from '@db/client.js';
 
 import { inRolledBackTx, type Actor, type DbSession } from '../../helpers/db.js';
-import { paidOrderOf, type DeliveryRule, type Items } from '../../helpers/dbOrders.js';
+import { paidOrderOf, shipIn, type DeliveryRule, type Items } from '../../helpers/dbOrders.js';
 import {
   DECIDE,
   SYSTEM,
@@ -75,7 +76,7 @@ let rounded: TestProduct[];
 
 beforeAll(async () => {
   buyer = await createUser();
-  admin = await createUser({ role: 'ADMIN' });
+  admin = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
   first = await createProduct({ price: 10, stock: 400 });
   second = await createProduct({ price: 15, stock: 400 });
@@ -112,10 +113,7 @@ async function soldOrder(db: DbSession, shipped = true): Promise<Sold> {
   const orderId = await paidOrderOf(db, buyer.id, admin.id, items, DELIVERY);
   if (shipped) {
     await asAdmin(db);
-    await db.rows(
-      `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-      orderId,
-    );
+    await shipIn(db, orderId);
   }
   return {
     orderId,
@@ -192,6 +190,54 @@ async function cameBack(db: DbSession, orderId: number, itemIds: number[]): Prom
 }
 
 describe('decide_money_use', () => {
+  // a transfer of the rows of the statement is on its way when root says a refund made by hand was
+  // for the same goods (suspicion 4.8, decision 7 of the check of the logic): that money is the
+  // buyer's already, so the decision gives the items and the delivery only what the statements of
+  // the order left of them and the rest is a compensation, the rule of the system
+  // (share_money_line_in, money_item_statements_paid)
+  it('gives the items and the delivery no more than the statements of the order left of them: the rest is a compensation', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, paymentId, itemIds } = await soldOrder(db);
+      // both items, the goods in: the transfer of the order whole, with its delivery, is on its way
+      const returnId = await cameBack(db, orderId, itemIds);
+      await begun(db, admin.id, returnId);
+      const hand = await handRefundOf(db, paymentId, 18);
+      const answer = await decided(
+        db,
+        hand.id,
+        [{ orderItemId: itemIds[0], quantity: 2, amount: 13 }],
+        5,
+      );
+      return {
+        answer,
+        line: await lineOf(db, admin.id, hand.id),
+        rows: await rowsOf(db, admin.id, returnId),
+      };
+    });
+
+    expect(out.answer).toMatchObject({
+      use: 'compensation',
+      distributed: '0.00',
+      rest: '18.00',
+      covered: [],
+    });
+    expect(out.line).toMatchObject({ moneyUse: 'compensation', meta: [] });
+    // the transfer goes on as it was
+    expect(out.rows.map((row) => row.money)).toEqual(['pending', 'pending']);
+  });
+
+  it('still refuses an item more than it cost with the other decisions of the order', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { paymentId, itemIds } = await soldOrder(db);
+      const hand = await handRefundOf(db, paymentId, 25);
+      return decideAs(db, asRoot(), hand.id, [
+        { orderItemId: itemIds[0], quantity: 2, amount: 21 },
+      ]);
+    });
+
+    expect(out).toMatchObject(refused('MONEY_DECISION_EXCEEDS'));
+  });
+
   it('shares a refund made by hand among items of the order with a copy of their price, the rest a compensation', async () => {
     const out = await inRolledBackTx(async (db) => {
       const { orderId, paymentId, itemIds } = await soldOrder(db);
@@ -489,11 +535,89 @@ describe('the money a decision gave the items of an order', () => {
     expect(out.alone).toMatchObject({ covered: '0.00' });
     expect(out.total.refundedTotal).toBe('20.00');
   });
+
+  it('counts the delivery it paid as gone back: everything back makes the return full and cancels the sent order', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, paymentId, itemIds } = await soldOrder(db);
+      // the 5 of the delivery came back by hand, decided as the delivery
+      const hand = await handRefundOf(db, paymentId, 5);
+      await decided(db, hand.id, [], 5);
+      const returnId = await cameBack(db, orderId, itemIds);
+      const sent = await begun(db, admin.id, returnId);
+      await settledOf(db, String(sent.key), `re_${orderId}`, 'succeeded');
+      await db.as({ role: 'ADMIN', userId: admin.id });
+      const [order] = await db.rows<{ status: string; returnStatus: string }>(
+        `select status::text as status, "returnStatus"::text as "returnStatus"
+         from cartlify.orders where id = $1`,
+        orderId,
+      );
+      return { sent, order, statement: await statementOf(db, admin.id, returnId) };
+    });
+
+    // the provider sends the goods only, the delivery was covered
+    expect(out.sent).toMatchObject({ amount: '35.00', covered: '5.00' });
+    expect(out.statement).toEqual({ refundedTotal: '40.00', closed: true });
+    expect(out.order).toEqual({ status: 'cancelled', returnStatus: 'full' });
+  });
+
+  // only a part of the delivery came back by hand: the transfer sends the rest of it with the goods,
+  // and the goods and the whole delivery back make the return full
+  it('sends the rest of a delivery paid back in part, and counts it all as gone back', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, paymentId, itemIds } = await soldOrder(db);
+      const hand = await handRefundOf(db, paymentId, 3);
+      await decided(db, hand.id, [], 3);
+      const returnId = await cameBack(db, orderId, itemIds);
+      const sent = await begun(db, admin.id, returnId);
+      await settledOf(db, String(sent.key), `re_${orderId}`, 'succeeded');
+      await db.as({ role: 'ADMIN', userId: admin.id });
+      const [order] = await db.rows<{ status: string; returnStatus: string }>(
+        `select status::text as status, "returnStatus"::text as "returnStatus"
+         from cartlify.orders where id = $1`,
+        orderId,
+      );
+      return { ...order!, sent };
+    });
+
+    expect(out.sent).toMatchObject({ amount: '37.00', covered: '3.00' });
+    expect(out).toMatchObject({ status: 'cancelled', returnStatus: 'full' });
+  });
+});
+
+// root records that the money of a refund that failed went to the buyer another way
+const OUTSIDE = `select cartlify.mark_payment_refund_outside($1::int, $2::cartlify."OutsideMethod", $3, (now() at time zone 'UTC')::timestamp(3)) as result`;
+
+// root says 2 of money given back by hand was for the delivery of 5; the whole order comes back and
+// its transfer sends the rest of the delivery, 3; that transfer fails: the next one sends the 3
+// again (answer 2 of the check of the logic: every payment goes back)
+describe('the rest of a delivery money already with the buyer paid a part of', () => {
+  it('goes again with the next transfer when the transfer that took it failed', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, paymentId, itemIds } = await soldOrder(db);
+      const hand = await handRefundOf(db, paymentId, 2);
+      await decided(db, hand.id, [], 2);
+      const returnId = await cameBack(db, orderId, itemIds);
+      const first = await begun(db, admin.id, returnId);
+      await settledOf(db, first.key as string, `re_${randomUUID()}`, 'failed');
+      const second = await begun(db, admin.id, returnId);
+      const deliveryOf = async (key: unknown) =>
+        (
+          await linesWhere(
+            db,
+            admin.id,
+            `"transferKey" = $1 and event = 'money.refund' and part = 'delivery'`,
+            key,
+          )
+        ).map((line) => line.amount);
+      return { first: await deliveryOf(first.key), second: await deliveryOf(second.key) };
+    });
+
+    expect(out.first).toEqual(['-3.00']);
+    expect(out.second).toEqual(['-3.00']);
+  });
 });
 
 describe('money given back by hand that fails after a statement took it', () => {
-  const OUTSIDE = `select cartlify.mark_payment_refund_outside($1::int, $2::cartlify."OutsideMethod", $3, (now() at time zone 'UTC')::timestamp(3)) as result`;
-
   it('leaves the rows refunded and the statement owing it again; sent another way, the statement has it back', async () => {
     const out = await inRolledBackTx(async (db) => {
       const { orderId, paymentId, itemIds } = await soldOrder(db);
@@ -536,6 +660,66 @@ describe('money given back by hand that fails after a statement took it', () => 
 
     expect(out.whileLost.ok).toBe(true);
     expect(out.whileLost.ok && out.whileLost.rows[0]!.result).toMatchObject({ covered: '0.00' });
+  });
+});
+
+// a refund made by hand that failed before root said what it was for, and that root sent another
+// way (decision 21 of the check of the logic): the money that went waits for the decision as the
+// refund did, and root decides it by the id of the refund
+describe('a refund made by hand that failed undecided and went another way', () => {
+  it('holds an order not sent again until root says what it was for', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, paymentId } = await soldOrder(db, false);
+      const hand = await handRefundOf(db, paymentId, 15, 'pending');
+      await settledOf(db, null, hand.refundId, 'failed');
+      const failed = reasonsOf(await holdsOf(db, admin.id, orderId));
+      const sent = await call<{ result: { id: number } }>(
+        db,
+        asRoot(),
+        OUTSIDE,
+        hand.id,
+        'bank_transfer',
+        'To the account of the buyer.',
+      );
+      if (!sent.ok) throw new Error(`mark_payment_refund_outside refused: ${sent.message}`);
+      const [outside] = await linesWhere(
+        db,
+        admin.id,
+        `"coversId" = $1 and event = 'money.outside'`,
+        hand.id,
+      );
+      const held = reasonsOf(await holdsOf(db, admin.id, orderId));
+      const decision = await decided(db, hand.id, []);
+      return {
+        failed,
+        outsideId: outside!.id,
+        held,
+        decision,
+        after: await holdsOf(db, admin.id, orderId),
+      };
+    });
+
+    expect(out.failed).toEqual([]);
+    expect(out.held).toEqual([['hand_refund', out.outsideId]]);
+    expect(out.decision).toMatchObject({ moneyLogId: out.outsideId });
+    expect(out.after).toEqual([]);
+  });
+
+  it('makes the transfers of the order wait for the decision, and pays the rows by it', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, paymentId, itemIds } = await soldOrder(db);
+      const hand = await handRefundOf(db, paymentId, 15, 'pending');
+      await settledOf(db, null, hand.refundId, 'failed');
+      const sent = await call(db, asRoot(), OUTSIDE, hand.id, 'bank_transfer', 'To the account.');
+      if (!sent.ok) throw new Error(`mark_payment_refund_outside refused: ${sent.message}`);
+      const returnId = await cameBack(db, orderId, [itemIds[1]!]);
+      const waiting = await beginOf(db, admin.id, returnId);
+      await decided(db, hand.id, [{ orderItemId: itemIds[1], quantity: 1, amount: 15 }]);
+      return { waiting, statement: await statementOf(db, admin.id, returnId) };
+    });
+
+    expect(out.waiting).toMatchObject(refused('RETURN_HAND_REFUND_PENDING'));
+    expect(out.statement).toEqual({ refundedTotal: '15.00', closed: true });
   });
 });
 

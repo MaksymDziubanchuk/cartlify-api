@@ -36,6 +36,7 @@ let app: FastifyInstance;
 let csrf: Csrf;
 let admin: TestUser;
 let buyer: TestUser;
+const shoppers: number[] = [];
 // an order keeps its variant, so the products stay; the test database goes after the run
 const products: TestProduct[] = [];
 let clock: { restore: () => void } | null = null;
@@ -57,7 +58,7 @@ afterEach(() => {
 
 afterAll(async () => {
   try {
-    await closeSessions([admin.id, buyer.id]);
+    await closeSessions([admin.id, buyer.id, ...shoppers]);
   } finally {
     await stopApp();
   }
@@ -351,7 +352,10 @@ describe('PATCH /api/products', () => {
   // a variant in carts or with units past their day still gets its new price without the filter
   it('changes a variant held by orders and one with units over without the filter', async () => {
     const held = await newProduct({ price: 10, stock: 2 });
-    await inCommittedTx((db) => cartOf(db, buyer.id, [[held.variantId, 2]]));
+    // a cart of its own: a user has one cart, and the buyer of the file confirms orders
+    const shopper = await createUser();
+    shoppers.push(shopper.id);
+    await inCommittedTx((db) => cartOf(db, shopper.id, [[held.variantId, 2]]));
     const over = await newProduct({ price: 10, stock: 0 });
     await receiveBatch(over.id, { quantity: 3, expiresAt: shopToday() });
     clock = moveClock(2 * 86_400_000);

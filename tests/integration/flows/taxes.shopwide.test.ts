@@ -5,7 +5,9 @@ import type Stripe from 'stripe';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 
 import { loadShopCountries } from '@config/shopCountries.js';
+import { applyWaitingVatPayer, shopSettings } from '@config/shopSettings.js';
 import { setUserContext } from '@db/dbContext.service.js';
+import { asAutomation } from '@db/systemLog.helper.js';
 import { issuePendingReceipts } from '@routes/api/orders/services/receipts.service.js';
 
 import { accessCookie } from '../../helpers/actors.js';
@@ -24,10 +26,12 @@ import {
 } from '../../helpers/factories.js';
 import { fiskalyWait, realFiskaly } from '../../helpers/fiskaly.js';
 import { watchMail, type SentMail } from '../../helpers/mail.js';
+import { inRoleTx } from '../../helpers/ownerDb.js';
 import { openPaymentPage, payPage } from '../../helpers/payments.js';
 import { receiptHarness, type ReceiptHarness } from '../../helpers/providers.js';
 import { untilReceiptsDone } from '../../helpers/receipts.js';
 import { mailTo, statementCodeIn, withdrawalLinkIn } from '../../helpers/returnJourney.js';
+import { seenItemsTotal } from '../../helpers/orders.js';
 import { watchShippyPro } from '../../helpers/shippyPro.js';
 import {
   closeDispute,
@@ -40,6 +44,7 @@ import {
   refundBecomes,
   stripeEvent,
 } from '../../helpers/stripe.js';
+import { giveMoneyRight } from '../../helpers/moneyManager.js';
 
 // The taxes of a shop in Spain that sells to several countries (docs/taxes.md), as its people go
 // it: root writes the data of the seller, the series of the documents, a tax group and the countries
@@ -102,8 +107,8 @@ const SETTINGS: [string, unknown][] = [
   ['invoicePrefix', series],
   ['creditNotePrefix', `${series}R`],
   ['invoiceYearly', false],
-  ['invoiceMode', 'every_order'],
   ['documentLocale', 'shop'],
+  ['invoiceMode', 'every_order'],
   ['deliverySender', SENDER],
   ['deliveryMethods', ['manual', 'carrier']],
 ];
@@ -166,6 +171,8 @@ beforeAll(async () => {
   csrf = await getCsrf(app);
   root = await createUser({ role: 'ROOT' });
   admin = await createUser({ role: 'ADMIN' });
+  // the money ahead of the goods is for an admin root allowed to handle the money (decision 10)
+  await giveMoneyRight(root.id, admin.id);
   userIds.push(root.id, admin.id);
   // a lamp and a shirt cross customs with their codes; the shirt goes by a carrier
   lamp = await createProduct({
@@ -294,9 +301,10 @@ async function confirmAndPay(
   option: Option,
   invoice = false,
 ): Promise<string | null> {
-  const confirm = () =>
+  const confirm = async () =>
     send(buyer, 'POST', '/api/orders/current/confirm', {
       orderId,
+      expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
       expectedDeliveryPrice: option.price,
       ...(invoice ? { invoice: true } : {}),
       delivery: {
@@ -387,7 +395,7 @@ async function told(type: string, id: string) {
 }
 
 async function shipped(orderId: number) {
-  const res = await send(admin, 'PATCH', `/api/orders/${orderId}/status`, { status: 'shipped' });
+  const res = await send(admin, 'POST', `/api/orders/${orderId}/shipments`, {});
   expect(res.statusCode).toBe(200);
 }
 
@@ -588,8 +596,21 @@ describe('the taxes of a shop that sells to several countries', () => {
         body: null,
       });
     }
+    // the orders the files before left waiting for their payment: a change of the tax of the shop
+    // waits for them (decision 4 of the final check of the logic), so their reservations end first
+    await inRoleTx(
+      'postgres',
+      (db) =>
+        db.rows(
+          `update cartlify.orders set "reservationExpiresAt" = (now() at time zone 'UTC') - interval '1 second'
+           where confirmed and status = 'waiting' and "reservationExpiresAt" > (now() at time zone 'UTC')
+           returning id`,
+        ),
+      { commit: true },
+    );
     // the shop takes the tax of Spain, with every country written
     await writeSettings(AFTER_COUNTRIES);
+    expect(shopSettings()).toMatchObject({ vatPayer: true, vatPayerNext: null });
     // the shop registers the receipt of a sale at the payment (written in the database, above)
     await writeInDatabase('receiptMoment', 'payment');
   });
@@ -1170,6 +1191,82 @@ describe('the taxes of a shop that sells to several countries', () => {
     expect((await alertOf('tax_rate_soon')).count).toBe(0);
   });
 
+  // the tax of a period in the report of the tax, and in the accounting by its parts (the sales, the
+  // returns, the delivery, the way back taken off, the compensations, the money given back by hand
+  // and taken by banks past its goods), in cents
+  const taxesOf = async (start: Date, end: Date) => {
+    const period = `from=${start.toISOString()}&to=${end.toISOString()}`;
+    const vat = (await get(root, `/api/admin/reports/vat?${period}`)).json();
+    const accounting = (await get(root, `/api/admin/reports/accounting?${period}`)).json();
+    const cents = (n: number) => Math.round(n * 100);
+    const ofSection = (rows: { tax: number }[]) =>
+      cents(rows.reduce((sum, row) => sum + row.tax, 0));
+
+    return {
+      vat: ofSection(vat.total),
+      vatReturns: ofSection(vat.returns),
+      accounting: cents(
+        accounting.net.tax +
+          accounting.delivery.income.tax -
+          accounting.delivery.refunded.tax +
+          accounting.delivery.returnShipping.deductedTax -
+          accounting.payments.compensations.tax -
+          accounting.payments.decidedTax,
+      ),
+      income: cents(accounting.summary.income.total),
+    };
+  };
+
+  // the three reports of the money read the same data the same way (fable-recheck4, the full pass of
+  // the tax in the sums): the accounting holds the tax the report of the tax holds, and the
+  // statistics give the income without the tax the accounting gives
+  it('gives the same tax in the accounting as in the report of the tax, and the same income in the statistics', async () => {
+    const to = await dbNow();
+    const taxes = await taxesOf(from, to);
+    const stats = (
+      await get(root, `/api/admin/stats?from=${from.toISOString()}&to=${to.toISOString()}`)
+    ).json();
+
+    expect(taxes.accounting).toBe(taxes.vat);
+    expect(Math.round((stats.orders.revenue.inPeriod - stats.orders.returned.inPeriod) * 100)).toBe(
+      taxes.income,
+    );
+  });
+
+  // money given back by hand in one period that root says was for a lamp in the next: the tax of
+  // the decision is told in the period of the money in both reports (CLAUDE.md, returns: a
+  // distribution decided later is told in the period of the money), so they agree period by period
+  it('gives the same tax in the accounting as in the report of the tax in each period, when root decides in a later one than the money', async () => {
+    const start = await dbNow();
+    const sale = await buys('Iris Moreno', [[lamp, 1]], 'ES');
+    expect(sale.refusal).toBeNull();
+    await shipped(sale.orderId);
+    const byHand = await refundAtStripe(paymentOf[sale.orderId]!, { amount: 1000 });
+    await told('refund.created', byHand.id);
+    const [line] = (await alerts.listOf(root, 'hand_refunds_to_explain', { orderId: sale.orderId }))
+      .items as unknown as { id: number }[];
+    // the end of the period of the money, the start of the one of the decision
+    const between = await dbNow();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      await decided(
+        line!.id,
+        [{ orderItemId: await itemOf(sale.orderId), quantity: 1, amount: 10 }],
+        'It was for the lamp that came scratched.',
+      ),
+    ).toMatchObject({ use: 'goods' });
+    const end = new Date((await dbNow()).getTime() + 1);
+
+    const ofMoney = await taxesOf(start, between);
+    const ofDecision = await taxesOf(between, end);
+
+    // the 10 of a lamp at 21 % went back in the period of the money
+    expect(ofMoney.vatReturns).toBe(-174);
+    expect(ofMoney.accounting).toBe(ofMoney.vat);
+    expect(ofDecision.vatReturns).toBe(0);
+    expect(ofDecision.accounting).toBe(ofDecision.vat);
+  });
+
   // a threshold over the last 12 months (Ireland, where no other file sells): the sale that passes it
   // takes the tax of Ireland and so does every later one whatever the sum; root sees that it holds,
   // writes a higher sum, is told the sales fell below it and goes back to the first rule
@@ -1573,5 +1670,88 @@ describe('the taxes of a shop that sells to several countries', () => {
     });
     expect(taken.statusCode).toBe(400);
     expect(taken.json()).toMatchObject({ errorCode: 'INVOICE_SERIES_TAKEN' });
+  });
+
+  // decision 4 of the final check of the logic: an order that waits for its payment keeps the tax its
+  // confirmation fixed, so root's change of the tax of the shop itself waits for it; no order is
+  // confirmed meanwhile, root sees that it waits, and it takes effect once nothing waits any more
+  it('lets the change of the tax of the shop wait for the orders that wait for their payment', async () => {
+    const first = await createUser({ name: 'Lucia Waiting' });
+    const second = await createUser({ name: 'Pablo Late' });
+    userIds.push(first.id, second.id);
+    const confirmTo = async (buyer: TestUser, orderId: number, option: Option) => {
+      const body = async () => ({
+        orderId,
+        expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
+        expectedDeliveryPrice: option.price,
+        delivery: {
+          method: option.method,
+          recipientFirstName: 'Test',
+          recipientLastName: 'Buyer',
+          recipientPhone: '+34910000000',
+          address: ADDRESSES.ES,
+        },
+      });
+      let res = await send(buyer, 'POST', '/api/orders/current/confirm', await body());
+      if (res.statusCode === 409 && res.json().errorCode === 'LEGAL_ACCEPTANCE_REQUIRED') {
+        const current = (res.json().details?.current ?? []) as { id: number }[];
+        await send(buyer, 'POST', '/api/legal/acceptances', {
+          documentIds: current.map((document) => document.id),
+        });
+        res = await send(buyer, 'POST', '/api/orders/current/confirm', await body());
+      }
+      return res;
+    };
+    const manual = (options: Option[]) => options.find((one) => one.method === 'manual')!;
+
+    const waiting = await cartTo(first, [[lamp, 1]], 'ES');
+    expect((await confirmTo(first, waiting.orderId, manual(waiting.options))).statusCode).toBe(200);
+
+    const changed = await send(root, 'PUT', '/api/root/shop-settings/vatPayer', { value: false });
+    expect(changed.statusCode).toBe(200);
+    expect(changed.json()).toMatchObject({ vatPayer: true, vatPayerNext: false });
+    expect(await alerts.alertOf(root, 'tax_vat_change_pending')).toMatchObject({
+      count: 1,
+      list: { path: '/api/admin/shop-settings', query: {} },
+    });
+
+    const late = await cartTo(second, [[lamp, 1]], 'ES');
+    const refused = await confirmTo(second, late.orderId, manual(late.options));
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toMatchObject({ errorCode: 'SHOP_VAT_CHANGE_PENDING' });
+
+    // the first order is still to be paid: nothing changes
+    expect(await applyWaitingVatPayer()).toBe(false);
+    const { event } = await payPage(await openPaymentPage(app, csrf, first, waiting.orderId));
+    expect((await deliver(app, event)).statusCode).toBe(200);
+
+    // paid: the change takes effect (the orders other files may still hold are over by then)
+    expect(
+      await asAutomation('worker.order_timeout', () =>
+        applyWaitingVatPayer(new Date(Date.now() + 86_400_000)),
+      ),
+    ).toBe(true);
+    const read = await get(root, '/api/admin/shop-settings');
+    expect(read.json()).toMatchObject({ vatPayer: false, vatPayerNext: null });
+    expect((await alerts.alertOf(root, 'tax_vat_change_pending')).count).toBe(0);
+    const lines = await asAdmin((tx) =>
+      tx.systemLog.findMany({
+        where: { event: 'shop_settings.vat_payer_applied' },
+        select: { meta: true },
+      }),
+    );
+    expect(lines).toHaveLength(1);
+
+    // the buyer reads the ways again and confirms, by the rule now in force; the payment of it is
+    // given up
+    const options = await send(second, 'POST', '/api/orders/current/delivery-options', {
+      address: ADDRESSES.ES,
+    });
+    expect(options.statusCode).toBe(200);
+    const again = await confirmTo(second, late.orderId, manual(options.json().options));
+    expect(again.statusCode).toBe(200);
+    expect(
+      (await send(second, 'POST', `/api/orders/${late.orderId}/cancel-payment`)).statusCode,
+    ).toBe(200);
   });
 });

@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { InternalError, isAppError } from '@utils/errors.js';
@@ -25,7 +25,7 @@ export async function createDocument({
     const kindNorm = normalizeDocumentKind(kind);
     const file = await upload;
 
-    const row = await prisma.$transaction(async (tx) => {
+    const row = await tx(async (tx) => {
       await setUserContext(tx, { userId: actorId, role: actorRole });
 
       const created = await tx.document.create({

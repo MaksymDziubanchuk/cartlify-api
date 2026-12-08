@@ -1,6 +1,6 @@
 import type { Role } from '@prisma/client';
 
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { verifyTokenHash } from '@helpers/tokenHash.js';
 import { InternalError, isAppError, NotFoundError } from '@utils/errors.js';
@@ -49,7 +49,7 @@ export async function listSessions({
   refreshToken,
 }: SessionsActorDto): Promise<SessionsResponseDto> {
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       await setUserContext(tx, { userId, role });
 
       const current = await currentSessionIdOf(tx, userId, refreshToken);
@@ -99,7 +99,7 @@ export async function closeSession({
   sessionId,
 }: SessionsActorDto & { sessionId: string }): Promise<{ current: boolean }> {
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       await setUserContext(tx, { userId, role });
 
       const current = await currentSessionIdOf(tx, userId, refreshToken);

@@ -1,0 +1,10 @@
+{{#userName}}{{greeting}}
+
+{{/userName}}{{body}}
+
+{{#lines}}- {{line}}
+{{/lines}}
+{{button}}:
+{{alertsUrl}}
+
+{{settings}}

@@ -99,6 +99,9 @@ npm test
 # keep the test database running after the tests to look inside
 npm test -- api:orders --keep-db
 
+# no coverage: about a sixth faster, for a run that only asks whether the tests pass
+npm test -- --no-coverage
+
 # the test database alone, built from the Prisma migrations and the SQL scripts exactly as a
 # deployment does it (then compared with the reference of the structure); the integration tests
 # connect only to it, a run stops before the app is imported if the addresses are others

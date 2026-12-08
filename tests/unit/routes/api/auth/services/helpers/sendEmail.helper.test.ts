@@ -20,6 +20,7 @@ const CONFIG = {
 const SETTINGS = { emailFromName: '', emailReplyTo: 'help@cartlify.test', shopName: 'Cartlify' };
 
 const message: SendEmailInput = {
+  mail: 'verifyEmail',
   to: '  buyer@cartlify.test ',
   subject: ' Your order ',
   text: ' Thank you! ',
@@ -130,6 +131,22 @@ describe('sendEmail', () => {
       subscription_tracking: { enable: false },
       ganalytics: { enable: false },
     });
+  });
+
+  // the kind of the mail comes back with its events (decision 8 of the final check); a mail whose
+  // bounce is watched names its order or statement, never an address
+  it('tags a mail with its kind, and a mail whose bounce is watched with its order or statement', async () => {
+    const calls = stubFetch(() => textResponse('', 202));
+
+    await mailer.sendEmail(message);
+    await mailer.sendEmail({ ...message, mail: 'orderPaid', about: { orderId: 12 } });
+    await mailer.sendEmail({ ...message, mail: 'returnClosed', about: { returnId: 7 } });
+
+    expect(calls.map((call) => sentPayload(call.body).custom_args)).toEqual([
+      { mail: 'verifyEmail', environment: 'test' },
+      { mail: 'orderPaid', orderId: '12', environment: 'test' },
+      { mail: 'returnClosed', returnId: '7', environment: 'test' },
+    ]);
   });
 
   it('escapes the text when it builds the html part itself', async () => {

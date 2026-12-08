@@ -5,6 +5,10 @@ import { sessionCookie, signIn, type Session } from '../../helpers/actors.js';
 import { startApp, stopApp } from '../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../helpers/csrf.js';
 import { closeSessions, createUser, type TestUser } from '../../helpers/factories.js';
+import {
+  applyTestShopSettingsBaseline,
+  INTEGRATION_SHOP_BASELINE,
+} from '../../helpers/shopSettings.js';
 
 // A campaign from a draft to the day it goes out, each step with what its actor sees. Root gives an
 // admin the right to run the newsletters and sets the limit of the shop to one campaign in a week.
@@ -237,6 +241,8 @@ describe('a campaign from a draft to the day it goes out', () => {
       ] as const) {
         await send(rootSession, 'PUT', `/api/root/shop-settings/${key}`, { value });
       }
+      // a write reads the settings of the database into the memory: the shop of the tests on them again
+      applyTestShopSettingsBaseline(INTEGRATION_SHOP_BASELINE);
     }
   });
 });

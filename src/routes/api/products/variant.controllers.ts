@@ -26,6 +26,7 @@ import type {
 
 import { MAX_PRODUCT_IMAGES } from '@config/limits.js';
 import pickDefined from '@helpers/parameterNormalize.js';
+import { formParts } from '@helpers/formParts.js';
 import { BadRequestError } from '@utils/errors.js';
 import { discardUploads } from '@providers/files/index.js';
 
@@ -205,7 +206,7 @@ const postGalleryImages: ControllerRouter<
   const imageUploads: Array<Promise<UploadedProductImage>> = [];
 
   try {
-    for await (const part of req.parts()) {
+    for await (const part of formParts(req)) {
       if (part.type !== 'file') continue;
 
       // accept only images field, drain everything else

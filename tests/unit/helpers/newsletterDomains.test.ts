@@ -48,30 +48,26 @@ describe('newsletterAllowedDomains', () => {
   it('takes the host of the frontend without the scheme, the port and the path', async () => {
     const { newsletterAllowedDomains } = await load({
       NODE_ENV: 'production',
-      SITE_DOMAIN: '',
+      SITE_DOMAIN: 'cartlify.example',
       WEB_ORIGIN: 'https://Shop.Cartlify.Example:8443',
     });
 
-    expect(newsletterAllowedDomains()).toEqual(['shop.cartlify.example']);
+    expect(newsletterAllowedDomains()).toEqual(['cartlify.example', 'shop.cartlify.example']);
   });
 
-  it('gives only the trusted domains when the site has neither a domain nor a frontend', async () => {
+  // SITE_DOMAIN is required outside the tests (src/config/env.ts): the domain of the site is always
+  // one of them
+  it('gives the domain of the site and the trusted domains when the frontend lives on it', async () => {
     const { newsletterAllowedDomains } = await load(
-      { NODE_ENV: 'production', SITE_DOMAIN: '', WEB_ORIGIN: '' },
+      {
+        NODE_ENV: 'production',
+        SITE_DOMAIN: 'cartlify.example',
+        WEB_ORIGIN: 'https://cartlify.example',
+      },
       ['blog.partner.test'],
     );
 
-    expect(newsletterAllowedDomains()).toEqual(['blog.partner.test']);
-  });
-
-  it('gives nothing when there is nothing at all, so no address passes', async () => {
-    const { newsletterAllowedDomains } = await load({
-      NODE_ENV: 'production',
-      SITE_DOMAIN: '',
-      WEB_ORIGIN: '',
-    });
-
-    expect(newsletterAllowedDomains()).toEqual([]);
+    expect(newsletterAllowedDomains()).toEqual(['cartlify.example', 'blog.partner.test']);
   });
 
   it('keeps the domain of the tests when the site has none set', async () => {
@@ -86,7 +82,11 @@ describe('newsletterAllowedDomains', () => {
 
   it('reads the trusted domains every time: root changes them while the server runs', async () => {
     const { newsletterAllowedDomains } = await load(
-      { NODE_ENV: 'production', SITE_DOMAIN: 'cartlify.example', WEB_ORIGIN: '' },
+      {
+        NODE_ENV: 'production',
+        SITE_DOMAIN: 'cartlify.example',
+        WEB_ORIGIN: 'https://cartlify.example',
+      },
       [],
     );
     const { setShopSettingsForTest } = await import('@config/shopSettings.js');

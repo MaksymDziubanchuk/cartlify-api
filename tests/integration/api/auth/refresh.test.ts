@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
+import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
+
+import { chatWsConnectionManager } from '@routes/api/chat/ws/chatWs.connectionManager.js';
 
 import { signIn } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
@@ -103,17 +105,68 @@ describe('POST /api/auth/refresh', () => {
     expect(cookies.refreshToken?.cleared).toBe(true);
   });
 
-  // a used refresh token coming back means it was copied: every session of the user is closed
+  // the live refresh token of the latest session of the user
+  const liveTokenId = async () =>
+    (
+      await asAdmin((tx) =>
+        tx.userToken.findFirstOrThrow({
+          where: { userId, type: 'REFRESH_TOKEN', usedAt: null, revokedAt: null },
+          orderBy: { id: 'desc' },
+          select: { id: true },
+        }),
+      )
+    ).id;
+
+  // two tabs of one browser renew the session at once: the second finds the token renewed by the
+  // first a moment ago, gets an access token and keeps the refresh cookie the first tab set
+  it('gives the second of two renewals at once an access token, and no theft', async () => {
+    const { refreshToken: first } = await login();
+
+    const [one, two] = await Promise.all([
+      refresh({ refreshToken: first }),
+      refresh({ refreshToken: first }),
+    ]);
+
+    expect([one.statusCode, two.statusCode]).toEqual([204, 204]);
+    const renewed = [one, two].filter((res) => setCookies(res).refreshToken?.value);
+    expect(renewed).toHaveLength(1);
+    for (const res of [one, two]) expect(setCookies(res).accessToken?.value).toBeTruthy();
+    const live = await asAdmin((tx) =>
+      tx.userToken.count({
+        where: { userId, type: 'REFRESH_TOKEN', usedAt: null, revokedAt: null },
+      }),
+    );
+    expect(live).toBeGreaterThanOrEqual(1);
+    const thefts = await asAdmin((tx) =>
+      tx.accountLog.count({ where: { userId, event: 'session.theft' } }),
+    );
+    expect(thefts).toBe(0);
+  });
+
+  // a used refresh token coming back later than a moment means it was copied: every session of
+  // the user is closed
   it('revokes every session when an already used refresh token comes back', async () => {
     const { refreshToken: first } = await login();
+    const firstId = await liveTokenId();
 
     const rotated = await refresh({ refreshToken: first });
     expect(rotated.statusCode).toBe(204);
     const second = setCookies(rotated).refreshToken!.value;
+    // it was renewed longer ago than two tabs at once can be
+    await asAdmin((tx) =>
+      tx.userToken.update({
+        where: { id: firstId },
+        data: { usedAt: new Date(Date.now() - 31_000) },
+      }),
+    );
 
+    const closed = jest.spyOn(chatWsConnectionManager, 'closeActor');
     const reused = await refresh({ refreshToken: first });
     expect(reused.statusCode).toBe(403);
     expect(reused.json()).toMatchObject({ errorCode: 'REFRESH_TOKEN_REUSE_DETECTED' });
+    // the chat sockets of the person close with the sessions (answer 50 of the check of the logic)
+    expect(closed).toHaveBeenCalledWith(user.id, 'SESSION_CLOSED');
+    closed.mockRestore();
 
     // the token the rightful owner got is closed as well: closed, not stolen, so it is a plain
     // refusal that closes nothing more

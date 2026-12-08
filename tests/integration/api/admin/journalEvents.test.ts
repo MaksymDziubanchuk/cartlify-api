@@ -16,7 +16,7 @@ import {
   uniqueTag,
   type TestUser,
 } from '../../../helpers/factories.js';
-import { deliveryBody, placeOrder } from '../../../helpers/orders.js';
+import { deliveryBody, placeOrder, seenStatusOf, stepParcel } from '../../../helpers/orders.js';
 import { placePaidOrder } from '../../../helpers/payments.js';
 import { createProductForm } from '../../../helpers/productForm.js';
 
@@ -345,24 +345,31 @@ describe('the events of the lines of an order', () => {
       delivery,
     );
 
-  const step = (orderId: number, status: string, extra: object = {}) =>
-    send('PATCH', `/api/orders/${orderId}/status`, { status, ...extra });
+  const step = async (orderId: number, status: string, extra: object = {}) =>
+    send('PATCH', `/api/orders/${orderId}/status`, {
+      from: await seenStatusOf(orderId),
+      status,
+      ...extra,
+    });
 
-  it('names the steps of shipping and the steps back, one at a time', async () => {
+  // a manual order follows its parcels: its send is recorded, its parcel delivered and back
+  it('names the send of a manual order and the steps of its parcel', async () => {
     const orderId = await paid();
 
-    expect((await step(orderId, 'shipped', { shipments: [{ carrier: 'DHL' }] })).statusCode).toBe(
+    const sent = await send('POST', `/api/orders/${orderId}/shipments`, {
+      shipments: [{ carrier: 'DHL' }],
+    });
+    expect(sent.statusCode).toBe(200);
+    const parcelId = sent.json().shipments[0].id as number;
+    expect((await stepParcel(app, csrf, admin, orderId, parcelId, 'delivered')).statusCode).toBe(
       200,
     );
-    expect((await step(orderId, 'delivered')).statusCode).toBe(200);
-    expect((await step(orderId, 'shipped')).statusCode).toBe(200);
-    expect((await step(orderId, 'paid', { keepShippingCost: false })).statusCode).toBe(200);
+    expect((await stepParcel(app, csrf, admin, orderId, parcelId, 'sent')).statusCode).toBe(200);
 
     expect(await linesOf('order', orderId)).toEqual([
       'ORDER_STATUS_CHANGE order.ship',
-      'ORDER_STATUS_CHANGE order.deliver',
-      'ORDER_STATUS_CHANGE order.deliver_back',
-      'ORDER_STATUS_CHANGE order.ship_back',
+      'ORDER_SHIPMENT_CHANGE order.parcel_deliver',
+      'ORDER_SHIPMENT_CHANGE order.parcel_deliver_back',
     ]);
   });
 
@@ -384,28 +391,31 @@ describe('the events of the lines of an order', () => {
   });
 
   it('names the steps of the route of many orders apart from the ones of the route of one', async () => {
-    const first = await paid();
+    const first = await paid({ ...person, method: 'pickup' });
     const second = await paid({ ...person, method: 'pickup' });
 
     const shipped = await send('POST', '/api/orders/status', {
       status: 'shipped',
-      orders: [{ orderId: first }, { orderId: second }],
+      orders: [
+        { orderId: first, from: await seenStatusOf(first) },
+        { orderId: second, from: await seenStatusOf(second) },
+      ],
     });
     const delivered = await send('POST', '/api/orders/status', {
       status: 'delivered',
-      orders: [{ orderId: first }],
+      orders: [{ orderId: first, from: await seenStatusOf(first) }],
     });
     const back = await send('POST', '/api/orders/status', {
       status: 'paid',
-      orders: [{ orderId: second }],
+      orders: [{ orderId: second, from: await seenStatusOf(second) }],
     });
 
     expect(shipped.statusCode).toBe(200);
     expect(delivered.statusCode).toBe(200);
     expect(back.statusCode).toBe(200);
     expect(await linesOf('order', first)).toEqual([
-      'ORDER_STATUS_CHANGE order.ship_bulk',
-      'ORDER_STATUS_CHANGE order.deliver_bulk',
+      'ORDER_STATUS_CHANGE order.pickup_ready_bulk',
+      'ORDER_STATUS_CHANGE order.pickup_collected_bulk',
     ]);
     expect(await linesOf('order', second)).toEqual([
       'ORDER_STATUS_CHANGE order.pickup_ready_bulk',
@@ -417,7 +427,7 @@ describe('the events of the lines of an order', () => {
   // both is a line of each
   it('names the change of the details of a send, of its cost and of the delivery data', async () => {
     const orderId = await paid();
-    await step(orderId, 'shipped', { shipments: [{ carrier: 'DHL' }] });
+    await send('POST', `/api/orders/${orderId}/shipments`, { shipments: [{ carrier: 'DHL' }] });
     const [shipment] = await asAdmin((tx) => tx.orderShipment.findMany({ where: { orderId } }));
     const second = await paid();
     const url = `/api/orders/${orderId}/shipments/${shipment!.id}`;

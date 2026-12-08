@@ -168,7 +168,7 @@ export async function disputeFactsOf(
     : null;
   const sends = dispute.orderId
     ? await db.orderShipment.findMany({
-        where: { orderId: dispute.orderId, returnId: null, rolledBackAt: null },
+        where: { orderId: dispute.orderId, returnId: null },
         orderBy: { id: 'asc' },
         select: { carrier: true, trackingNumber: true, shippedAt: true },
       })

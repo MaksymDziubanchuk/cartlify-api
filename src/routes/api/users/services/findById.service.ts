@@ -1,8 +1,10 @@
 import { Prisma } from '@prisma/client';
+import { HIDDEN_TEXT } from '@helpers/rootHidden.js';
 import { shopSettings } from '@config/shopSettings.js';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { isAppError, BadRequestError, NotFoundError, InternalError } from '@utils/errors.js';
 import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
+import { seesShopMoney } from '@db/moneyManager.helper.js';
 import { assertEmail } from '@helpers/validateEmail.js';
 import { avatarOf, nameGivesLetter } from '@utils/avatar.util.js';
 import { countReviewRemovals } from '@routes/api/products/services/helpers/reviewRemovals.helper.js';
@@ -46,6 +48,19 @@ async function emailForAvatar(tx: Prisma.TransactionClient, id: number): Promise
   return row?.email ?? null;
 }
 
+// the block of the account, as root set it
+async function blockOf(db: Parameters<Parameters<typeof tx>[0]>[0], id: number) {
+  const row = await db.user.findUnique({
+    where: { id },
+    select: { blockedAt: true, blockReason: true, blockNote: true },
+  });
+  return {
+    blockedAt: row?.blockedAt ?? null,
+    blockReason: row?.blockReason ?? null,
+    blockNote: row?.blockNote ?? null,
+  };
+}
+
 export async function findById({
   actorId,
   actorRole,
@@ -63,9 +78,14 @@ export async function findById({
   const isAdmin = actorRole === 'ADMIN' || actorRole === 'ROOT';
   const period = isAdmin ? resolveProfilePeriod({ from, to }) : null;
   const lists = isAdmin ? parseProfileLists(include) : [];
+  // the sums of the orders of a person are sums over several orders: money of the shop (an admin
+  // without the right of the money reads them null, CLAUDE.md, the right of the money)
+  const seesMoney = lists.includes('orders')
+    ? await seesShopMoney({ actorId: Number(actorId), actorRole })
+    : false;
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       // the db function serves only a signed-in actor, so it needs the actor context
       await setUserContext(tx, { userId: actorId, role: actorRole });
 
@@ -101,12 +121,23 @@ export async function findById({
           ? user.email
           : await emailForAvatar(tx, id);
 
+      // an admin knows which root it is (the id and the role), never its person: the name, the
+      // email, the phone and the picture
+      const rootToAdmin = actorRole === 'ADMIN' && user.role === 'ROOT';
       const profile: PublicUserProfileDto = {
         id: user.id as UserId,
         createdAt: user.createdAt,
         updatedAt: user.updatedAt,
-        ...(user.name ? { name: user.name } : {}),
-        ...avatarOf({ ...user, email: letterEmail, deleted: user.deletedAt !== null }),
+        ...(user.name ? { name: rootToAdmin ? HIDDEN_TEXT : user.name } : {}),
+        ...(rootToAdmin
+          ? avatarOf({
+              id: user.id,
+              avatarUrl: null,
+              name: null,
+              email: HIDDEN_TEXT,
+              deleted: false,
+            })
+          : avatarOf({ ...user, email: letterEmail, deleted: user.deletedAt !== null })),
       };
 
       if (!period) return profile;
@@ -116,7 +147,7 @@ export async function findById({
       if (email === null || role === null || authProvider === null || isVerified === null) {
         throw new InternalError({ reason: 'USER_ADMIN_PROFILE_INCOMPLETE' });
       }
-      assertEmail(email);
+      if (!rootToAdmin) assertEmail(email);
 
       // the open chat of the user with an admin: the admin goes from the profile into it
       const chat = await tx.chatThread.findFirst({
@@ -127,13 +158,14 @@ export async function findById({
 
       return {
         ...profile,
-        email,
+        email: rootToAdmin ? HIDDEN_TEXT : email,
         role,
         authProvider,
         isVerified,
         ...(user.locale ? { locale: user.locale } : {}),
-        ...(user.phone ? { phone: user.phone } : {}),
+        ...(user.phone ? { phone: rootToAdmin ? HIDDEN_TEXT : user.phone } : {}),
         ...(user.deletedAt ? { deletedAt: user.deletedAt } : {}),
+        ...(await blockOf(tx, id)),
         openChatThreadId: chat?.id ?? null,
         // past the limit the page tells the admin to take the account to root
         avatarRemovals: await countAvatarRemovals(tx, id),
@@ -148,10 +180,15 @@ export async function findById({
         period,
         // the answer names the end of the period, now unless it came; the lists end there only
         // when it came
-        ...(await loadProfileLists(tx, id, lists, {
-          from: period.from,
-          to: to ? period.to : null,
-        })),
+        ...hideRootFrom(
+          actorRole,
+          role,
+          await loadProfileLists(tx, id, lists, {
+            from: period.from,
+            to: to ? period.to : null,
+            seesMoney,
+          }),
+        ),
       };
     });
   } catch (err) {
@@ -159,4 +196,21 @@ export async function findById({
 
     throw new InternalError({ reason: 'USERS_FIND_BY_ID_UNEXPECTED' }, err);
   }
+}
+
+// an admin does not see who root is, from where, with what or when (docs/features.md): the account
+// log and the consents of root are no lists of an admin at all (a period of the card would tell the
+// time of a login by narrowing it, and a consent given at a login keeps the time of the login), as
+// the journals of the accounts and of the consents have no line of root for an admin
+function hideRootFrom<T extends { accountLog?: object[]; consents?: object[] }>(
+  viewer: string,
+  role: string,
+  lists: T,
+): T {
+  if (viewer === 'ROOT' || role !== 'ROOT') return lists;
+  return {
+    ...lists,
+    ...(lists.accountLog ? { accountLog: [] } : {}),
+    ...(lists.consents ? { consents: [] } : {}),
+  };
 }

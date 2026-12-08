@@ -10,6 +10,7 @@ import type {
   UpdateMeDto,
   UserByIdResponseDto,
   DeleteUserByIdDto,
+  DeleteUserByIdBodyDto,
   DeleteMeBodyDto,
   DeleteMeDto,
   FindUsersDto,
@@ -23,8 +24,12 @@ import { discardUploads, type UploadImageResult } from '@providers/files/index.j
 import { BadRequestError } from '@utils/errors.js';
 
 import pickDefined from '@helpers/parameterNormalize.js';
+import { formParts } from '@helpers/formParts.js';
 import { clearAuthCookies } from '@routes/api/auth/services/helpers/authCookies.helper.js';
 import { usersServices } from './users.services.js';
+import { requestEmailChange } from './services/emailChange.service.js';
+import { blockUser, unblockUser } from './services/blockUser.service.js';
+import type { BlockReason } from '@services/email/templates/users/accountBlocked.template.js';
 import type { ExportPersonResponseDto } from './services/exportPerson.service.js';
 import { UserId } from 'types/ids.js';
 
@@ -106,7 +111,7 @@ const patchMe: ControllerRouter<{}, UpdateMeBodyDto, {}, UserResponseDto> = asyn
   try {
     if (req.isMultipart()) {
       // parse multipart parts manually because file streams must be consumed during parsing
-      for await (const part of req.parts()) {
+      for await (const part of formParts(req)) {
         if (part.type === 'file') {
           // a file input left empty: the browser sends the part without a file name and without
           // bytes. No file was chosen, the other fields of the form are saved
@@ -204,14 +209,19 @@ const getUserById: ControllerRouter<
   return reply.code(200).send(result);
 };
 
-const deleteUserById: ControllerRouter<GetUserByIdParamsDto, {}, {}, MessageResponseDto> = async (
-  req,
-  reply,
-) => {
+const deleteUserById: ControllerRouter<
+  GetUserByIdParamsDto,
+  DeleteUserByIdBodyDto,
+  {},
+  MessageResponseDto
+> = async (req, reply) => {
   const { id: actorId } = req.user as UserEntity;
   const userId = Number(req.params.userId);
 
-  const args = pickDefined<DeleteUserByIdDto>({ actorId, userId, log: req.log }, {});
+  const args = pickDefined<DeleteUserByIdDto>(
+    { actorId, userId, log: req.log },
+    { deleteReviews: req.body?.deleteReviews },
+  );
   const result = await usersServices.deleteUserById(args);
   return reply.code(200).send(result);
 };
@@ -236,11 +246,11 @@ const deleteUserAvatar: ControllerRouter<
 // keep their access only until their access token runs out
 const deleteMe: ControllerRouter<{}, DeleteMeBodyDto, {}, void> = async (req, reply) => {
   const { id } = req.user as UserEntity;
-  const { password, confirmOpenOrders } = req.body ?? {};
+  const { password, confirmOpenOrders, deleteReviews } = req.body ?? {};
 
   const args = pickDefined<DeleteMeDto>(
     { userId: id, log: req.log },
-    { password, confirmOpenOrders },
+    { password, confirmOpenOrders, deleteReviews, sessionId: req.sessionId },
   );
   await usersServices.deleteMe(args);
 
@@ -248,7 +258,55 @@ const deleteMe: ControllerRouter<{}, DeleteMeBodyDto, {}, void> = async (req, re
   return reply.code(204).send();
 };
 
+// root blocks an account, and lets it in again
+const putUserBlock: ControllerRouter<
+  GetUserByIdParamsDto,
+  { reason: BlockReason; note?: string },
+  {},
+  MessageResponseDto
+> = async (req, reply) => {
+  const { id: actorId } = req.user as UserEntity;
+  const result = await blockUser({
+    actorId,
+    userId: Number(req.params.userId),
+    reason: req.body.reason,
+    note: req.body.note ?? null,
+    log: req.log,
+  });
+  return reply.code(200).send(result);
+};
+
+const deleteUserBlock: ControllerRouter<GetUserByIdParamsDto, {}, {}, MessageResponseDto> = async (
+  req,
+  reply,
+) => {
+  const { id: actorId } = req.user as UserEntity;
+  return reply.code(200).send(await unblockUser({ actorId, userId: Number(req.params.userId) }));
+};
+
+// the change of the email: the link goes to the new address
+const postMeEmail: ControllerRouter<
+  {},
+  { newEmail: string; code?: string },
+  {},
+  MessageResponseDto
+> = async (req, reply) => {
+  const { id, role } = req.user as UserEntity;
+  const result = await requestEmailChange({
+    userId: Number(id),
+    role,
+    sessionId: req.sessionId,
+    newEmail: req.body.newEmail,
+    code: req.body.code,
+    log: req.log,
+  });
+  return reply.code(200).send(result);
+};
+
 export const usersController = {
+  postMeEmail,
+  putUserBlock,
+  deleteUserBlock,
   getUsers,
   getMe,
   getMeExport,

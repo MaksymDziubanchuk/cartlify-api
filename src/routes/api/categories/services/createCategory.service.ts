@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { getPgMessage, prisma } from '@db/client.js';
+import { getPgMessage, tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { AppError, ConflictError, InternalError, isAppError } from '@utils/errors.js';
@@ -46,7 +46,7 @@ export async function createCategory({
 
   try {
     // create category row and log admin action in one tx
-    const created = await prisma.$transaction(async (tx) => {
+    const created = await tx(async (tx) => {
       // set db session context for rls policies
       await setUserContext(tx, { userId: actorId, role: actorRole });
 

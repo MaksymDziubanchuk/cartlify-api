@@ -60,7 +60,8 @@ async function freshVariant(db: DbSession, price = 20) {
   return { productId: row!.id, variantId };
 }
 
-// one more variant of the product (or its first one), 50 units of it in a batch
+// one more variant of the product (or its first one) with a picture of its own (a buyer sees it, it
+// is for sale), 50 units of it in a batch
 async function addVariant(db: DbSession, productId: number, price: number, position: number) {
   await db.as(asAdmin());
   const [variant] = await db.rows<{ id: number }>(
@@ -69,6 +70,18 @@ async function addVariant(db: DbSession, productId: number, price: number, posit
     productId,
     position,
     price,
+  );
+  const [image] = await db.rows<{ id: number }>(
+    `insert into cartlify.product_images ("productId", url, position)
+     values ($1, $2, $3) returning id`,
+    productId,
+    `https://res.cloudinary.com/demo/image/upload/v1/products/test/sale-${uniqueTag()}.jpg`,
+    position,
+  );
+  await db.rows(
+    'insert into cartlify.variant_images ("variantId", "imageId", position) values ($1, $2, 1) returning id',
+    variant!.id,
+    image!.id,
   );
   await batchIdOf(db, asAdmin(), variant!.id, { quantity: 50 });
   return variant!.id;

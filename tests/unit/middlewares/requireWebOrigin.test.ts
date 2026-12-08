@@ -44,8 +44,10 @@ describe('requireWebOrigin', () => {
     },
   );
 
-  it('forbids every page when WEB_ORIGIN is not set in production', async () => {
-    const requireWebOrigin = await load('');
+  // a production server always has its WEB_ORIGIN (the start stops without it:
+  // tests/unit/config/env.test.ts), and localhost is never let in beside it
+  it('forbids localhost in production', async () => {
+    const requireWebOrigin = await load('https://shop.example.com');
 
     await expect(requireWebOrigin(requestFrom('http://localhost:3000'))).rejects.toMatchObject({
       errorCode: 'ORIGIN_NOT_ALLOWED',

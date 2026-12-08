@@ -27,7 +27,7 @@ export function toUserId(actorId: string | number): number {
 }
 
 // resolves stored chat sender type from actor role
-function getSenderType(actorRole: Role): ChatSenderType {
+export function getSenderType(actorRole: Role): ChatSenderType {
   if (actorRole === 'GUEST') return 'guest';
   if (actorRole === 'USER') return 'user';
   if (actorRole === 'ADMIN' || actorRole === 'ROOT') return 'admin';

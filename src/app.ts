@@ -36,10 +36,11 @@ import { deliveryDtoSchemas } from '@schemas/dto/delivery.dtoSchemas.js';
 import { shopSettingsDtoSchemas } from '@schemas/dto/shopSettings.dtoSchemas.js';
 import { taxesDtoSchemas } from '@schemas/dto/taxes.dtoSchemas.js';
 import { newslettersDtoSchemas } from '@schemas/dto/newsletters.dtoSchemas.js';
+import { mailDtoSchemas } from '@schemas/dto/mail.dtoSchemas.js';
 import { newslettersAdminDtoSchemas } from '@schemas/dto/newslettersAdmin.dtoSchemas.js';
 import { newslettersCampaignDtoSchemas } from '@schemas/dto/newslettersCampaign.dtoSchemas.js';
 import requestResponseLogger from '@middlewares/requestResponseLogger.js';
-import errorNormalizer from '@middlewares/errorNormalizer.js';
+import errorNormalizer, { frameworkErrorReply } from '@middlewares/errorNormalizer.js';
 import { holdsNul } from '@helpers/nulText.js';
 import { requestContext, requestContextOf } from '@helpers/requestContext.js';
 import { BadRequestError } from '@utils/errors.js';
@@ -60,13 +61,28 @@ export const app = fastify({
 
   // coerce query/body types; multipleOf of money (0.01) is checked to 8 places, without it a
   // price like 10.01 divides by 0.01 into 1000.9999999999999 and is refused
-  ajv: { customOptions: { coerceTypes: true, multipleOfPrecision: 8 } },
+  // x-money: the kind of a field of money (shop, buyer, carrierQuote, none), a mark for the swagger
+  // and its guard test (tests/integration/api/system/moneyFields.test.ts), no rule of the values
+  ajv: { customOptions: { coerceTypes: true, multipleOfPrecision: 8, keywords: ['x-money'] } },
 
   // behind the proxy of the host: the address of a client is the one the proxy names
   // (x-forwarded-for), not the address of the proxy, so the limits count each client. The first
   // TRUST_PROXY_HOPS hops are trusted (hop 0 is the connection itself); the left part of the
   // header is written by the client, it is never trusted further
   trustProxy: (_address: string, hop: number) => hop < env.TRUST_PROXY_HOPS,
+
+  // a path parameter the router cannot read (a broken %-sign, over 100 signs) is answered in
+  // the shape of every other api error
+  frameworkErrors: frameworkErrorReply,
+});
+
+// a NUL sign is no text postgres keeps: in the query or in a path parameter of a route that reads
+// them it failed with 500 at the database (the json body has its own check in its parser below)
+app.addHook('preValidation', async (req) => {
+  const schema = req.routeOptions.schema;
+  if ((schema?.querystring && holdsNul(req.query)) || (schema?.params && holdsNul(req.params))) {
+    throw new BadRequestError('TEXT_NUL_FORBIDDEN');
+  }
 });
 
 // the address and the browser of each request go with the work done for it, the admin log keeps
@@ -171,6 +187,7 @@ for (const schema of [
   ...newslettersDtoSchemas,
   ...newslettersAdminDtoSchemas,
   ...newslettersCampaignDtoSchemas,
+  ...mailDtoSchemas,
 ]) {
   // add schemas to ajv
   app.addSchema(schema);

@@ -896,6 +896,7 @@ const newslettersCampaignsResponseSchema = {
       description: 'The cursor of the next page, null on the last one.',
     },
     total: {
+      'x-money': 'none',
       type: 'integer',
       description: 'How many campaigns the filters find, on all pages.',
     },

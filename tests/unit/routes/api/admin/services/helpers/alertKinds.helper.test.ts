@@ -11,7 +11,6 @@ import {
   assertThreshold,
   numbersReady,
   thresholdOf,
-  workerStalled,
 } from '@routes/api/admin/services/helpers/alertKinds.helper.js';
 import { alertListOf } from '@routes/api/admin/services/helpers/alertLists.helper.js';
 
@@ -33,25 +32,16 @@ describe('alertKindsOf', () => {
     expect(alertKindsOf('ADMIN', NONE)).toEqual([...ADMIN_ALERT_KINDS]);
   });
 
-  // the alerts of the money go apart, each followed on its own: the refunds of each kind in transit
-  // too long and failed, then the disputes, after the chats and before the statements of return; the
-  // refunds made by hand and the refusal of the rest after a dispute lost are root's and a money
-  // admin's
-  it('puts the alerts of the money after the chats, each kind of refund apart, then the disputes', () => {
-    const kinds = alertKindsOf('ADMIN', NONE);
-    const at = kinds.indexOf('chats_waiting') + 1;
+  // the refunds of the money journal, the disputes and the money journal are the finances (decision
+  // 21 of the check of the logic): an admin without the right of the money has no alert whose list
+  // answers them 403
+  it('gives an admin without the right of the money no alert whose list is of the finances', () => {
+    const finances = /^\/api\/(payments\/(refunds|disputes)$|admin\/(money-log|reports))/;
+    const ofFinances = alertKindsOf('ADMIN', NONE).filter((kind) =>
+      finances.test(alertListOf(kind, alertWindowOf(kind, 1, NOW, '2026-10-25'))?.path ?? ''),
+    );
 
-    expect(kinds.slice(at, at + 9)).toEqual([
-      'late_refunds',
-      'late_refunds_in_transit',
-      'late_refunds_failed',
-      'return_refunds_in_transit',
-      'return_refunds_failed',
-      'dispute_refunds_in_transit',
-      'disputes_to_answer',
-      'disputes_lost',
-      'returns_manual_check',
-    ]);
+    expect(ofFinances).toEqual([]);
   });
 
   // the refunds made by hand to decide on, the warnings and the reviews of the provider, the fiscal
@@ -59,13 +49,23 @@ describe('alertKindsOf', () => {
   // the admins and the tax of the countries are root alone
   it('gives the money kinds to root and to an admin with the right of the money, the kinds of root to root alone', () => {
     const money = [
+      'late_refunds',
+      'late_refunds_in_transit',
+      'late_refunds_failed',
+      'return_refunds_in_transit',
+      'return_refunds_failed',
       'hand_refunds_in_transit',
       'hand_refunds_failed',
       'compensation_refunds_in_transit',
       'compensation_refunds_failed',
+      'dispute_refunds_in_transit',
       'dispute_refunds_failed',
+      'disputes_to_answer',
+      'disputes_lost',
+      'payment_fees_foreign',
       'bank_money_to_decide',
       'returns_money_short',
+      'returns_money_to_send',
       'hand_refunds_to_explain',
       'hand_refunds_to_decide',
       'fraud_warnings',
@@ -78,10 +78,12 @@ describe('alertKindsOf', () => {
     expect(MONEY_ALERT_KINDS).toEqual(money);
     expect(ROOT_ALERT_KINDS).toEqual([
       'admin_actions',
+      'shop_mails_bouncing',
       'tax_threshold_near',
       'tax_threshold_passed',
       'tax_threshold_dropped',
       'tax_sales_stopped',
+      'tax_vat_change_pending',
       'tax_parcel_limit_refusals',
       'tax_rate_soon',
       'tax_threshold_period_ended',
@@ -152,43 +154,21 @@ describe('alertKindsOf', () => {
     const kinds = alertKindsOf('ADMIN', NONE);
     const at = kinds.indexOf('shipped_without_tracking') + 1;
 
-    expect(kinds.slice(at, at + 5)).toEqual([
+    expect(kinds.slice(at, at + 6)).toEqual([
       'parcels_not_collected',
       'parcels_void_pending',
       'parcels_coming_back',
       'parcels_lost',
       'parcels_ahead_of_order',
+      'parcels_problem',
     ]);
-    expect(kinds[kinds.indexOf('worker_stalled') + 1]).toBe('delivery_provider_down');
+    expect(kinds[kinds.indexOf('worker_stalled') + 1]).toBe('automation_failed');
+    expect(kinds[kinds.indexOf('automation_failed') + 1]).toBe('delivery_provider_down');
   });
 
   it('names seven kinds of the newsletters, none of them in the kinds of every admin', () => {
     expect(NEWSLETTER_ALERT_KINDS).toHaveLength(7);
     for (const kind of NEWSLETTER_ALERT_KINDS) expect(ADMIN_ALERT_KINDS).not.toContain(kind);
-  });
-});
-
-describe('workerStalled', () => {
-  const ago = (seconds: number) => new Date(NOW - seconds * 1000);
-
-  it('names no stop of a worker that never started', () => {
-    expect(workerStalled({ startedAt: null, lastRunAt: null }, 180, NOW)).toBe(false);
-  });
-
-  it('names no stop of a worker that ran within the seconds of the threshold', () => {
-    expect(workerStalled({ startedAt: ago(3600), lastRunAt: ago(30) }, 180, NOW)).toBe(false);
-    expect(workerStalled({ startedAt: ago(3600), lastRunAt: ago(180) }, 180, NOW)).toBe(false);
-  });
-
-  it('names a stop of a worker that has not run for longer', () => {
-    expect(workerStalled({ startedAt: ago(3600), lastRunAt: ago(181) }, 180, NOW)).toBe(true);
-    expect(workerStalled({ startedAt: ago(3600), lastRunAt: ago(400) }, 600, NOW)).toBe(false);
-  });
-
-  // a worker that started and never ran is counted from its start
-  it('gives a worker that never ran the time from its start', () => {
-    expect(workerStalled({ startedAt: ago(60), lastRunAt: null }, 180, NOW)).toBe(false);
-    expect(workerStalled({ startedAt: ago(600), lastRunAt: null }, 180, NOW)).toBe(true);
   });
 });
 
@@ -231,7 +211,6 @@ describe('thresholdOf', () => {
 
   it.each([
     ['pickup_not_collected', 'days'],
-    ['shipped_without_cost', 'days'],
     ['expiring_batches', 'days'],
     ['late_refunds', 'days'],
     ['late_refunds_in_transit', 'days'],
@@ -249,7 +228,9 @@ describe('thresholdOf', () => {
     ['returns_money_late', 'days'],
     ['returns_goods_late', 'days'],
     ['worker_stalled', 'seconds'],
+    ['automation_failed', 'hours'],
     ['admin_actions', 'hours'],
+    ['shop_mails_bouncing', 'mails'],
     ['newsletter_undelivered', 'percent'],
     ['newsletter_rejected', 'percent'],
     ['newsletter_complaints', 'permille'],
@@ -271,6 +252,7 @@ describe('thresholdOf', () => {
     'products_hidden_from_buyers',
     'expired_batches',
     'chats_waiting',
+    'buyer_mails_bounced',
     'late_refunds_failed',
     'return_refunds_failed',
     'hand_refunds_failed',
@@ -286,6 +268,7 @@ describe('thresholdOf', () => {
     'parcels_coming_back',
     'parcels_lost',
     'parcels_ahead_of_order',
+    'parcels_problem',
     'receipts_refused',
     'tax_threshold_passed',
     'tax_threshold_dropped',
@@ -448,9 +431,6 @@ describe('alertWindowOf', () => {
     });
     expect(alertWindowOf('pickup_not_collected', 7, NOW, '2026-10-25')).toEqual({
       before: new Date(NOW - 7 * DAY),
-    });
-    expect(alertWindowOf('shipped_without_cost', 3, NOW, '2026-10-25')).toEqual({
-      before: new Date(NOW - 3 * DAY),
     });
     expect(alertWindowOf('admin_actions', 24, NOW, '2026-10-25')).toEqual({
       since: new Date(NOW - 24 * 3_600_000),
@@ -652,12 +632,20 @@ describe('alertListOf', () => {
     });
   });
 
-  it('sends to the orders with a send that lacks its cost, sent before the threshold', () => {
-    expect(listOf('shipped_without_cost', 3)).toEqual({
+  // the buyer was reminded: the system refuses the pickup soon, told at once with no threshold
+  it('sends to the pickups the system refuses soon, the one ready the longest first', () => {
+    expect(listOf('pickup_refusal_soon', null)).toEqual({
+      path: '/api/orders',
+      query: { pickups: 'refusal_due', sortBy: 'updatedAt', sortDir: 'asc' },
+    });
+  });
+
+  // the cost waits for a person with the right of the money: every send without it is a case at once
+  it('sends to the orders with a send that lacks its cost, the longest waiting first', () => {
+    expect(listOf('shipped_without_cost', null)).toEqual({
       path: '/api/orders',
       query: {
         shippingCostMissing: 'true',
-        shippedTo: new Date(NOW - 3 * DAY).toISOString(),
         sortBy: 'shippingCostMissingSince',
         sortDir: 'asc',
       },
@@ -771,6 +759,7 @@ describe('alertListOf', () => {
       ['parcels_coming_back', 'coming_back'],
       ['parcels_lost', 'lost'],
       ['parcels_ahead_of_order', 'ahead'],
+      ['parcels_problem', 'problem'],
     ] as const) {
       expect(listOf(kind, null)).toEqual({
         path: '/api/orders',
@@ -789,6 +778,11 @@ describe('alertListOf', () => {
     expect(listOf('returns_money_short', null)).toEqual({
       path: '/api/returns',
       query: { state: 'open', moneyShort: 'true' },
+    });
+    // the money an admin without the right left on the shelf waits for one of them, oldest first
+    expect(listOf('returns_money_to_send', null)).toEqual({
+      path: '/api/returns',
+      query: { state: 'open', moneyAwaitsManager: 'true', sortBy: 'statedAt', sortDir: 'asc' },
     });
   });
 

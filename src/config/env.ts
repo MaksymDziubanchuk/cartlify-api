@@ -16,6 +16,7 @@ declare global {
       WEB_ORIGIN: string;
       API_ORIGIN: string;
       SITE_DOMAIN: string;
+      RETENTION_TAX_DOCUMENTS_MIN_DAYS?: string;
 
       DATABASE_URL: string;
 
@@ -46,6 +47,7 @@ declare global {
       LIMIT_MAIL_PER_EMAIL?: string;
       LIMIT_CHECKOUT_PER_USER?: string;
       LIMIT_DELIVERY_PRICES_PER_USER?: string;
+      LIMIT_WAITING_ORDERS_PER_USER?: string;
       LIMIT_PASSWORD_CHANGE_PER_USER?: string;
       LIMIT_EXPORT_PER_USER?: string;
       LIMIT_REVIEW_PER_USER?: string;
@@ -83,6 +85,9 @@ declare global {
       WEB_PAGE_PRODUCT_REVIEWS?: string;
       WEB_PAGE_PRODUCT?: string;
       WEB_PAGE_CATEGORY?: string;
+      WEB_PAGE_ADMIN_ALERTS?: string;
+      WEB_PAGE_EMAIL_CHANGE?: string;
+      WEB_PAGE_EMAIL_UNDO?: string;
       WEB_PAGE_NEWSLETTER_CONFIRM?: string;
       WEB_PAGE_NEWSLETTER_DECLINE?: string;
       WEB_PAGE_NEWSLETTER_MANAGE?: string;
@@ -116,6 +121,7 @@ declare global {
       SHIPPYPRO_WEBHOOK_SECRET: string;
 
       SENDGRID_API_KEY: string;
+      SENDGRID_WEBHOOK_KEY: string;
 
       EMAIL_FROM: string;
 
@@ -169,6 +175,16 @@ declare global {
 dotenv.config({ quiet: true });
 
 // fail fast on missing required vars; a value of spaces only is missing too
+// the environment of the key of fiskaly: test unless set; a word other than test or live is a typo,
+// never the test environment, where every receipt passes for one the tax authority has
+function fiskalyEnvironment(): 'test' | 'live' {
+  const value = process.env.FISKALY_ENVIRONMENT?.trim().toLowerCase() || 'test';
+  if (value !== 'test' && value !== 'live') {
+    throw new Error('FISKALY_ENVIRONMENT must be test or live');
+  }
+  return value;
+}
+
 function required(name: string): string {
   const value = process.env[name];
   if (!value?.trim()) throw new Error(`Missing required env variable: ${name}`);
@@ -254,9 +270,9 @@ function newsletterSetting(name: string, nodeEnv: string): string {
 
 // SendGrid signs the events of its Event Webhook with ECDSA over the curve P-256 and shows the public
 // half in its settings as the base64 of the DER SPKI. A key that is anything else would refuse every
-// event, and the bounces and the complaints would never reach the subscriptions
-function newsletterWebhookKey(nodeEnv: string): string {
-  const name = 'SENDGRID_NEWSLETTER_WEBHOOK_KEY';
+// event: the bounces and the complaints would never reach the subscriptions (the account of the
+// newsletters), the bounces of the mails of the buyers never their orders (the account of the orders)
+function webhookKey(name: string, nodeEnv: string): string {
   const value = newsletterSetting(name, nodeEnv);
   if (!value) return value;
 
@@ -315,7 +331,7 @@ function newsletterSecret(name: string, nodeEnv: string): string {
 // the settings of the newsletters and of the captcha, in the order of the errors a start gives
 function newsletterSettings(nodeEnv: string) {
   const SENDGRID_NEWSLETTER_API_KEY = newsletterSetting('SENDGRID_NEWSLETTER_API_KEY', nodeEnv);
-  const SENDGRID_NEWSLETTER_WEBHOOK_KEY = newsletterWebhookKey(nodeEnv);
+  const SENDGRID_NEWSLETTER_WEBHOOK_KEY = webhookKey('SENDGRID_NEWSLETTER_WEBHOOK_KEY', nodeEnv);
   const NEWSLETTER_EMAIL_FROM = newsletterSender(nodeEnv);
   const NEWSLETTER_BLOCK_SECRET = newsletterSecret('NEWSLETTER_BLOCK_SECRET', nodeEnv);
   const NEWSLETTER_LINK_SECRET = newsletterSecret('NEWSLETTER_LINK_SECRET', nodeEnv);
@@ -536,14 +552,27 @@ export default {
   // host bind and db url
   HOST: process.env.HOST ? process.env.HOST : '0.0.0.0',
   DATABASE_URL: process.env.DATABASE_URL || '',
-  WEB_ORIGIN: process.env.WEB_ORIGIN || '',
+  // the address of the site: every link of a mail is built on it (the confirmation of an email, the
+  // reset of a password, the pages of an order). Without it a registration makes the account and
+  // then fails on its mail, so it is required in development as in production (the dev server is a
+  // copy of production), only the tests may go without
+  WEB_ORIGIN: NODE_ENV === 'test' ? process.env.WEB_ORIGIN || '' : required('WEB_ORIGIN'),
   // the address the API is reached on from outside; the one-click unsubscribe of a newsletter mail
   // (the header List-Unsubscribe) names it, a mail client posts there. Required in development as in
   // production (the dev server is a copy of production), only the tests may go without; the form
   // is checked in helpers/apiOrigin.ts
   API_ORIGIN: NODE_ENV === 'test' ? process.env.API_ORIGIN || '' : required('API_ORIGIN'),
-  // domain the site lives on, the address of a deleted account is built on it
-  SITE_DOMAIN: process.env.SITE_DOMAIN || '',
+  // domain the site lives on, the address of a deleted account is built on it: without it every
+  // deletion of an account fails, so it is required as in production (only the tests go without)
+  SITE_DOMAIN: NODE_ENV === 'test' ? process.env.SITE_DOMAIN || '' : required('SITE_DOMAIN'),
+  // the fewest days a privacy policy may keep the tax documents: the law of the country of the shop
+  // (Spain: Código de Comercio, art. 30, 6 years). Root publishes no policy below it
+  // (LEGAL_RETENTION_BELOW_MINIMUM); the database knows only its own bounds, 1 to 36 500 days
+  RETENTION_TAX_DOCUMENTS_MIN_DAYS:
+    NODE_ENV === 'test'
+      ? positiveInt('RETENTION_TAX_DOCUMENTS_MIN_DAYS', 1, 36_500)
+      : (required('RETENTION_TAX_DOCUMENTS_MIN_DAYS'),
+        positiveInt('RETENTION_TAX_DOCUMENTS_MIN_DAYS', 1, 36_500)),
 
   // the pages of the frontend (on WEB_ORIGIN) the server sends the browser back to and the mails
   // link to; a page of an order or of a product names it by {id}
@@ -567,6 +596,11 @@ export default {
   // the cards of a newsletter mail link to the page of a product and of a category by {id}
   WEB_PAGE_PRODUCT: webPage('WEB_PAGE_PRODUCT', '/products/{id}', true),
   WEB_PAGE_CATEGORY: webPage('WEB_PAGE_CATEGORY', '/categories/{id}', true),
+  WEB_PAGE_ADMIN_ALERTS: webPage('WEB_PAGE_ADMIN_ALERTS', '/admin/alerts', false),
+  // a change of the email: the link to the new address that confirms it, and the link "this is not
+  // me" to the address before it, each with #token= (the page posts it to the API)
+  WEB_PAGE_EMAIL_CHANGE: tokenPage('WEB_PAGE_EMAIL_CHANGE', '/account/email/confirm'),
+  WEB_PAGE_EMAIL_UNDO: tokenPage('WEB_PAGE_EMAIL_UNDO', '/account/email/undo'),
   // the newsletter mails link to these pages, each with #token=: the confirmation of a subscription,
   // "this is not me" of the same mail, and the management of a subscription (the unsubscribe button
   // of a mail leads to the last one, with #unsubscribe=)
@@ -618,6 +652,11 @@ export default {
   LIMIT_MAIL_PER_EMAIL: positiveInt('LIMIT_MAIL_PER_EMAIL', 1),
   LIMIT_CHECKOUT_PER_USER: positiveInt('LIMIT_CHECKOUT_PER_USER', 10),
   LIMIT_DELIVERY_PRICES_PER_USER: positiveInt('LIMIT_DELIVERY_PRICES_PER_USER', 30),
+  // the orders of a buyer that wait for their payment at once, each holding its units for the
+  // reservation: another confirmation is refused (ORDER_WAITING_LIMIT) until one is paid, its payment
+  // cancelled or its reservation over; not a limit of the rate of a route (REQUEST_LIMITS_SCALE
+  // leaves it)
+  LIMIT_WAITING_ORDERS_PER_USER: positiveInt('LIMIT_WAITING_ORDERS_PER_USER', 3),
   LIMIT_PASSWORD_CHANGE_PER_USER: positiveInt('LIMIT_PASSWORD_CHANGE_PER_USER', 10),
   LIMIT_EXPORT_PER_USER: positiveInt('LIMIT_EXPORT_PER_USER', 1),
   LIMIT_REVIEW_PER_USER: positiveInt('LIMIT_REVIEW_PER_USER', 30),
@@ -726,16 +765,22 @@ export default {
   RECEIPT_PROVIDER: providerName('RECEIPT_PROVIDER', 'none'),
   FISKALY_API_KEY: process.env.FISKALY_API_KEY?.trim() || '',
   FISKALY_API_SECRET: process.env.FISKALY_API_SECRET?.trim() || '',
-  FISKALY_ENVIRONMENT:
-    process.env.FISKALY_ENVIRONMENT?.trim().toLowerCase() === 'live' ? 'live' : 'test',
+  FISKALY_ENVIRONMENT: fiskalyEnvironment(),
 
   // shippypro, the delivery provider: without the key the method carrier cannot be switched on;
   // with it, the secret of its webhook is required outside the tests (every event would be refused)
   ...shippyProSettings(NODE_ENV),
 
   // sendgrid variables
-  SENDGRID_API_KEY: process.env.SENDGRID_API_KEY || '',
-  EMAIL_FROM: process.env.EMAIL_FROM || '',
+  // the key of the mail service and the sender of the mails of the shop: without one of them no
+  // mail goes (the confirmation of an email, of a payment, of a statement), so both are required
+  // outside the tests, as WEB_ORIGIN is
+  SENDGRID_API_KEY:
+    NODE_ENV === 'test' ? process.env.SENDGRID_API_KEY || '' : required('SENDGRID_API_KEY'),
+  // the Verification Key of the Event Webhook of that account: the bounces of the mails of the
+  // buyers whose bounce is watched (decision 8 of the final check); required outside the tests
+  SENDGRID_WEBHOOK_KEY: webhookKey('SENDGRID_WEBHOOK_KEY', NODE_ENV),
+  EMAIL_FROM: NODE_ENV === 'test' ? process.env.EMAIL_FROM || '' : required('EMAIL_FROM'),
 
   // google oauth client config
   GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID || '',

@@ -1,5 +1,5 @@
 import { sendsToAddress } from '@config/deliveryMethods.js';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { t } from '@config/i18n.js';
 import { shopSettings } from '@config/shopSettings.js';
 import { mailLocaleOf } from '@helpers/locale.js';
@@ -200,6 +200,8 @@ function pageOrderOf(
   order: CheckoutOrder,
   buyer: { email: string; deletedAt: Date | null; locale: string | null },
   payable: { total: number; reservationExpiresAt: Date },
+  // the mark of the items, from the database (order_items_mark)
+  itemsMark: string,
 ) {
   // the language of the buyer: the page opens in it, and its words are in it
   const locale = mailLocaleOf(buyer.locale);
@@ -216,6 +218,7 @@ function pageOrderOf(
       unitPrice: Number(item.unitPrice),
       quantity: item.quantity,
     })),
+    itemsMark,
     // the delivery is part of the total: its own line on the page
     deliveryPrice: order.delivery ? Number(order.delivery.price) : 0,
     shipping:
@@ -265,7 +268,7 @@ export async function createCheckoutSession({
   const paymentProvider = getPaymentProvider(provider);
 
   try {
-    const orderSnapshot = await prisma.$transaction(async (db) => {
+    const orderSnapshot = await tx(async (db) => {
       // set rls session context
       await setUserContext(db, { userId: actorId, role: actorRole });
 
@@ -288,7 +291,13 @@ export async function createCheckoutSession({
 
       const payable = payableOf(order, paymentProvider);
 
-      return pageOrderOf(order, buyer, payable);
+      // the mark of the items the page is opened for: pay_order compares it with the items when
+      // the payment comes, the same text the database makes there
+      const [mark] = await db.$queryRaw<{ itemsMark: string }[]>`
+        select cartlify.order_items_mark(${order.id}::int) as "itemsMark"
+      `;
+
+      return pageOrderOf(order, buyer, payable, mark!.itemsMark);
     });
 
     // the buyer picked another provider than the one whose page is open for the order

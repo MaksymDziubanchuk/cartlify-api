@@ -17,12 +17,14 @@ export type CharacteristicUsage = {
 export async function characteristicUsage(
   tx: Tx,
   attributeId: number,
+  // only the values that hold this too (the ones new settings of a number would leave outside)
+  only: Prisma.Sql = Prisma.sql`true`,
 ): Promise<CharacteristicUsage> {
   const [totals] = await tx.$queryRaw<{ variants: number; products: number }[]>(Prisma.sql`
     SELECT count(DISTINCT x."variantId")::int AS variants, count(DISTINCT v."productId")::int AS products
     FROM cartlify.variant_attribute_values AS x
     JOIN cartlify.product_variants AS v ON v.id = x."variantId"
-    WHERE x."attributeId" = ${attributeId}::int
+    WHERE x."attributeId" = ${attributeId}::int AND (${only})
   `);
   if (!totals || totals.variants === 0)
     return { variantsCount: 0, productsTotal: 0, productIds: [] };
@@ -31,7 +33,7 @@ export async function characteristicUsage(
     SELECT DISTINCT v."productId"
     FROM cartlify.variant_attribute_values AS x
     JOIN cartlify.product_variants AS v ON v.id = x."variantId"
-    WHERE x."attributeId" = ${attributeId}::int
+    WHERE x."attributeId" = ${attributeId}::int AND (${only})
     ORDER BY v."productId"
     LIMIT ${NAMED_MAX}::int
   `);

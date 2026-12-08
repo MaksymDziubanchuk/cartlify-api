@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
 
+import { chatWsConnectionManager } from '@routes/api/chat/ws/chatWs.connectionManager.js';
+
 import { logIn, refreshWith, signIn } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
@@ -13,6 +15,7 @@ import {
 import { takeLogs } from '../../../helpers/logs.js';
 import { linkToken, refuseMail, watchMail } from '../../../helpers/mail.js';
 import { withCaptcha } from '../../../helpers/turnstile.js';
+import { asAdmin } from '../../../helpers/db.js';
 
 // the mail goes to the SendGrid mock (tests/helpers/mail.ts); the reset tests take a link made
 // the way /password/forgot stores one (createResetToken)
@@ -118,14 +121,16 @@ describe('POST /api/auth/password/forgot', () => {
     expect(mails).toHaveLength(0);
   });
 
-  it('mails nothing for an account that signs in through oauth', async () => {
+  // decision 16 of the check of the logic: an account of a provider sets its first password by the
+  // link sent to its address
+  it('mails the link to an account that signs in through oauth too', async () => {
     const user = await newUser({ authProvider: 'GITHUB', providerSub: `github-${Date.now()}` });
     const mails = watchMail();
 
     const res = await forgot(user.email);
 
     expect(res.json()).toEqual({ message: GENERIC_FORGOT });
-    expect(mails).toHaveLength(0);
+    expect(mails).toHaveLength(1);
   });
 
   // anyone can ask for a link for any email: until the password really changes,
@@ -165,6 +170,35 @@ describe('POST /api/auth/password/forgot', () => {
 });
 
 describe('POST /api/auth/password/reset', () => {
+  // the link came to the mailbox: the reset proves the address, as the link of the confirmation does
+  it('confirms the email of an account that never confirmed it', async () => {
+    const user = await newUser({ isVerified: false });
+
+    expect((await reset(await createResetToken(user.id), 'new-password-5')).statusCode).toBe(200);
+
+    const login = await logIn(app, csrf, { email: user.email, password: 'new-password-5' });
+    expect(login.statusCode).toBe(200);
+  });
+
+  // a link mailed while the account was local, and a provider took the account over since: it has
+  // no password, the link would give it one
+  it('sets the first password of an account that signs in with a provider, which keeps its provider', async () => {
+    const user = await newUser({ authProvider: 'GITHUB', providerSub: `github-${Date.now()}` });
+    const token = await createResetToken(user.id);
+
+    const res = await reset(token, 'new-password-7');
+
+    expect(res.statusCode).toBe(200);
+    const row = await asAdmin((tx) =>
+      tx.user.findUniqueOrThrow({
+        where: { id: user.id },
+        select: { passwordHash: true, authProvider: true },
+      }),
+    );
+    expect(row.passwordHash).not.toBeNull();
+    expect(row.authProvider).toBe('GITHUB');
+  });
+
   it('sets the new password with a reset link', async () => {
     const user = await newUser();
     const token = await createResetToken(user.id);
@@ -185,12 +219,16 @@ describe('POST /api/auth/password/reset', () => {
     const user = await newUser();
     const session = await signIn(app, csrf, user);
     const token = await createResetToken(user.id);
+    const closed = jest.spyOn(chatWsConnectionManager, 'closeActor');
 
     await reset(token, 'new-password-2');
 
     const res = await refreshWith(app, csrf, session.refreshToken);
     expect(res.statusCode).toBe(401);
     expect(res.json()).toMatchObject({ errorCode: 'REFRESH_TOKEN_REVOKED' });
+    // the chat sockets close with the sessions (answer 50 of the check of the logic)
+    expect(closed).toHaveBeenCalledWith(user.id, 'SESSION_CLOSED');
+    closed.mockRestore();
   });
 
   // the phone kept the cookie of a session the reset closed: it is no stolen token, the session

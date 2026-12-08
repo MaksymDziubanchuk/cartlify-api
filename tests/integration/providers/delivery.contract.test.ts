@@ -467,6 +467,7 @@ describe(`the delivery provider ${deliveryProvider.name}`, () => {
       'returning',
       'returned',
       'lost',
+      'problem',
     ] as DeliveryEventKind[])('reads the event %s in our words', (kind) => {
       const at = new Date('2026-11-14T10:00:00Z');
 
@@ -480,6 +481,8 @@ describe(`the delivery provider ${deliveryProvider.name}`, () => {
           at: expect.any(Date),
           trackingNumber: kind === 'failed' ? null : parcel.trackingNumber,
           refused: false,
+          // the code of the carrier comes with what it reported, none with the label
+          code: ['created', 'failed'].includes(kind) ? null : expect.any(String),
         },
       ]);
       if (!['created', 'failed'].includes(kind)) expect(events![0]!.at).toEqual(at);

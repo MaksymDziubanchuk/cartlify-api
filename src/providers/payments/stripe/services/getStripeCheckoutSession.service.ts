@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import stripe from '../stripeClient.js';
 
 import { setUserContext } from '@db/dbContext.service.js';
@@ -61,7 +61,7 @@ export async function getStripeCheckoutSession({
     // get linked order id from session metadata
     const orderId = getOrderIdFromCheckoutSession(session);
 
-    const order = await prisma.$transaction(async (db) => {
+    const order = await tx(async (db) => {
       // set rls session context
       await setUserContext(db, { userId: actorId, role: actorRole });
 

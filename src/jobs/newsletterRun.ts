@@ -5,6 +5,7 @@ import { loadShopSettings } from '@config/shopSettings.js';
 import { prisma } from '@db/client.js';
 import { failureCodeOf, failureOf } from '@helpers/failureOf.js';
 import { closeRedis, connectRedis, isRedisReady } from '@redis/client.js';
+import { flushAutomationFailures } from '@redis/automationFailures.js';
 
 import { runNewsletterPass } from './newsletterPass.job.js';
 import { asAutomation, writeSystemFailure, writeSystemRun } from '@db/systemLog.helper.js';
@@ -81,6 +82,14 @@ async function run(): Promise<number> {
     ).catch(() => undefined);
     return 1;
   } finally {
+    // a failure of the run (the pass that did not start without redis too) is counted for the alert
+    // automation_failed once redis answers; else the log tells it (the line of the system log stays)
+    if (!(await flushAutomationFailures())) {
+      await Promise.race([connectRedis(log).catch(() => undefined), sleep(REDIS_WAIT_MS)]);
+      if (!(await flushAutomationFailures())) {
+        log.error('the failures of the run are not counted for the alerts: redis is unavailable');
+      }
+    }
     await closeRedis().catch(() => undefined);
     await prisma.$disconnect().catch(() => undefined);
   }

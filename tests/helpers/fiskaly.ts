@@ -21,9 +21,10 @@ export const FISKALY_TEST_ORIGIN = 'https://test.es.sign.fiskaly.com';
 
 export const realFiskaly = isRealService('fiskaly');
 
-// the limit of a test that waits for the tax authority of the test to register a receipt (15
-// seconds in the pilot, over a minute on another day), the usual one with the mock
-export const fiskalyWait: number | undefined = realFiskaly ? 300_000 : undefined;
+// the limit of a test that waits for the tax authority of the test to register its receipts (about
+// one a minute for the seller, the receipts of the tests before first: tests/helpers/receipts.ts),
+// the usual one with the mock
+export const fiskalyWait: number | undefined = realFiskaly ? 30 * 60_000 : undefined;
 
 // the NIF of the taxpayer of the managed organization of the tests in TEST (notes/fiskaly.md): the
 // shop of a test that sends receipts names it

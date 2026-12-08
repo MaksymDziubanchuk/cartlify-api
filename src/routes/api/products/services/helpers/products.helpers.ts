@@ -8,6 +8,27 @@ import { BadRequestError } from '@utils/errors.js';
 import { MONEY_DIGITS, minorOf } from '@helpers/money.js';
 import { textsOf, type TextsInput, type TextsPatch } from '@helpers/texts.js';
 
+// the longest name of a product (db/06, products_name_chk)
+const PRODUCT_NAME_MAX = 200;
+
+// the longest text of the description of a product in a language, as the one of a category (db/06,
+// products_description_bounds_chk); the json routes refuse it by their schema, a form here
+const PRODUCT_DESCRIPTION_MAX = 5000;
+
+function assertDescriptionLength(texts: unknown): void {
+  const values =
+    typeof texts === 'string'
+      ? [texts]
+      : texts && typeof texts === 'object'
+        ? Object.values(texts as Record<string, unknown>)
+        : [];
+  if (
+    values.some((text) => typeof text === 'string' && [...text].length > PRODUCT_DESCRIPTION_MAX)
+  ) {
+    throw new BadRequestError('PRODUCT_DESCRIPTION_TOO_LONG', { max: PRODUCT_DESCRIPTION_MAX });
+  }
+}
+
 // the highest price numeric(10, 2) holds
 export const MAX_PRICE = 99_999_999.99;
 
@@ -71,9 +92,11 @@ export function normalizeCreateProductInput(args: {
     args.description == null || (typeof args.description === 'string' && !args.description.trim())
       ? undefined
       : textsOf(args.description as TextsInput);
+  assertDescriptionLength(descriptionNorm);
 
-  // validate required name
-  if (!nameNorm.length) {
+  // validate required name: it goes into the name of every variant, the lines of the orders, the
+  // mails, the documents and the lines of the payment page
+  if (!nameNorm.length || nameNorm.length > PRODUCT_NAME_MAX) {
     throw new BadRequestError('PRODUCT_NAME_INVALID');
   }
 
@@ -125,9 +148,10 @@ export function normalizeUpdateProductInput(
   // the change of the description is merged with the one of the product when it is written
   // (productUpdate.helper.ts, mergeTexts); null or an empty text takes the description out
   const descriptionNorm = args.description as TextsPatch | null | undefined;
+  assertDescriptionLength(descriptionNorm);
 
   // validate optional name
-  if (args.name != null && (!nameNorm || !nameNorm.length)) {
+  if (args.name != null && (!nameNorm || !nameNorm.length || nameNorm.length > PRODUCT_NAME_MAX)) {
     throw new BadRequestError('PRODUCT_NAME_INVALID');
   }
 

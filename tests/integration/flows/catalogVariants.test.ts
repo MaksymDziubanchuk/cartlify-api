@@ -158,6 +158,7 @@ describe('a product with variants, from the directory to the order', () => {
     expect(added.statusCode).toBe(200);
     const confirmed = await j.post(buyer, '/api/orders/current/confirm', {
       orderId: added.json().id,
+      expectedItemsTotal: added.json().itemsTotal,
       delivery: deliveryBody,
       expectedDeliveryPrice: (
         await j.post(buyer, '/api/orders/current/delivery-options', {

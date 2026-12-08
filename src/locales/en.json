@@ -69,6 +69,55 @@
     "button": "Reset password",
     "leadTxt": "Reset your password for {{appName}}."
   },
+  "emailChange": {
+    "confirm": {
+      "title": "{{appName}} — Confirm your new email",
+      "preview": "Confirm {{newEmail}} as the email of your {{appName}} account.",
+      "subject": "{{appName}} — Confirm your new email",
+      "heading": "Confirm your new email",
+      "body": "You asked to use this address for your account. Open the link to confirm it: until then your account keeps the old one.",
+      "button": "Confirm the email",
+      "leadTxt": "You asked to use {{newEmail}} for your {{appName}} account. Open the link to confirm it: until then your account keeps the old one."
+    },
+    "changed": {
+      "title": "{{appName}} — The email of your account changed",
+      "preview": "The email of your {{appName}} account is now {{newEmail}}.",
+      "subject": "{{appName}} — The email of your account changed",
+      "heading": "The email of your account changed",
+      "body": "The email of your account is now {{newEmail}}, and every session of the account was closed. If this was not you, open the link: it brings your address back and closes every session.",
+      "button": "This was not me",
+      "leadTxt": "The email of your {{appName}} account is now {{newEmail}}, and every session of the account was closed. If this was not you, open the link: it brings your address back and closes every session."
+    }
+  },
+  "accountBlocked": {
+    "title": "{{appName}} — Your account is blocked",
+    "preview": "Your {{appName}} account is blocked.",
+    "subject": "{{appName}} — Your account is blocked",
+    "heading": "Your account is blocked",
+    "body": "Your {{appName}} account is blocked: you cannot log in or place new orders.",
+    "reasonLine": "Reason: {{reason}}.",
+    "rest": "Your orders, returns and refunds already open go on to their end. If you think this is a mistake, write to us.",
+    "reasons": {
+      "payment_fraud": "fraud with payments",
+      "dispute_abuse": "abuse of payment disputes",
+      "return_abuse": "abuse of returns",
+      "chat_abuse": "insults in the chat",
+      "terms_breach": "a breach of the terms of the shop"
+    }
+  },
+  "alertMail": {
+    "title": "{{appName}} — Alerts",
+    "preview": "New cases wait in the alerts of {{appName}}.",
+    "subjectNow": "{{appName}} — New alerts",
+    "subjectDigest": "{{appName}} — Alerts digest",
+    "headingNow": "New alerts",
+    "headingDigest": "Alerts digest",
+    "body": "New cases wait in these kinds of your alerts:",
+    "line": "{{kind}}: {{count}}",
+    "lineNew": "{{kind}}: {{count}}, {{fresh}} new",
+    "open": "Open the alerts",
+    "settings": "You get these mails by the settings of your alerts; you can change them on the same page."
+  },
   "passwordChanged": {
     "title": "{{appName}} — Password changed",
     "preview": "The password of your {{appName}} account was changed.",
@@ -92,6 +141,18 @@
     "recoveryHeading": "A recovery code was used to log in",
     "recoveryBody": "Your account was logged in to with a recovery code on {{at}}. Recovery codes left: {{left}}. If you lost your phone, set up the app on a new one from your profile.",
     "recoveryLeadTxt": "Your {{appName}} account was logged in to with a recovery code on {{at}}. Recovery codes left: {{left}}. If you lost your phone, set up the app on a new one from your profile.",
+    "enabledSubject": "{{appName}} — The second step of your login is on",
+    "enabledTitle": "{{appName}} — Second step on",
+    "enabledPreview": "An authenticator app was set up for the login to your {{appName}} account.",
+    "enabledHeading": "The second step of your login is on",
+    "enabledBody": "An authenticator app was set up as the second step of the login to your account on {{at}}. From now on a login asks for its code or for one of the recovery codes shown at the setup.",
+    "enabledLeadTxt": "An authenticator app was set up as the second step of the login to your {{appName}} account on {{at}}. From now on a login asks for its code or for one of the recovery codes shown at the setup.",
+    "replacedSubject": "{{appName}} — Your authenticator app was replaced",
+    "replacedTitle": "{{appName}} — Authenticator app replaced",
+    "replacedPreview": "A new authenticator app is now the second step of the login to your {{appName}} account.",
+    "replacedHeading": "Your authenticator app was replaced",
+    "replacedBody": "A new authenticator app became the second step of the login to your account on {{at}}. The old app no longer works, every other session of the account was closed and the trusted browsers were forgotten.",
+    "replacedLeadTxt": "A new authenticator app became the second step of the login to your {{appName}} account on {{at}}. The old app no longer works, every other session of the account was closed and the trusted browsers were forgotten.",
     "notYou": "If this was not you, tell root at once and change your password.",
     "button": "Open the login page"
   },
@@ -100,6 +161,9 @@
     "pickupReadyHeading": "Ready for pickup",
     "pickupReadyBody": "Your order #{{orderId}} is ready. You can collect it at the shop.",
     "pickupAtLabel": "Pick up at",
+    "pickupReminderSubject": "{{appName}} — Order #{{orderId}} waits for you at the shop",
+    "pickupReminderHeading": "Your order waits for you",
+    "pickupReminderBody": "Your order #{{orderId}} is still waiting for you at the shop. If it is not collected within {{days}} days, we will take it as a refusal and send all your money back.",
     "shipmentChangedSubject": "{{appName}} — The shipping details of order #{{orderId}} changed",
     "shipmentChangedHeading": "Shipping details changed",
     "shipmentChangedBody": "The shipping details of your order #{{orderId}} were updated. Please use these from now on.",
@@ -199,6 +263,10 @@
     "headingReturn": "Your return receipt",
     "bodySale": "The receipt of your order #{{orderId}} for {{amount}} is registered with the tax authority.",
     "bodyReturn": "The receipt of the money returned for your order #{{orderId}} ({{amount}}) is registered with the tax authority.",
+    "subjectCorrection": "{{appName}} — Corrected receipt for order #{{orderId}}",
+    "previewCorrection": "A corrected receipt of order #{{orderId}} ({{amount}}) is registered.",
+    "headingCorrection": "Corrected receipt",
+    "bodyCorrection": "A corrected receipt of your order #{{orderId}} ({{amount}}) is registered with the tax authority. It corrects an earlier receipt of the order; there is nothing you need to do.",
     "numberLine": "Receipt number: {{number}}",
     "checkLine": "You can check it with the tax authority here:"
   },
@@ -233,6 +301,7 @@
     "OUT_OF_STOCK": "the reservation of the order was over and some items of it were no longer in stock",
     "ALREADY_PAID_OTHER_PAYMENT": "the order was paid with another payment already",
     "AMOUNT_MISMATCH": "the order changed after the payment page was opened",
+    "ITEMS_CHANGED": "the items of the order changed after the payment page was opened",
     "ORDER_NOT_PAYABLE": "the order could not take a payment any more",
     "ORDER_NOT_FOUND": "the order no longer exists"
   },
@@ -270,8 +339,8 @@
     "outsideNoDate": "We sent you {{amount}} by {{way}}.",
     "noMoney": "No money is returned for this statement.",
     "withheldLine": "We kept {{amount}} of the price for the value the goods lost: {{names}}.",
-    "returnedToYouHeader": "Returned to you",
-    "notReturnedHeader": "Not returned",
+    "returnedToYouHeader": "Money returned for",
+    "notReturnedHeader": "No money returned for",
     "goodsNotArrived": "the goods did not arrive"
   },
   "closeReasons": {
@@ -380,6 +449,13 @@
     "proofLineAccountNoProof": "When you have sent the parcel, write the carrier and the number in your order.",
     "linkLabelForm": "Write the parcel",
     "linkIntroForm": "Tell us about the parcel here:"
+  },
+  "returnAccepted": {
+    "subject": "{{appName}} — Withdrawal from order #{{orderId}} accepted",
+    "preview": "We checked your withdrawal from order #{{orderId}} and accepted it.",
+    "heading": "Withdrawal accepted",
+    "body": "We checked your withdrawal from order #{{orderId}} of {{statedAt}} and accepted it.",
+    "proofLine": "When you have sent the parcel, write to us with the carrier and the number of the parcel."
   },
   "accountDeleted": {
     "subject": "{{appName}} — Your account is deleted",

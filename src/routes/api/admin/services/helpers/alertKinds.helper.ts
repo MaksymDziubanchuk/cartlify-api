@@ -6,6 +6,7 @@ import {
 } from '../../../newsletters/services/helpers/campaignShares.helper.js';
 
 import type {
+  AdminAlertGroup,
   AdminAlertKind,
   AdminAlertThresholdDto,
   AdminAlertThresholdUnit,
@@ -21,6 +22,7 @@ export const ADMIN_ALERT_KINDS = [
   'paid_orders_waiting',
   'shipped_orders_waiting',
   'pickup_not_collected',
+  'pickup_refusal_soon',
   'shipped_without_cost',
   'shipped_without_tracking',
   // the parcels of the delivery provider that wait for an admin (parcelCases.helper.ts)
@@ -29,6 +31,7 @@ export const ADMIN_ALERT_KINDS = [
   'parcels_coming_back',
   'parcels_lost',
   'parcels_ahead_of_order',
+  'parcels_problem',
   'out_of_stock',
   'low_stock',
   'products_without_shipping_data',
@@ -37,22 +40,16 @@ export const ADMIN_ALERT_KINDS = [
   'expiring_batches',
   'expired_batches',
   'chats_waiting',
-  // the money of the payments, each kind of refund apart (each admin follows the ones of their work): the late payments given
-  // back, then each kind of refund in transit too long and failed, then the disputes at the bank
-  'late_refunds',
-  'late_refunds_in_transit',
-  'late_refunds_failed',
-  'return_refunds_in_transit',
-  'return_refunds_failed',
-  'dispute_refunds_in_transit',
-  'disputes_to_answer',
-  'disputes_lost',
   'returns_manual_check',
   'returns_proof_waiting',
   'returns_goods_not_sent',
   'returns_money_late',
   'returns_goods_late',
+  // the mails of the buyers whose bounce is watched that did not arrive, each a case (decision 8 of
+  // the final check): at once, an admin reaches the buyer another way
+  'buyer_mails_bounced',
   'worker_stalled',
+  'automation_failed',
   'delivery_provider_down',
   'shop_settings_incomplete',
   'shop_locale_missing',
@@ -70,24 +67,38 @@ export const NEWSLETTER_ALERT_KINDS = [
   'newsletter_sending_halted',
 ] as const satisfies readonly AdminAlertKind[];
 
-// the kinds of the money that root decides on, and so does an admin root allowed to handle the money
-// (a refund made by hand to explain, to tie to a statement, an order not sent part of which came back
-// by hand to decide on, the checks of a payment the provider asks for; each follows them for
-// themselves, a case goes for all of them once one acts)
+// the kinds of the money, of root and of an admin root allowed to handle the money: their lists are
+// the finances (the refunds and the disputes of the money journal, the money journal: decision 21 of
+// the check of the logic), and what root decides on (a refund made by hand to explain, to tie to a
+// statement, an order not sent part of which came back by hand to decide on, the checks of a payment
+// the provider asks for; each follows them for themselves, a case goes for all of them once one acts)
 export const MONEY_ALERT_KINDS = [
-  // the refunds made by hand in transit too long and failed, the compensations of the app the same,
-  // the refusal of the rest after a dispute lost (root and a
-  // money admin send them another way)
+  // each kind of refund apart: the late payments given back, then each kind of refund in transit too
+  // long and failed (a failed one is sent another way by root or a money admin), then the disputes at
+  // the bank
+  'late_refunds',
+  'late_refunds_in_transit',
+  'late_refunds_failed',
+  'return_refunds_in_transit',
+  'return_refunds_failed',
   'hand_refunds_in_transit',
   'hand_refunds_failed',
   'compensation_refunds_in_transit',
   'compensation_refunds_failed',
+  'dispute_refunds_in_transit',
   'dispute_refunds_failed',
+  'disputes_to_answer',
+  'disputes_lost',
+  // the fees the provider took in another money than the shop's (the money journal)
+  'payment_fees_foreign',
   // what a bank took for a dispute lost on an order sent waits for the decision, a statement
   // whose money does not fit in what is left of the payment, money already with the buyer for goods
   // no statement owes any more
   'bank_money_to_decide',
   'returns_money_short',
+  // the money of statements whose goods an admin without the right of the money put on the shelf
+  // waits for root or an admin with the right (CLAUDE.md, the right of the money, 3)
+  'returns_money_to_send',
   'hand_refunds_to_explain',
   'hand_refunds_to_decide',
   'fraud_warnings',
@@ -103,19 +114,124 @@ export const MONEY_ALERT_KINDS = [
 // the sales near the threshold of a country, a threshold passed where the shop is registered (the
 // tax of the country is taken now), the sales of the last 12 months of a threshold that holds it fell
 // below it (root may go back to the first rule), the sales stopped where it is not (an order refused
-// for it), and
+// for it), a change of the tax of the shop itself that waits for the orders waiting for their payment
+// (no order is confirmed meanwhile), and
 // what only informs: the orders refused within the limit of a parcel, a rate that starts soon, the
 // period of a threshold that ended (its sales start from 0)
 export const ROOT_ALERT_KINDS = [
   'admin_actions',
+  // the mail of the shop bounces a lot: so many mails of the buyers did not arrive in the last hour
+  // (the account, the domain or the list of the provider, not a mailbox)
+  'shop_mails_bouncing',
   'tax_threshold_near',
   'tax_threshold_passed',
   'tax_threshold_dropped',
   'tax_sales_stopped',
+  'tax_vat_change_pending',
   'tax_parcel_limit_refusals',
   'tax_rate_soon',
   'tax_threshold_period_ended',
 ] as const satisfies readonly AdminAlertKind[];
+
+// The groups of the kinds (decision of the user, 07.12.2026): the page of the alerts is the dashboard
+// of the shop, and GET /api/admin/alerts?group= narrows it to one part of the work. The group money is
+// what waits for an action or a decision of root or of an admin with the right of the money (each
+// such kind appears as soon as there is a case: it has no threshold); a kind about money whose
+// threshold is its point (so many days in transit, in the last days) is of the group payments.
+// Every kind has a group (the type says so, alertGroups.test.ts too)
+export const ALERT_GROUPS = [
+  'orders',
+  'delivery',
+  'stock',
+  'catalog',
+  'chats',
+  'returns',
+  'money',
+  'payments',
+  'newsletters',
+  'tax',
+  'system',
+] as const satisfies readonly AdminAlertGroup[];
+
+export type AlertGroup = AdminAlertGroup;
+
+export const ALERT_GROUP_OF: Readonly<Record<AdminAlertKind, AlertGroup>> = {
+  paid_orders_waiting: 'orders',
+  shipped_orders_waiting: 'orders',
+  pickup_not_collected: 'orders',
+  pickup_refusal_soon: 'orders',
+  shipped_without_tracking: 'orders',
+  parcels_not_collected: 'delivery',
+  parcels_void_pending: 'delivery',
+  parcels_coming_back: 'delivery',
+  parcels_lost: 'delivery',
+  parcels_ahead_of_order: 'delivery',
+  parcels_problem: 'delivery',
+  delivery_provider_down: 'delivery',
+  out_of_stock: 'stock',
+  low_stock: 'stock',
+  expiring_batches: 'stock',
+  expired_batches: 'stock',
+  products_without_shipping_data: 'catalog',
+  variants_missing_required: 'catalog',
+  products_hidden_from_buyers: 'catalog',
+  chats_waiting: 'chats',
+  buyer_mails_bounced: 'orders',
+  shop_mails_bouncing: 'system',
+  returns_manual_check: 'returns',
+  returns_proof_waiting: 'returns',
+  returns_goods_not_sent: 'returns',
+  returns_money_late: 'returns',
+  returns_goods_late: 'returns',
+  // what waits for root or an admin with the right of the money: the cost of a send to write, the
+  // refunds that failed (sent another way), the disputes to answer, the decisions about money, the
+  // orders held for root, the receipts refused (made by hand)
+  shipped_without_cost: 'money',
+  late_refunds_failed: 'money',
+  return_refunds_failed: 'money',
+  hand_refunds_failed: 'money',
+  compensation_refunds_failed: 'money',
+  dispute_refunds_failed: 'money',
+  disputes_to_answer: 'money',
+  bank_money_to_decide: 'money',
+  returns_money_short: 'money',
+  returns_money_to_send: 'money',
+  hand_refunds_to_explain: 'money',
+  hand_refunds_to_decide: 'money',
+  fraud_warnings: 'money',
+  payment_reviews: 'money',
+  receipts_refused: 'money',
+  late_refunds: 'payments',
+  late_refunds_in_transit: 'payments',
+  return_refunds_in_transit: 'payments',
+  hand_refunds_in_transit: 'payments',
+  compensation_refunds_in_transit: 'payments',
+  dispute_refunds_in_transit: 'payments',
+  disputes_lost: 'payments',
+  payment_fees_foreign: 'payments',
+  fraud_warnings_shipped: 'payments',
+  receipts_not_issued: 'payments',
+  newsletter_undelivered: 'newsletters',
+  newsletter_rejected: 'newsletters',
+  newsletter_complaints: 'newsletters',
+  newsletter_running_long: 'newsletters',
+  newsletter_starting_soon: 'newsletters',
+  newsletter_cancelled_by_limit: 'newsletters',
+  newsletter_sending_halted: 'newsletters',
+  tax_threshold_near: 'tax',
+  tax_threshold_passed: 'tax',
+  tax_threshold_dropped: 'tax',
+  tax_sales_stopped: 'tax',
+  tax_vat_change_pending: 'tax',
+  tax_parcel_limit_refusals: 'tax',
+  tax_rate_soon: 'tax',
+  tax_threshold_period_ended: 'tax',
+  worker_stalled: 'system',
+  automation_failed: 'system',
+  shop_settings_incomplete: 'system',
+  shop_locale_missing: 'system',
+  admin_actions: 'system',
+};
 
 // the kinds that only inform and wait for no action: "Close" (PUT /api/admin/alerts/seen/:kind)
 // puts what the person saw away, each for themselves; a later event of the kind alerts again
@@ -150,8 +266,6 @@ const THRESHOLDS: Partial<Record<AdminAlertKind, ThresholdSpec>> = {
   shipped_orders_waiting: { unit: 'days', min: 1, max: 365 },
   // a pickup ready and not collected for so many days
   pickup_not_collected: { unit: 'days', min: 1, max: 365 },
-  // a send the shop owes something for, whose cost is not written for so many days
-  shipped_without_cost: { unit: 'days', min: 1, max: 365 },
   // an order shipped by hand, whose send has no tracking number, for so many days
   shipped_without_tracking: { unit: 'days', min: 1, max: 365 },
   // a parcel of the delivery provider made so many days ago that the carrier has not taken
@@ -186,8 +300,14 @@ const THRESHOLDS: Partial<Record<AdminAlertKind, ThresholdSpec>> = {
   fraud_warnings_shipped: { unit: 'days', min: 1, max: 365 },
   // a worker that has not run for so many seconds; it runs every few seconds
   worker_stalled: { unit: 'seconds', min: 60, max: 86_400 },
+  // the failures of the automation (tasks, workers, webhooks) of so many last hours
+  automation_failed: { unit: 'hours', min: 1, max: 720 },
+  // the fees of the provider of the payments that came in another currency in so many last days
+  payment_fees_foreign: { unit: 'days', min: 1, max: 365 },
   // root: the lines the admins wrote in so many last hours
   admin_actions: { unit: 'hours', min: 1, max: 720 },
+  // root: so many mails of the buyers that did not arrive in the last hour
+  shop_mails_bouncing: { unit: 'mails', min: 1, max: 10_000 },
   // the newsletters: a campaign whose mails did not arrive or were not taken by the provider, over so
   // many per cent (whole numbers: the least a share can be set to is 1%)
   newsletter_undelivered: { unit: 'percent', min: 1, max: SHARE_UNITS.undelivered.max },
@@ -323,7 +443,6 @@ export function alertWindowOf(
       return { units: threshold, days: window ?? 1 };
     case 'shipped_orders_waiting':
     case 'pickup_not_collected':
-    case 'shipped_without_cost':
     case 'shipped_without_tracking':
     case 'parcels_not_collected':
       return { before: new Date(now - threshold * DAY) };
@@ -342,6 +461,7 @@ export function alertWindowOf(
     case 'late_refunds':
     case 'disputes_lost':
     case 'fraud_warnings_shipped':
+    case 'payment_fees_foreign':
       return { since: new Date(now - threshold * DAY) };
     case 'late_refunds_in_transit':
     case 'return_refunds_in_transit':
@@ -351,6 +471,9 @@ export function alertWindowOf(
       return { before: new Date(now - threshold * DAY) };
     case 'admin_actions':
       return { since: new Date(now - threshold * HOUR) };
+    // the mails that did not arrive in the last hour, so many of them
+    case 'shop_mails_bouncing':
+      return { since: new Date(now - HOUR), units: threshold };
     // the shares are watched for SHARE_WATCH_DAYS after a campaign started
     case 'newsletter_undelivered':
     case 'newsletter_rejected':
@@ -367,17 +490,4 @@ export function alertWindowOf(
     default:
       return {};
   }
-}
-
-// the worker is pulsing when it ran within the seconds of the threshold; one that started and
-// never ran, or ran long ago, has stopped. A server that never started it (the tests) has no
-// worker to stop
-export function workerStalled(
-  state: { startedAt: Date | null; lastRunAt: Date | null },
-  stallSeconds: number,
-  now = Date.now(),
-): boolean {
-  if (!state.startedAt) return false;
-  const last = state.lastRunAt ?? state.startedAt;
-  return now - last.getTime() > stallSeconds * 1000;
 }

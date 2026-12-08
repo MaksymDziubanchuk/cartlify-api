@@ -13,6 +13,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { placePaidOrderOf } from '../../../helpers/payments.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 
 // GET /api/admin/stock-log: the journal of every change of the quantity of a variant, a line for
 // each variant for each change. The story below is made through the routes of the shop (two
@@ -103,6 +104,8 @@ beforeAll(async () => {
   csrf = await getCsrf(app);
   admin = await newUser({ role: 'ADMIN' });
   root = await newUser({ role: 'ROOT' });
+  // the money of the shop is for an admin root allowed to handle the money (decision 21)
+  await giveMoneyRight(root.id, admin.id);
   buyer = await newUser();
 
   const a1 = await createProduct({ price: 10, stock: 0 });
@@ -536,6 +539,8 @@ describe('GET /api/admin/stock-log', () => {
             'stock.sale',
             'stock.return',
             'stock.return_write_off',
+            'stock.return_undo',
+            'stock.batch_correct',
           ],
         },
       });
@@ -717,16 +722,16 @@ describe('GET /api/admin/stock-log', () => {
       expect(res.json()).toMatchObject({ errorCode: 'INSUFFICIENT_ROLE' });
     });
 
-    it('hides who root is from an admin and shows it to root, the lines and the filters the same', async () => {
+    it('shows the id of root to an admin and hides its person, the lines and the filters the same', async () => {
       const query = `writeOffId=${story.writeOff}`;
 
       const seenByAdmin = (await all(query)).items[0]!;
       const seenByRoot = (await all(query, root)).items[0]!;
 
       expect(seenByAdmin).toMatchObject({
-        actorId: 0,
-        actor: { id: 0, email: 'hidden', role: 'ROOT' },
-        // the role stays: it is no secret who did it as root, only who root is
+        actorId: root.id,
+        actor: { id: root.id, email: 'hidden', role: 'ROOT' },
+        // the id and the role stay: the admin knows which root to ask, not its person
         actorRole: 'ROOT',
         ip: 'hidden',
         userAgent: 'hidden',
@@ -816,6 +821,7 @@ describe('what reads the stock log', () => {
       writeOffId: story.writeOff,
       reason: 'damaged',
       note: 'Wet boxes',
+      // an admin reads it: root with its id and role (docs/features.md)
       actor: { id: root.id, role: 'ROOT' },
     });
     // the sale is the work of the system and has no account; the units back are taken in by the
@@ -933,12 +939,12 @@ describe('GET /api/admin/stock-log by every column', () => {
 
   // an admin sees the lines of root in the lists and the sorts, but cannot pick them out by who did
   // them
-  it('lets an admin pick none of the lines of root by who did them', async () => {
+  it('lets an admin pick the lines of root by who did them, as root does', async () => {
     const ofRoot = idsOf((await storyLines()).filter((line) => line.actorId === root.id));
     expect(ofRoot.length).toBeGreaterThan(0);
 
-    expect(await keptBy(`actorId=${root.id}`, admin)).toEqual([]);
-    expect(await keptBy('actorRole=ROOT', admin)).toEqual([]);
+    expect(await keptBy(`actorId=${root.id}`, admin)).toEqual(ofRoot);
+    expect(await keptBy('actorRole=ROOT', admin)).toEqual(ofRoot);
     expect(await keptBy(`actorId=${root.id}`)).toEqual(ofRoot);
   });
 
@@ -1031,12 +1037,12 @@ describe('GET /api/admin/stock-log/groups', () => {
     );
   });
 
-  it('keeps root one group of the hidden id for an admin, and itself for root', async () => {
+  it('keeps root a group of its own id for an admin, as for root', async () => {
     const forAdmin = await groupsOf(`${mine()}&groupBy=actorId`);
     const forRoot = await groupsOf(`${mine()}&groupBy=actorId`, root);
 
-    expect(forAdmin.items.map((group) => group.actorId)).toContain(0);
-    expect(forAdmin.items.map((group) => group.actorId)).not.toContain(root.id);
+    expect(forAdmin.items.map((group) => group.actorId)).toContain(root.id);
+    expect(forAdmin.items.map((group) => group.actorId)).not.toContain(0);
     expect(forRoot.items.map((group) => group.actorId)).toContain(root.id);
   });
 

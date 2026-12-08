@@ -3,6 +3,7 @@ import ajvModule, { type ValidateFunction } from 'ajv';
 import ajvFormatsModule from 'ajv-formats';
 
 import { recordAnswer, recordDocument } from './routeMap.js';
+import { keyOf, workerCached } from './workerCache.js';
 
 // Every answer the app gives in the integration tests is held against the swagger document the
 // frontend reads (GET /documentation/json) and the response schemas of its route:
@@ -92,15 +93,21 @@ function shapeLosses(raw: unknown, sent: unknown, path = ''): string[] {
 export function installContractCheck(app: FastifyInstance): void {
   let doc: SwaggerDocument | undefined;
   let ajv: AjvInstance | undefined;
+  let schemasKey: string | undefined;
   const validators = new Map<string, ValidateFunction | null>();
 
-  // the shared schemas of the app, by their $id, so the $refs of a route resolve
+  // the shared schemas of the app, by their $id, so the $refs of a route resolve; built once a
+  // worker for the same schemas (tests/helpers/workerCache.ts)
   const ajvOf = (): AjvInstance => {
     if (ajv) return ajv;
 
-    ajv = new Ajv({ strict: false, allErrors: true });
-    addFormats(ajv);
-    for (const schema of Object.values(app.getSchemas())) ajv.addSchema(schema as SchemaNode);
+    schemasKey ??= keyOf(app.getSchemas());
+    ajv = workerCached(`contract ajv ${schemasKey}`, () => {
+      const made = new Ajv({ strict: false, allErrors: true });
+      addFormats(made);
+      for (const schema of Object.values(app.getSchemas())) made.addSchema(schema as SchemaNode);
+      return made;
+    });
 
     return ajv;
   };
@@ -117,7 +124,13 @@ export function installContractCheck(app: FastifyInstance): void {
       node = byType?.schema;
     }
 
-    const validate = node ? ajvOf().compile(node) : null;
+    let validate: ValidateFunction | null = null;
+    if (node) {
+      const compiler = ajvOf();
+      validate = workerCached(`contract validator ${schemasKey} ${keyOf(node)}`, () =>
+        compiler.compile(node),
+      );
+    }
     validators.set(key, validate);
     return validate;
   };
@@ -142,7 +155,11 @@ export function installContractCheck(app: FastifyInstance): void {
     if (req.routeOptions.schema?.hide) return payload;
 
     if (!doc) {
-      doc = app.swagger() as SwaggerDocument;
+      // the same routes give the same document: built once a worker
+      doc = workerCached(
+        `contract document ${keyOf(app.printRoutes({ commonPrefix: false }))}`,
+        () => app.swagger() as SwaggerDocument,
+      );
       recordDocument(doc);
     }
     const status = reply.statusCode;

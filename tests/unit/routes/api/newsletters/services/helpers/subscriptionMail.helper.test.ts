@@ -42,8 +42,9 @@ jest.unstable_mockModule('@db/dbContext.service.js', () => ({
 jest.unstable_mockModule('@services/email/sendNewsletterEmail.js', () => ({
   sendNewsletterEmail: sendMock,
 }));
-jest.unstable_mockModule('@providers/mail/sendgrid/sendGridSpamReports.js', () => ({
+jest.unstable_mockModule('@providers/mail/sendgrid/sendGridSuppressions.js', () => ({
   clearSpamReport: clearMock,
+  clearBounce: jest.fn(async () => true),
 }));
 
 const { sendSubscriptionAlreadyMail, sendSubscriptionConfirmMail } =
@@ -198,4 +199,16 @@ describe('the mail of a subscription a spam mark paused', () => {
       expect(JSON.stringify(log.warn.mock.calls)).not.toContain(EMAIL);
     },
   );
+});
+
+describe('the lists of the provider a mail of the form goes past', () => {
+  // the person has just asked for the confirmation at this address; nobody asked for the other mail
+  it('sends the confirmation past the list of bounces, and "you are already subscribed" past none', async () => {
+    await sendSubscriptionConfirmMail({ to: EMAIL, token: 'tok', locale: 'en' }, logger());
+    await sendSubscriptionAlreadyMail({ to: EMAIL, manageToken: 'tok', locale: 'en' }, logger());
+
+    expect(sendMock).toHaveBeenCalledTimes(2);
+    expect(sendMock.mock.calls[0]![0]).toMatchObject({ to: EMAIL, reachBounced: true });
+    expect(sendMock.mock.calls[1]![0]).not.toHaveProperty('reachBounced');
+  });
 });

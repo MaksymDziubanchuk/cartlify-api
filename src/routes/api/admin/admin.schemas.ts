@@ -19,6 +19,9 @@ const adminStatsResponseExample = {
     newInPeriod: 18,
     new7d: 5,
     new30d: 18,
+    deletedInPeriod: 2,
+    deleted7d: 1,
+    deleted30d: 2,
     verifiedTotal: 96,
     verifiedRate: 80,
   },
@@ -100,12 +103,13 @@ const adminStatsResponseExample = {
     negativeCount: 3,
   },
   money: {
-    income: { items: 3095.5, delivery: 105, total: 3200.5 },
+    income: { items: 3095.5, delivery: 105, total: 3200.5, afterFees: 3197.5 },
     expenses: {
       costOfGoods: 1650.25,
       writeOffs: 42.5,
       shipping: 60,
       otherRefunds: 15,
+      paymentFees: 3,
       total: 1767.75,
     },
     margin: { items: 1445.25, delivery: 45, total: 1432.75 },
@@ -165,14 +169,21 @@ const getStatsSchema = {
 } satisfies FastifySchema;
 
 const nothing = { units: 0, value: 0 };
-const nothingReturned = { units: 0, revenue: 0, cost: 0 };
+const nothingReturned = { units: 0, revenue: 0, tax: 0, cost: 0 };
 
 // the delivery of all orders in a period, as the report of the whole shop gives it
 const deliveryExample = {
-  income: { orders: 9, revenue: 45 },
-  refunded: { orders: 1, revenue: 5 },
+  income: { orders: 9, revenue: 45, tax: 0 },
+  refunded: { orders: 1, revenue: 5, tax: 0 },
   shipping: { sends: 10, cost: 36.5, withoutCost: 2 },
-  returnShipping: { sends: 1, cost: 4.5, withoutCost: 0, deducted: 0, reimbursed: 0 },
+  returnShipping: {
+    sends: 1,
+    cost: 4.5,
+    withoutCost: 0,
+    deducted: 0,
+    deductedTax: 0,
+    reimbursed: 0,
+  },
   corrections: 0,
   result: 3.5,
 };
@@ -190,8 +201,9 @@ const paymentsExample = {
     result: -10,
   },
   latePayments: { received: 51, refunded: 40, result: 11 },
-  compensations: { given: 5, result: -5 },
-  received: { buyers: 10, carriers: 0, result: 10 },
+  compensations: { given: 4.13, tax: 0.87, result: -4.13 },
+  decidedTax: 0,
+  received: { buyers: 10, carriers: 0, corrections: 0, result: 10 },
 };
 
 // Schema for the accounting report
@@ -246,14 +258,15 @@ const getAccountingReportSchema = {
         {
           period: { from: '2026-10-01T00:00:00.000Z', to: '2026-11-01T00:00:00.000Z' },
           currency: 'eur',
-          sales: { orders: 12, units: 30, revenue: 1500, cost: 900, margin: 600 },
+          sales: { orders: 12, units: 30, revenue: 1500, tax: 315, cost: 900, margin: 600 },
           returns: {
             orders: 1,
             units: 2,
             revenue: 100,
+            tax: 21,
             cost: 60,
             byKind: {
-              withdrawal: { units: 2, revenue: 100, cost: 60 },
+              withdrawal: { units: 2, revenue: 100, tax: 21, cost: 60 },
               refused: nothingReturned,
               defect: nothingReturned,
               wrong_item: nothingReturned,
@@ -264,14 +277,15 @@ const getAccountingReportSchema = {
               other: nothingReturned,
             },
           },
-          net: { units: 28, revenue: 1400, cost: 840, margin: 560, marginPercent: 40 },
+          net: { units: 28, revenue: 1400, tax: 294, cost: 840, margin: 560, marginPercent: 40 },
           summary: {
-            income: { items: 1500, delivery: 45, total: 1545 },
+            income: { items: 1500, delivery: 45, total: 1545, afterFees: 1541 },
             expenses: {
               costOfGoods: 900,
               writeOffs: 90,
               shipping: 36.5,
               otherRefunds: 25,
+              paymentFees: 4,
               total: 1051.5,
             },
             margin: { items: 600, delivery: 8.5, total: 493.5 },
@@ -555,10 +569,14 @@ const vatRowSchema = {
       type: ['string', 'null'],
       description: 'The tax number root wrote for a country taxed by the rule recipient.',
     },
-    rate: { type: ['number', 'null'], description: 'The rate; null: the part without a tax.' },
-    net: { type: 'number' },
-    tax: { type: 'number' },
-    gross: { type: 'number' },
+    rate: {
+      'x-money': 'shop',
+      type: ['number', 'null'],
+      description: 'The rate; null: the part without a tax.',
+    },
+    net: { 'x-money': 'shop', type: 'number' },
+    tax: { 'x-money': 'shop', type: 'number' },
+    gross: { 'x-money': 'shop', type: 'number' },
   },
 } as const;
 
@@ -661,7 +679,9 @@ const getStockBatchesSchema = {
     'good day is behind the day of the shop (SHOP_TIME_ZONE): such units are not sold and wait ' +
     'for a write-off. `productId` keeps the batches of all the variants of a product, ' +
     '`variantId` those of one variant. A page at a time, newest first unless sorted ' +
-    'otherwise. This operation is restricted to privileged users.',
+    'otherwise. What the goods cost is money of the shop: an admin without the right of the ' +
+    'money gets `unitCost` and `value` null, and no sort by them (403 ' +
+    'MONEY_MANAGER_REQUIRED). This operation is restricted to privileged users.',
 
   querystring: {
     $ref: 'adminStockBatchesQuerySchema#',
@@ -671,6 +691,52 @@ const getStockBatchesSchema = {
   response: {
     200: { description: 'A page of batches.', $ref: 'adminStockBatchesResponseSchema#' },
     ...stockErrors('the batches', 'expiresBy'),
+    403: {
+      description:
+        'The current actor is not admin or root (INSUFFICIENT_ROLE); `MONEY_MANAGER_REQUIRED`: ' +
+        'a sort by `unitCost` or `value` asked by an admin without the right of the money.',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
+const patchStockBatchSchema = {
+  operationId: 'correctStockBatch',
+  summary: 'Correct a batch written wrong',
+  description:
+    'Root corrects a batch written wrong at its delivery, with the reason (`note`): the cost of a ' +
+    'unit (`unitCost`), only while no unit of the batch left it (a unit sold, written off or held ' +
+    'by a paid order went at the old cost, and a period that is over keeps it), and the last good ' +
+    'day (`expiresAt`, null for none), past or not, at any time. The stock log keeps a line ' +
+    '`stock.batch_correct` that moves no units: a new cost moves the value of the units in the ' +
+    'period of the correction (the purchases and the stock of the accounting reports), the delivery ' +
+    'keeps its own cost in its period. The admin log keeps a line STOCK_BATCH_CORRECT with the old ' +
+    'and the new values. The answer is the batch as the list of the batches shows it.',
+
+  params: { $ref: 'adminStockBatchParamsSchema#', examples: [{ batchId: '7' }] },
+  body: {
+    $ref: 'adminStockBatchCorrectBodySchema#',
+    examples: [{ unitCost: 1.25, note: 'The invoice says 1.25 a unit, 12.50 was typed.' }],
+  },
+
+  response: {
+    200: { description: 'The batch was corrected.', $ref: 'adminStockBatchesResponseSchema#' },
+    400: {
+      description:
+        'Invalid request: a wrong field, no cost and no day to correct (VALIDATION_ERROR); a ' +
+        'cost with more decimals than the money of the shop has (BATCH_UNIT_COST_INVALID); the ' +
+        'values the batch has already (STOCK_BATCH_CORRECTION_EMPTY).',
+      $ref: 'errorResponseSchema#',
+    },
+    404: {
+      description: 'The batch is not there (STOCK_BATCH_NOT_FOUND).',
+      $ref: 'errorResponseSchema#',
+    },
+    409: {
+      description:
+        'A unit of the batch left it already: its cost is kept (STOCK_BATCH_COST_LOCKED).',
+      $ref: 'errorResponseSchema#',
+    },
   },
 } satisfies FastifySchema;
 
@@ -709,7 +775,7 @@ const getAuditLogSchema = {
     'The lines of the admin log, the newest first unless sorted: who did what to what, the ' +
     'changes, the address and the browser of the request (none for the work of the server ' +
     'alone), and the `event` that made the line, finer than the action (`product.update_batch`, ' +
-    '`order.ship_bulk`; GET /api/admin/log-events lists them). Filters: the account ' +
+    '`order.pickup_ready_bulk`; GET /api/admin/log-events lists them). Filters: the account ' +
     '(`actorId`), the role it wrote with (`actorRole`), the thing (`entityType`, `entityId`), ' +
     'the actions (`actions`), a field among the changes (`field`), the events (`events`), the ' +
     'period (`from` taken in, `to` left out). `sortBy` takes any simple column, `columns` the ' +
@@ -824,7 +890,8 @@ const getStockLogSchema = {
     '`event` that made it (`stock.delivery`, `stock.write_off`, `stock.sale` at the payment of an ' +
     'order, `stock.return` for the units that came back with a statement of return (also the ' +
     'cancel of a paid order), `stock.return_write_off` for the ones that went out again at ' +
-    'once), the operation ' +
+    'once, `stock.return_undo` for the ones root took back off the shelf with a result of a ' +
+    'statement set by mistake), the operation ' +
     'it belongs to (`deliveryId` of a delivery, `writeOffId` of a write-off, `orderId` of an ' +
     'order: every operation that touched many variants carries one id in all its lines, the same ' +
     'id its answer or the admin log line gives), who did it (none for the sale at a payment, which ' +
@@ -1046,7 +1113,8 @@ const getConsentLogSchema = {
     'Who agreed to which version of the terms and of the contract, and where (`event`: the ' +
     'registration, a login, an account made through a provider, the agreement a customer gives ' +
     'by itself, an order), from which address and browser. Filters: `userId`, `documentId`, ' +
-    '`orderId`, `kind`. ' +
+    '`orderId`, `kind`. An admin gets no line of an account that is root (one that agreed as a ' +
+    'customer and became root): a consent given at a login keeps the time of the login. ' +
     JOURNAL_TEXT,
   querystring: {
     $ref: 'adminConsentLogQuerySchema#',
@@ -1091,11 +1159,14 @@ const getAlertsSchema = {
   description:
     'What waits for the work of an admin, each kind of the zone of the actor with how many ' +
     'cases wait now, counted with the thresholds of the actor (GET ' +
-    '/api/admin/alerts/subscriptions): paid orders to ship that nothing holds ' +
+    '/api/admin/alerts/subscriptions), each with its group (`group`; the filter `group` takes the kinds of the groups named: `money` is the list of the decisions about money that wait for root or an admin with the right of the money, each kind without a threshold): paid orders to ship that nothing holds ' +
     '(`paid_orders_waiting`), orders sent ' +
     'by hand and not delivered for some days (`shipped_orders_waiting`), pickups ready and not ' +
-    'collected for some days (`pickup_not_collected`), sends whose cost the shop has not ' +
-    'written for some days (`shipped_without_cost`), orders shipped by hand whose send has no ' +
+    'collected for some days (`pickup_not_collected`), pickups whose buyer was reminded to ' +
+    'collect them, at once: the system refuses each at its `pickupRefusalAt` (the whole order ' +
+    'back, its money with it) unless an admin marks it collected first, a pickup handed over and ' +
+    'not marked (`pickup_refusal_soon`), sends whose cost the shop has not ' +
+    'written, at once: the cost waits for root or an admin with the right of the money (`shipped_without_cost`), orders shipped by hand whose send has no ' +
     'tracking number for some days (`shipped_without_tracking`; orders sent by a carrier are ' +
     'in `shipped_orders_waiting` too), the parcels of the delivery provider (the list of orders ' +
     'with its filter `parcels`): made some days ago and not taken by the carrier ' +
@@ -1103,8 +1174,13 @@ const getAlertsSchema = {
     'dashboard of the carrier and confirm), going back to the shop or back at it with units no ' +
     'statement holds (`parcels_coming_back`), lost by the carrier with units no statement holds ' +
     '(`parcels_lost`), ahead of their order (`parcels_ahead_of_order`: a cancelled order a parcel ' +
-    'of went after the cancel, a paid order something holds the carrier took a parcel of, a paid ' +
-    'order the carrier has every live parcel of and that is not shipped), the money of the payments, ' +
+    'of went after the cancel, a paid order the carrier took a parcel of (something holds it), a paid or shipped order a ' +
+    'parcel of which the carrier took while it waited for its void, a shipped order with an open refusal ' +
+    'whose live parcels were all delivered, a shipped order whose live parcels are all over with ' +
+    'nothing left to wait for, a paid or shipped order whose live parcels hold more units than it ' +
+    'bought), a problem the carrier reported of a live parcel that is none of its states ' +
+    '(`parcels_problem`: held at the customs, damaged, a wrong address, with the code of the ' +
+    'carrier, until the parcel moves on), the money of the payments, ' +
     'each kind of refund apart (the list GET /api/payments/refunds with its purpose): the ' +
     'refunds of late payments that came to their state in some last days (`late_refunds`), ' +
     'then for each kind, the refunds of late payments (`late_refunds_in_transit`, ' +
@@ -1122,7 +1198,8 @@ const getAlertsSchema = {
     '(`disputes_lost`), statements of return: a statement made without the code ' +
     'that waits for a check (`returns_manual_check`), a proof of the parcel told and not ' +
     'confirmed for some days (`returns_proof_waiting`), no goods and no word of the parcel ' +
-    'some days after the statement (`returns_goods_not_sent`), the money due and not back some ' +
+    'some days after the statement, for one of the form without the code after an admin accepted ' +
+    'it (`returns_goods_not_sent`), the money due and not back some ' +
     'days after the statement while nothing holds it (`returns_money_late`), the money back and ' +
     'the goods not in ' +
     'some days later (`returns_goods_late`), products of the catalog with no free ' +
@@ -1132,9 +1209,10 @@ const getAlertsSchema = {
     'of the variants of (`products_hidden_from_buyers`; a product removed on purpose is not ' +
     'one), batches whose last good ' +
     'day is in some days (`expiring_batches`) or over with units left (`expired_batches`), ' +
-    'chats with a message no admin has read (`chats_waiting`), a reservation worker that has not ' +
-    'run for some ' +
-    'seconds (`worker_stalled`), a delivery provider that has not answered for some seconds ' +
+    'chats with a message no admin has read (`chats_waiting`), the workers of the servers that ' +
+    'have not run for some seconds (`worker_stalled`: how many, from the marks each run leaves in ' +
+    'Redis), the failures of the tasks, the workers and the webhooks of some last hours ' +
+    '(`automation_failed`: how many; the list is the journal of the system, outcome failed), a delivery provider that has not answered for some seconds ' +
     '(`delivery_provider_down`: 1 while it does not, `occurredAt` the time it stopped; no list), ' +
     'the fields of the data of the shop root has not set yet ' +
     '(`shop_settings_incomplete`; how many, the ones GET /api/admin/shop-settings/missing ' +
@@ -1161,7 +1239,9 @@ const getAlertsSchema = {
     '(`canManageMoney`), also get the decisions on the money, each for themselves (a case goes ' +
     'for all of them once one acts): the refunds made by hand root has to say what they were ' +
     'for (`hand_refunds_to_explain`: the order went or was cancelled, or a statement of it ' +
-    'waits for its money), the ' +
+    'waits for its money), the statements whose money waits for one of them because an admin ' +
+    'without the right put their goods on the shelf (`returns_money_to_send`: a cancel, a step ' +
+    'back, an acceptance; the transfer of one of them takes the mark off), the ' +
     'orders not sent part of which came back by hand (`hand_refunds_to_decide`), the orders not ' +
     'sent an early warning of fraud holds (`fraud_warnings`; the list of orders puts the order ' +
     'paid first first, each row says since when it is held), the orders sent the provider ' +
@@ -1170,11 +1250,19 @@ const getAlertsSchema = {
     'receipts (docs/taxes.md) the provider has not registered for some minutes ' +
     '(`receipts_not_issued`) or refused (`receipts_refused`: make it by hand and confirm it, ' +
     'POST /api/orders/:orderId/documents/:documentId/receipt-confirmation), each case a receipt. ' +
+    'Every admin gets the mails of the buyers that did not arrive (`buyer_mails_bounced`: a mail ' +
+    'whose bounce is watched, of the money, the documents, the statements or a pickup, that the ' +
+    'mailbox gave back for good; each mail a case, at once; the list GET /api/orders/bounced-mails), ' +
+    'root the mail of the shop that bounces (`shop_mails_bouncing`: some mails of the buyers did ' +
+    'not arrive in the last hour, one state). ' +
     'Root alone gets the lines the admins wrote in some last hours (`admin_actions`) and the tax ' +
     'of the countries: the sales of a threshold (of a country, or of its group) at some per cent ' +
     'of it (`tax_threshold_near`), a threshold passed where the shop is registered, the tax of ' +
     'the country taken now (`tax_threshold_passed`), an order refused for a threshold where it is ' +
-    'not, in the period (`tax_sales_stopped`), each case a threshold; and what only informs ' +
+    'not, in the period (`tax_sales_stopped`), each case a threshold; a change of the tax of the ' +
+    'shop itself (vatPayer) that waits for the orders waiting for their payment ' +
+    '(`tax_vat_change_pending`: 1 while it waits, no order is confirmed meanwhile; its list is the ' +
+    'data of the shop, `vatPayerNext`); and what only informs ' +
     '(`informational`, Close: PUT /api/admin/alerts/seen/:kind): some orders to a country refused ' +
     'within the limit of a parcel in some last days (`tax_parcel_limit_refusals`, two numbers: the ' +
     'refusals and the days of the window, up to 30; counted only while a root follows it with ' +
@@ -1220,7 +1308,8 @@ const getAlertSubscriptionsSchema = {
     'wrote, null while not written, with the bounds and the unit, and the window of a kind that ' +
     'takes a second number; null for a kind without one). No kind is followed until the actor ' +
     'follows it, and a kind with numbers is followed only with them written: the server gives ' +
-    'none. Each admin and each root has their own. The ' +
+    'none. Each admin and each root has their own; with each kind its mails (mail), and the hours ' +
+    'of the digest of the actor (digestHours). The ' +
     'kinds of the newsletters are listed for root and for an admin root allowed to run the ' +
     'newsletters only, the kinds of the decisions on the money for root and for an admin root ' +
     'allowed to handle the money only (the rights are read from the database at every request).',
@@ -1354,6 +1443,86 @@ const alertThresholdSchema = (set: boolean) =>
 const putAlertThresholdSchema = alertThresholdSchema(true);
 const deleteAlertThresholdSchema = alertThresholdSchema(false);
 
+// the mails of a kind of alerts
+const putAlertMailSchema = {
+  operationId: 'setAdminAlertMail',
+  summary: 'Choose the mails of a kind of alerts',
+  description:
+    'For the actor only: none (no mail, unless chosen), now (a mail as soon as new cases of the ' +
+    'kind come: the worker looks every minute and mails the kinds whose count grew since their last ' +
+    'mail; the first mail of a kind goes at once, the next one an hour after it at the earliest, ' +
+    'with how many new cases came since) or digest (one mail with every kind in the digest that has new cases, grouped by kind, ' +
+    'at most once in the hours of PUT /api/admin/alerts/digest). A count that falls is written ' +
+    'down, so the cases that come later are new again. A kind with numbers is mailed only with ' +
+    'them written (ALERT_THRESHOLD_REQUIRED). The mail opens WEB_PAGE_ADMIN_ALERTS.',
+
+  params: { $ref: 'adminAlertKindParamsSchema#' },
+  body: { $ref: 'adminAlertMailBodySchema#', examples: [{ mail: 'digest' }] },
+
+  response: {
+    200: {
+      description: 'The setting of the kind now.',
+      $ref: 'adminAlertSubscriptionSchema#',
+    },
+    400: {
+      description:
+        'A kind that is not a name of a kind, or a mail not of the list (VALIDATION_ERROR); a kind ' +
+        'with numbers mailed before they are written (ALERT_THRESHOLD_REQUIRED, details.kind).',
+      $ref: 'errorResponseSchema#',
+    },
+    401: {
+      description: 'Authentication is required to change the settings.',
+      $ref: 'errorResponseSchema#',
+    },
+    403: {
+      description: 'The current actor is not admin or root (INSUFFICIENT_ROLE).',
+      $ref: 'errorResponseSchema#',
+    },
+    404: {
+      description: 'No such kind for the actor (ALERT_KIND_NOT_FOUND).',
+      $ref: 'errorResponseSchema#',
+    },
+    500: {
+      description: 'Unexpected server error while changing the setting.',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
+// the hours of the digest of the alerts
+const putAlertDigestSchema = {
+  operationId: 'setAdminAlertDigest',
+  summary: 'Set how often the digest of the alerts goes',
+  description:
+    'For the actor only: the digest (the kinds whose mails are digest) goes at most once in these ' +
+    'hours, from 1 to 168; 24 unless set.',
+
+  body: { $ref: 'adminAlertDigestSchema#', examples: [{ hours: 24 }] },
+
+  response: {
+    200: {
+      description: 'The hours of the digest now.',
+      $ref: 'adminAlertDigestSchema#',
+    },
+    400: {
+      description: 'The hours are not a whole number from 1 to 168 (VALIDATION_ERROR).',
+      $ref: 'errorResponseSchema#',
+    },
+    401: {
+      description: 'Authentication is required to change the settings.',
+      $ref: 'errorResponseSchema#',
+    },
+    403: {
+      description: 'The current actor is not admin or root (INSUFFICIENT_ROLE).',
+      $ref: 'errorResponseSchema#',
+    },
+    500: {
+      description: 'Unexpected server error while changing the setting.',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
 // Close of a kind that only informs
 const putAlertSeenSchema = {
   operationId: 'closeAdminAlert',
@@ -1461,13 +1630,15 @@ const alertDismissalSchema = (on: boolean) =>
       404: {
         description: on
           ? 'No such kind with cases for the actor (ALERT_KIND_NOT_FOUND): worker_stalled, ' +
-            'delivery_provider_down, shop_settings_incomplete and shop_locale_missing have no ' +
+            'automation_failed, delivery_provider_down, shop_settings_incomplete, shop_locale_missing and ' +
+            'tax_vat_change_pending have no ' +
             'cases, admin_actions is a ' +
             'kind of root, the newsletter_* kinds are for root and for an admin root allowed to ' +
             'run the newsletters, the kinds of the decisions on the money for root and for an admin ' +
             'root allowed to handle the money; no case of the kind waits with the id (ALERT_ITEM_NOT_FOUND).'
           : 'No such kind with cases for the actor (ALERT_KIND_NOT_FOUND): worker_stalled, ' +
-            'delivery_provider_down, shop_settings_incomplete and shop_locale_missing have no ' +
+            'automation_failed, delivery_provider_down, shop_settings_incomplete, shop_locale_missing and ' +
+            'tax_vat_change_pending have no ' +
             'cases, admin_actions is a ' +
             'kind of root, the newsletter_* kinds are for root and for an admin root allowed to ' +
             'run the newsletters, the kinds of the decisions on the money for root and for an admin ' +
@@ -1498,6 +1669,7 @@ const taggedAdminSchema = withOpenApiTag(
     getAccountingTimelineSchema,
     getVatReportSchema,
     getStockBatchesSchema,
+    patchStockBatchSchema,
     getStockMovementsSchema,
     getAuditLogSchema,
     getStockLogSchema,
@@ -1516,6 +1688,8 @@ const taggedAdminSchema = withOpenApiTag(
     putAlertSubscriptionSchema,
     deleteAlertSubscriptionSchema,
     putAlertThresholdSchema,
+    putAlertMailSchema,
+    putAlertDigestSchema,
     deleteAlertThresholdSchema,
     putAlertSeenSchema,
     getAlertDismissalsSchema,

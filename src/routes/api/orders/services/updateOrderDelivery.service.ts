@@ -16,11 +16,14 @@ import {
 import {
   buildAddressData,
   isRecipientName,
+  cardFor,
   mapOrderRowToResponse,
   orderContextOf,
   readOrderResponse,
 } from './helpers/index.js';
 import { sendOrderNoticeEmail } from './helpers/sendOrderNoticeEmail.helper.js';
+import { forgetStaleParcel, giveUpParcel, warnOfParcelBeyondLookup } from './parcels.service.js';
+import { deliveryProvider } from '@providers/delivery/index.js';
 import type { OrderStatusMailLogger } from './helpers/sendOrderStatusEmail.helper.js';
 
 import type { OrderDelivery, Role } from '@prisma/client';
@@ -36,6 +39,8 @@ import type { UserId } from 'types/ids.js';
 const PERSON_FIELDS = ['recipientFirstName', 'recipientLastName', 'recipientPhone'] as const;
 const ADDRESS_FIELDS = ['country', 'postalCode', 'city', 'street', 'house', 'apartment'] as const;
 const CARRIER_FIELDS = ['method', 'carrierName', 'carrierService', 'carrierConnection'] as const;
+// the carrier alone, without the method: what a parcel already taken does not carry for the rest
+const SERVICE_FIELDS: readonly string[] = ['carrierName', 'carrierService', 'carrierConnection'];
 
 // the carrier the admin picks is one of the prices of the delivery provider for the order to the
 // address (the new one, or the one it has); a provider that does not answer is 503
@@ -153,11 +158,71 @@ async function nextDeliveryOf(
   return next;
 }
 
+// what the parcels of a carrier let change: PARCELS_EXIST while a parcel the change touches is there, and the number of
+// the next parcel the order would ask for, with its carrier now, when a parcel made under it may carry
+// the old data; a mark a change before left is looked for again
+async function staleParcelOf(
+  db: Prisma.TransactionClient,
+  orderId: number,
+  current: Prisma.OrderDeliveryGetPayload<object>,
+  diff: { field: string }[],
+): Promise<{ reference: string; carrierName: string } | null> {
+  // the label of a parcel of the provider carries the person, the address and the carrier:
+  // while the order has such a parcel that is not voided, only the note changes
+  // (PARCELS_EXIST: the admin voids the parcels first). The carrier alone changes once no
+  // parcel is only made: the parcels the carrier took keep their labels, and the units left
+  // go in a parcel of the new one (the one picked is gone after it took a parcel). A parcel
+  // a step back took away is no parcel of the order any more
+  if (current.method === 'carrier' && diff.some((one) => one.field !== 'note')) {
+    const serviceOnly = diff.every(
+      (one) => one.field === 'note' || SERVICE_FIELDS.includes(one.field),
+    );
+    const parcels = await db.orderShipment.count({
+      where: {
+        orderId,
+        returnId: null,
+        state: serviceOnly ? 'created' : { notIn: ['void_pending', 'voided'] },
+      },
+    });
+    if (parcels > 0) throw new ConflictError('PARCELS_EXIST', { orderId });
+  }
+
+  if (
+    current.method === 'carrier' &&
+    current.carrierName &&
+    diff.some((one) => one.field !== 'note')
+  ) {
+    const made = await db.orderShipment.count({
+      where: { orderId, providerParcelId: { not: null } },
+    });
+    const reference = `${orderId}-${made + 1}`;
+    // a change before this one left the number with the carrier the parcel was asked of: a
+    // second change keeps it (the parcel was made by that carrier, not the one picked now)
+    return {
+      reference,
+      carrierName:
+        current.staleParcelRef === reference && current.staleParcelCarrier
+          ? current.staleParcelCarrier
+          : current.carrierName,
+    };
+  }
+
+  // a mark a change before this one left (the provider did not answer then) is looked for again
+  // with this change, whatever the method now and with the carrier of the mark: an order made
+  // manual has no try of its parcels that would look for it (fable-recheck4, 16)
+  if (current.staleParcelRef && current.staleParcelCarrier) {
+    return { reference: current.staleParcelRef, carrierName: current.staleParcelCarrier };
+  }
+
+  return null;
+}
+
 // an admin corrects where a paid order goes and to whom, until it is sent: the buyer writes to the
 // shop that the apartment is wrong. The price stays, and the method (a buyer who wants another method
 // cancels and orders again), but for an order of a carrier of the delivery provider before its
 // parcels are made: another carrier of the prices of the provider now (the one the buyer picked is
-// gone, or refuses the address), or sent by hand outside the provider (manual). An address is sent whole and is checked the way the confirmation checks
+// gone, or refuses the address; also once no parcel is only made, for the units left), or sent by
+// hand outside the provider (manual). An address is sent whole and is checked the way the confirmation checks
 // it; the person can be changed alone. Every change goes to the admin log with the old and the new
 // value of each field and the buyer is mailed; a request that changes nothing writes no line and
 // sends no mail
@@ -179,6 +244,10 @@ export async function updateOrderDelivery(
     await assertCarrierPriced(actorId, actorRole, orderId, changes, requestLog);
   }
 
+  // the next parcel of the provider the order would ask for, and its carrier now: a parcel made under
+  // that number whose answer got lost carries the old person, address or carrier (Fable, F26)
+  let unkept: { reference: string; carrierName: string } | null = null;
+
   try {
     const changed = await tx(
       async (db) => {
@@ -193,8 +262,13 @@ export async function updateOrderDelivery(
         });
         if (!order) throw new NotFoundError('ORDER_NOT_FOUND', { orderId });
 
-        // until it is sent: the order is paid and has where it goes
-        if (order.status !== 'paid' || !order.delivery) {
+        // until it is sent: the order is paid and has where it goes; an order of a carrier is
+        // shipped with its first parcel, and the carrier of the units left may still change (the
+        // parcels the carrier took keep theirs, PARCELS_EXIST for the rest)
+        const editable =
+          order.status === 'paid' ||
+          (order.status === 'shipped' && order.delivery?.method === 'carrier');
+        if (!editable || !order.delivery) {
           throw new ConflictError('ORDER_DELIVERY_NOT_EDITABLE', { status: order.status });
         }
         const current = order.delivery;
@@ -206,25 +280,29 @@ export async function updateOrderDelivery(
           .map((field) => ({ field, old: current[field], new: next[field] }));
         if (diff.length === 0) return false;
 
-        // the label of a parcel of the provider carries the person, the address and the carrier:
-        // while the order has such a parcel that is not voided, only the note changes
-        // (PARCELS_EXIST: the admin voids the parcels first). A parcel a step back took away is
-        // no parcel of the order any more
-        if (current.method === 'carrier' && diff.some((one) => one.field !== 'note')) {
-          const parcels = await db.orderShipment.count({
-            where: {
-              orderId,
-              returnId: null,
-              rolledBackAt: null,
-              state: { notIn: ['void_pending', 'voided'] },
-            },
+        // the tax of the order, its invoice and its receipt hold the country of the confirmation:
+        // another country is a new order (the buyer cancels and orders again)
+        if (current.taxRule !== null && diff.some((one) => one.field === 'country')) {
+          throw new ConflictError('ORDER_DELIVERY_COUNTRY_LOCKED', {
+            orderId,
+            country: current.country,
           });
-          if (parcels > 0) throw new ConflictError('PARCELS_EXIST', { orderId });
         }
 
+        unkept = await staleParcelOf(db, orderId, current, diff);
+
+        // the number a parcel with the old data may lie under at the provider is kept with the
+        // change: the next try to make the parcels voids what it finds there, never takes it
+        // (the provider may be out of reach when it is looked for below)
+        const stale = unkept as { reference: string; carrierName: string } | null;
         await db.orderDelivery.update({
           where: { orderId },
-          data: next as Prisma.OrderDeliveryUpdateInput,
+          data: {
+            ...(next as Prisma.OrderDeliveryUpdateInput),
+            ...(stale
+              ? { staleParcelRef: stale.reference, staleParcelCarrier: stale.carrierName }
+              : {}),
+          },
         });
 
         await writeAdminAuditLog(db, {
@@ -247,13 +325,42 @@ export async function updateOrderDelivery(
       },
     );
 
-    const result = await tx(async (db) => {
-      await setUserContext(db, { userId: actorId, role: actorRole });
-      const row = await readOrderResponse(db, orderId);
-      if (!row) throw new InternalError({ reason: 'ORDER_NOT_FOUND_AFTER_DELIVERY_UPDATE' });
+    const result = await cardFor(
+      { actorId, actorRole },
+      await tx(async (db) => {
+        await setUserContext(db, { userId: actorId, role: actorRole });
+        const row = await readOrderResponse(db, orderId);
+        if (!row) throw new InternalError({ reason: 'ORDER_NOT_FOUND_AFTER_DELIVERY_UPDATE' });
 
-      return mapOrderRowToResponse(row, await orderContextOf(db, [row], 'admin'), 'admin');
-    });
+        return mapOrderRowToResponse(row, await orderContextOf(db, [row], 'admin'), 'admin');
+      }),
+    );
+
+    // a parcel the provider made before its answer got lost carries what the order had before the
+    // change: it is voided, so the next try makes a label of the order as it is now. The provider
+    // out of reach leaves it to that try: the order keeps the number (staleParcelRef), and the
+    // parcel found under it is voided there (written in the transaction above, which the narrowing
+    // of the compiler does not see). A carrier that cannot void it: the order keeps the label among
+    // the ones not kept (the next try never takes it); the number goes once the parcel is voided or
+    // kept so, else it stays for the next try (a second change keeps its carrier). The provider is asked of
+    // its last days only: an order older than that may have a parcel there it does not find, which
+    // the log names for the dashboard of the carrier
+    const looked = unkept as { reference: string; carrierName: string } | null;
+    if (changed && looked) {
+      try {
+        const lost = await deliveryProvider.findParcel(looked.reference);
+        const dealtWith = lost ? await giveUpParcel(lost, looked.carrierName, orderId, log) : false;
+        if (!lost) await warnOfParcelBeyondLookup(orderId, looked.reference, log);
+        if (!lost || dealtWith) {
+          await forgetStaleParcel({ actorId, actorRole }, orderId, looked.reference);
+        }
+      } catch (err) {
+        log.warn(
+          { orderId, reference: looked.reference, err },
+          'a parcel made before the change of the delivery was not looked for',
+        );
+      }
+    }
 
     // the change is committed; the mail never undoes it, a failure is only logged
     if (changed) await sendOrderNoticeEmail(orderId, 'delivery_data_changed', log);

@@ -15,9 +15,10 @@ import type { UserId } from 'types/ids.js';
 // its order (money_log.taxShares, db/05), by the rule of the tax, the country it is taxed in and the
 // rate: the sales (the payments), the money that went back to the buyers (a refund when it was sent,
 // money sent outside the app, money given back by hand or taken by a bank by the decision of what it
-// was for, in its moment) and the money that came back to the shop after it (a refund that failed
-// after it was sent, money the buyer gave back), and all of them together. Every event
-// is in the period it happened in: the journal only grows, a period that is over never changes. The
+// was for, in the period of that money) and the money that came back to the shop after it (a refund
+// that failed after it was sent, money the buyer gave back), and all of them together. Every event
+// is in the period it happened in; root's decision on money given back by hand or taken by a bank
+// tells the tax of that money in the period of the money, as the accounting does. The
 // country taxed by the rule recipient names the tax number root wrote for it. The tax of the
 // purchases is not kept
 
@@ -57,9 +58,11 @@ export async function buildVatReport(args: {
 }): Promise<GetAdminVatReportResponseDto> {
   const { rows, numbers } = await tx(async (db) => {
     await setUserContext(db, { userId: args.actorId, role: args.actorRole });
-    // the moment a share counts: the decision it came with (money given back by hand, what a bank
-    // took: at), else its line: a refund when it was sent, the rest when it was written. The section
-    // is the event: a decision made again turns its old shares round within the returns
+    // the moment a share counts is the one of its line: a refund when it was sent, the rest when it
+    // was written. The decision on money given back by hand or taken by a bank tells the tax of that
+    // money in the period of the money itself, as the accounting counts it (CLAUDE.md, returns: a
+    // distribution root decides later is told in the period of the money); a decision made again
+    // turns its old shares round in the same period. The section is the event
     const rows = await db.$queryRaw<Row[]>`
       with counted as (
         select m.event, m.amount, m."taxShares",
@@ -69,7 +72,7 @@ export async function buildVatReport(args: {
       )
       select case
                when c.event = 'money.payment' then 'sales'
-               when c.event in ('money.refund_failed', 'money.received') then 'failures'
+               when c.event in ('money.refund_failed', 'money.received', 'money.correction') then 'failures'
                else 'returns'
              end as section,
              s ->> 'rule' as rule,
@@ -80,8 +83,8 @@ export async function buildVatReport(args: {
              sum((s ->> 'gross')::numeric) as gross
       from counted as c
       cross join lateral jsonb_array_elements(c."taxShares") as s
-      where coalesce((s ->> 'at')::timestamp, c.at) >= ${utcTime(args.from)}
-        and coalesce((s ->> 'at')::timestamp, c.at) < ${utcTime(args.to)}
+      where c.at >= ${utcTime(args.from)}
+        and c.at < ${utcTime(args.to)}
       group by 1, 2, 3, 4
     `;
     // the tax numbers of the countries a sale is taxed in by the rule recipient

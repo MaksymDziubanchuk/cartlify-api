@@ -4,6 +4,7 @@ import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { failureOf } from '@helpers/failureOf.js';
 import { giveMoneyBack } from '@routes/api/returns/services/refundReturn.service.js';
+import { nothingToSendNow } from '@routes/api/returns/services/helpers/returnErrors.helper.js';
 
 import type { PaymentRefundMailLogger } from './paymentRefundMails.helper.js';
 import type { WorksFor } from '@db/returnLog.helper.js';
@@ -20,22 +21,21 @@ const TX_OPTIONS = {
   timeout: 10_000,
 };
 
-// the refusals of a transfer of a statement that only mean nothing can go now: no row waits that can
-// be paid, another dispute of the payment is open, money given back by hand or taken by a bank waits
-// for root to say what it was for, the statement of the form waits for the check of an admin
-const NOTHING_TO_SEND = new Set([
-  'RETURN_ITEMS_REQUIRED',
-  'RETURN_REFUND_DISPUTED',
-  'RETURN_HAND_REFUND_PENDING',
-  'RETURN_BANK_MONEY_PENDING',
-  'RETURN_NOT_ACCEPTED',
-]);
-
 // made by the buyer from the account or by the public form with the code, a cancel of the shop (the
 // one root decides on with it) or of the system; no parcel to the shop (the order was not handed
 // over) and rows that wait for their money. Goods that came back from the buyer are paid by an admin
-// (r: the statement)
+// (r: the statement). Goods an admin without the right of the money put back on the shelf (a cancel,
+// a step back) wait for root or an admin with the right (CLAUDE.md, the right of the money, 3): the
+// row is marked in the moment of that step (return_items."moneyAwaitsManager", db/05), so a right
+// given or taken later changes nothing, and only the transfer of such a person takes the mark off
 export const goesByItselfSql = Prisma.sql`r."closedAt" is null
+  and not exists (
+    select 1 from cartlify.return_items as hi
+    where hi."returnId" = r.id
+      and hi.money in ('not_refunded'::cartlify."ReturnMoney", 'failed'::cartlify."ReturnMoney")
+      and hi.goods = 'to_stock'::cartlify."ReturnGoods"
+      and hi."moneyAwaitsManager"
+  )
   and (
     r.source in ('account'::cartlify."ReturnSource", 'form_code'::cartlify."ReturnSource", 'system'::cartlify."ReturnSource")
     or r.reason = 'shop_cancel'::cartlify."ReturnReason"
@@ -72,16 +72,18 @@ export async function sendStatementMoney(
   // the person whose decision lets the money go (their steps, and their line in the admin log);
   // none: the automation
   startedBy?: WorksFor,
-): Promise<void> {
+): Promise<boolean> {
   try {
     await giveMoneyBack({ returnId, actor: null, ...(startedBy ? { startedBy } : {}), log });
+    return true;
   } catch (err) {
-    const code = (err as { errorCode?: string }).errorCode;
-    if (code && NOTHING_TO_SEND.has(code)) return;
+    // a refusal that only means nothing can go now (nothingToSendNow) is quiet
+    if (nothingToSendNow(err)) return false;
     log.warn(
       { ...failureOf(err), returnId },
       'the money of a statement that goes by itself was not sent',
     );
+    return false;
   }
 }
 
@@ -94,4 +96,40 @@ export async function sendWaitingStatements(
   for (const returnId of await waitingStatementsOf(orderId)) {
     await sendStatementMoney(returnId, log, startedBy);
   }
+}
+
+// the statements whose money goes by itself and whose transfer never started: the step after the
+// commit of the statement did not run (the process stopped, the database was busy), so no line of
+// the money journal names the statement and its rows still wait. Older than the age, so the request
+// that made one has had its go; the newest first. Asked by the worker (moneyRefund.worker.ts);
+// returnId limits the run (the tests). A failed transfer is no such statement: an admin tries it
+// again (docs/returns.md). Returns how many got a transfer
+export async function sendStatementsNotStarted(
+  log: PaymentRefundMailLogger,
+  opts: { olderThanMs?: number; returnId?: number; limit?: number } = {},
+): Promise<number> {
+  const olderThanMs = opts.olderThanMs ?? 120_000;
+  const rows = await tx(async (db) => {
+    await setAdminContext(db);
+    return db.$queryRaw<{ id: number }[]>(Prisma.sql`
+      select r.id from cartlify.returns as r
+      where ${goesByItselfSql}
+        and (${opts.returnId ?? null}::int is null or r.id = ${opts.returnId ?? null}::int)
+        and r."createdAt" < (now() at time zone 'utc') - make_interval(secs => ${olderThanMs / 1000}::float8)
+        and not exists (
+          select 1 from cartlify.return_items as i
+          where i."returnId" = r.id and i.money = 'failed'::cartlify."ReturnMoney"
+        )
+        and not exists (
+          select 1 from cartlify.money_log as l
+          where l."returnId" = r.id and l.purpose = 'return'::cartlify."MoneyPurpose"
+        )
+      order by r."createdAt" desc, r.id desc
+      limit ${opts.limit ?? 20}::int
+    `);
+  }, TX_OPTIONS);
+
+  let sent = 0;
+  for (const row of rows) if (await sendStatementMoney(row.id, log)) sent += 1;
+  return sent;
 }

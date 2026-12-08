@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 
 import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
 
+import { writeSystemFailure } from '@db/systemLog.helper.js';
+
 import { accessCookie, signIn } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, withCsrf } from '../../../helpers/csrf.js';
@@ -599,9 +601,9 @@ describe.each([AUDIT, PRICE, LOGIN, SYSTEM])('$name', (journal) => {
 // ---------------------------------------------------------------- root is hidden from an admin
 
 describe('what the journals say of root', () => {
-  // an admin sees the lines root sees, with the same filters; in place of who root is, the word
-  // hidden and an id of 0, the role stays
-  const hiddenAccount = { id: 0, email: 'hidden', role: 'ROOT' };
+  // an admin sees the lines root sees, with the same filters; the id and the role of root, so the
+  // admin knows which root to ask, and in place of its email, name, address and browser the word hidden
+  const hiddenAccount = (id: number = root.id) => ({ id, email: 'hidden', role: 'ROOT' });
   const nameHidden = (name: unknown) => expect([null, 'hidden']).toContain(name);
 
   it('hides who root is in the admin log from an admin, and shows it to root', async () => {
@@ -623,9 +625,9 @@ describe('what the journals say of root', () => {
     const seenByRoot = (await all('audit-log', query, root)).items[0]!;
 
     expect(seenByAdmin).toMatchObject({
-      actorId: 0,
-      actor: hiddenAccount,
-      // the role stays: it is no secret who did it as root, only who root is
+      actorId: root.id,
+      actor: hiddenAccount(),
+      // the role and the id stay: the admin knows which root did it, not its person
       actorRole: 'ROOT',
       event: 'product.update',
       entityId: productId,
@@ -676,9 +678,8 @@ describe('what the journals say of root', () => {
     },
   );
 
-  // an admin sees the lines of root in the lists, who root is hidden, but cannot pick them out by
-  // the account or the role; root can
-  it('lets root pick its lines by its account and its role, an admin none of them, the lines still listed', async () => {
+  // an admin picks the lines of root by its account and its role, as root does
+  it('lets an admin pick the lines of root by its account and its role, as root does', async () => {
     const productId = (await createProduct({ price: 10 })).id;
     await auditLine(root, {
       entityType: 'product',
@@ -695,13 +696,13 @@ describe('what the journals say of root', () => {
     const forRoot = await all('audit-log', `actorId=${root.id}&${ofProduct}`, root);
 
     expect(listed.total).toBe(1);
-    expect(listed.items[0]).toMatchObject({ actorId: 0, actor: hiddenAccount, ip: null });
-    expect(byAccount.total).toBe(0);
-    expect(byRole.total).toBe(0);
+    expect(listed.items[0]).toMatchObject({ actorId: root.id, actor: hiddenAccount(), ip: null });
+    expect(byAccount.total).toBe(1);
+    expect(byRole.total).toBe(1);
     expect(forRoot.total).toBe(1);
   });
 
-  it('hides the id and the values of the changes of a line about the account of root from an admin', async () => {
+  it('shows the id of the account of root a line is about to an admin, and hides the values of its changes', async () => {
     const owner = await newUser({ role: 'ADMIN' });
     await auditLine(owner, {
       entityType: 'user',
@@ -721,7 +722,7 @@ describe('what the journals say of root', () => {
     // the field is named, the values are not
     expect(seenByAdmin).toMatchObject({
       entityType: 'user',
-      entityId: 0,
+      entityId: root.id,
       changes: [{ field: 'name', old: 'hidden', new: 'hidden' }],
     });
     expect(seenByRoot).toMatchObject({
@@ -736,7 +737,7 @@ describe('what the journals say of root', () => {
     expect(byFieldForRoot.total).toBe(1);
   });
 
-  it('hides who root is in the log of prices from an admin, who picks none of its lines by the account', async () => {
+  it('shows the id of root in the log of prices to an admin, who picks its lines by the account', async () => {
     const product = await createProduct({ price: 10 });
     await priceLine(root, product.variantId, PRICE_LINES[0]!);
     const query = `productId=${product.id}`;
@@ -746,15 +747,20 @@ describe('what the journals say of root', () => {
     const byAccount = await all('price-log', `${query}&actorId=${root.id}`);
     const byAccountForRoot = await all('price-log', `${query}&actorId=${root.id}`, root);
 
-    expect(seenByAdmin).toMatchObject({ actorId: 0, actor: hiddenAccount, event: 'price.set' });
+    expect(seenByAdmin).toMatchObject({
+      actorId: root.id,
+      actor: hiddenAccount(),
+      event: 'price.set',
+    });
     expect(seenByRoot).toMatchObject({ actorId: root.id, actor: { id: root.id } });
-    expect(byAccount.total).toBe(0);
+    expect(byAccount.total).toBe(1);
     expect(byAccountForRoot.total).toBe(1);
   });
 
-  // the logins of root stay in the list of an admin, who root is hidden, but an admin picks none of
-  // them by the account, the email or the role
-  it('hides who root is in the log of logins from an admin, who picks none of its logins', async () => {
+  // decision 2 of the fourth check: an admin does not see any line of root in the log of the
+  // accounts (a line without its time still stood between the lines with theirs: a wrong code, a
+  // logout told when root came in); root sees them
+  it('gives an admin no line of root, by the account, the email, the role or the event, nor in the count', async () => {
     const from = new Date(Date.now() - 1_000).toISOString();
     const fresh = await newUser({ role: 'ROOT' });
     // the login of root goes through its second step; the line is written when the session opens
@@ -768,10 +774,16 @@ describe('what the journals say of root', () => {
       await all('account-log', `events=login.password&from=${encodeURIComponent(from)}`)
     ).items.filter((item) => item.role === 'ROOT');
 
-    expect(byAccount.total).toBe(0);
+    const csv = await app.inject({
+      method: 'GET',
+      url: `/api/admin/account-log?userId=${fresh.id}&format=csv`,
+      headers: { cookie: accessCookie(admin) },
+    });
+    expect(byAccount).toMatchObject({ items: [], total: 0 });
     expect(byEmail.total).toBe(0);
-    expect(byRole.total).toBe(0);
-    expect(listed.length).toBeGreaterThan(0);
+    expect(byRole).toMatchObject({ items: [], total: 0 });
+    expect(listed).toEqual([]);
+    expect(csv.body.trim().split(/\r?\n/)).toHaveLength(1);
     expect(seenByRoot).toMatchObject({
       userId: fresh.id,
       email: fresh.email,
@@ -780,17 +792,61 @@ describe('what the journals say of root', () => {
       user: { id: fresh.id, role: 'ROOT' },
     });
     expect(seenByRoot.ipAddress).not.toBeNull();
-    for (const seenByAdmin of listed) {
-      expect(seenByAdmin).toMatchObject({
-        userId: 0,
-        email: 'hidden',
-        role: 'ROOT',
-        event: 'login.password',
-        user: { ...hiddenAccount, deleted: false },
-        ipAddress: 'hidden',
-      });
-      expect([null, 'hidden']).toContain(seenByAdmin.userAgent);
-    }
+    expect(seenByRoot.createdAt).toEqual(expect.any(String));
+  });
+
+  // a line of no account (a login with an email nobody has: no role, no person) is no line of root:
+  // an admin reads it in the page, in the count and in the csv (a filter of NULL lost it once)
+  it('gives an admin the line of a login with an unknown email', async () => {
+    // one line an hour counts every such login: another file may have written the line of this
+    // hour before, so the period starts with the hour
+    const from = new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000).toISOString();
+    const email = `nobody.${Date.now()}@example.com`;
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: withCsrf(csrf),
+      payload: { email, password: 'wrong-password' },
+    });
+    expect(login.statusCode).toBe(401);
+    // the line of the hour counts every such login, the email kept nowhere
+    const query = `events=login.failed_unknown&from=${encodeURIComponent(from)}`;
+
+    const page = await all('account-log', query);
+    const csv = await app.inject({
+      method: 'GET',
+      url: `/api/admin/account-log?${query}&format=csv`,
+      headers: { cookie: accessCookie(admin) },
+    });
+
+    expect(page.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ event: 'login.failed_unknown', userId: null, role: null }),
+      ]),
+    );
+    expect(page.total).toBe(page.items.length);
+    expect(csv.body.trim().split(/\r?\n/)).toHaveLength(page.items.length + 1);
+  });
+
+  // the same for the journal of the system: a line about the account of root (a mail to root that
+  // did not go, at the moment of a login by a recovery code) is not an admin's to read
+  it('gives an admin no line of the journal of the system about the account of root', async () => {
+    const fresh = await newUser({ role: 'ROOT' });
+    await writeSystemFailure(
+      {
+        entityType: 'user',
+        entityId: fresh.id,
+        action: 'OTHER',
+        event: 'mail.failed',
+        changes: [{ field: 'mail', old: null, new: 'user.two_factor' }],
+      },
+      'MAIL_RETRY_NOT_QUEUED',
+      'worker.money_refund',
+    );
+    const query = `entityType=user&entityId=${fresh.id}`;
+
+    expect(await all('system-log', query)).toMatchObject({ items: [], total: 0 });
+    expect((await all('system-log', query, root)).total).toBe(1);
   });
 });
 
@@ -907,6 +963,52 @@ describe('GET /api/admin/price-log and the variants', () => {
   });
 });
 
+// the lines of root (the settings of the shop, the legal documents, the taxes) and of a chat closed
+// by an admin: the admin log gives them and finds them by their action and their kind
+describe('GET /api/admin/audit-log and the lines of root and of the support', () => {
+  it.each([
+    ['shop_settings', 'SHOP_SETTINGS_CHANGE', 'shop_settings.update'],
+    ['legal_document', 'LEGAL_DOCUMENT_PUBLISH', 'legal.document_publish'],
+    ['tax_country', 'TAX_CHANGE', 'tax.country_set'],
+    ['tax_group', 'TAX_CHANGE', 'tax.group_rename'],
+    ['chat', 'CHAT_CLOSE', 'chat.close'],
+  ])('gives a line about %s (%s) and finds it by both', async (entityType, action, event) => {
+    const entityId = FAR + 900 + Math.floor(Math.random() * 90_000);
+    await auditLine(root, { entityType, entityId, action, event, ip: null });
+
+    const res = await read(
+      'audit-log',
+      `entityType=${entityType}&entityId=${entityId}&actions=${action}`,
+      root,
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().items).toEqual([
+      expect.objectContaining({ entityType, entityId, action, event }),
+    ]);
+  });
+});
+
+// the system closes a chat that waited for the customer too long
+describe('GET /api/admin/system-log and the chats', () => {
+  it('finds a line about a chat by its kind', async () => {
+    const entityId = 900_000_000 + Math.floor(Math.random() * 90_000_000);
+    await testTx(async (tx) => {
+      await setAdminContext(tx);
+      await tx.$executeRaw`select cartlify.log_system_action(
+        'worker.chat_auto_close', 'chat', ${entityId}::int, 'CHAT_CLOSE', 'chat.auto_close',
+        '[]'::jsonb, 'done'::cartlify."SystemOutcome", null)`;
+    });
+
+    const res = await read('system-log', `entityType=chat&entityId=${entityId}`, root);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().items).toEqual([
+      expect.objectContaining({ entityType: 'chat', entityId, action: 'CHAT_CLOSE' }),
+    ]);
+  });
+});
+
 describe('GET /api/admin/log-events', () => {
   it('lists the events of each journal, the one of the old lines among them', async () => {
     const res = await read('log-events', '');
@@ -924,7 +1026,7 @@ describe('GET /api/admin/log-events', () => {
       'systemLog',
     ]);
     expect(body.auditLog).toEqual(
-      expect.arrayContaining(['product.update_batch', 'order.ship_bulk']),
+      expect.arrayContaining(['product.update_batch', 'order.pickup_ready_bulk']),
     );
     // the stock is the stock of a variant: its lines name these events, with the lines of a variant
     expect(body.auditLog).toEqual(

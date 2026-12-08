@@ -540,10 +540,10 @@ describe('the request of an address', () => {
       const { args } = await askAs(db, GUEST(), c);
 
       const stale = await callAs(db, GUEST(), SQL.confirm, old!.confirmHash, IP, AGENT);
-      expect(stale).toEqual([{ outcome: 'invalid', locale: null }]);
+      expect(stale).toEqual([{ outcome: 'invalid', locale: null, email: null }]);
 
       const fresh = await callAs(db, GUEST(), SQL.confirm, args.confirmHash, IP, AGENT);
-      expect(fresh).toEqual([{ outcome: 'confirmed', locale: 'de' }]);
+      expect(fresh).toEqual([{ outcome: 'confirmed', locale: 'de', email }]);
     });
   });
 
@@ -576,7 +576,7 @@ describe('the request of an address', () => {
       const first = await requestAs(db, GUEST(), args);
       expect(first.ok && first.rows[0]!.outcome).toBe('confirm');
       expect(await callAs(db, GUEST(), SQL.confirm, args.confirmHash, IP, AGENT)).toEqual([
-        { outcome: 'confirmed', locale: 'en' },
+        { outcome: 'confirmed', locale: 'en', email: args.email },
       ]);
 
       // a minute after the confirmation mail went: nothing goes

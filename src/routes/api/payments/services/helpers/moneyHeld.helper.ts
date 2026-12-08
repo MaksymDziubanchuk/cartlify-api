@@ -26,7 +26,13 @@ export const handRefundPendingOf = (paymentId: Prisma.Sql) => Prisma.sql`exists 
     select 1 from cartlify.money_log as hl
     where hl."paymentId" = ${paymentId}
       and hl.purpose = 'hand'::cartlify."MoneyPurpose"
-      and hl.event = 'money.refund'
+      and (
+        hl.event = 'money.refund'
+        -- the money sent another way for a refund made by hand that failed undecided
+        or (hl.event = 'money.outside' and exists (
+          select 1 from cartlify.money_log as r where r.id = hl."coversId" and r."moneyUse" is null
+        ))
+      )
       and hl."moneyUse" is null
       and not exists (
         select 1 from cartlify.money_log as hf

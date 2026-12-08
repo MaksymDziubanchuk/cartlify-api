@@ -13,11 +13,15 @@ import {
 } from '../../../helpers/factories.js';
 import { takeLogs } from '../../../helpers/logs.js';
 import {
+  isOnList,
   linkParams,
   linkParts,
   mailedToken,
+  putOnList,
+  watchBounceClearing,
   watchMail,
   watchNewsletterMail,
+  watchSpamReportClearing,
   type SentMail,
 } from '../../../helpers/mail.js';
 import { arrange, forget, journalOf, rowsOf } from '../../../helpers/newsletterApi.js';
@@ -369,6 +373,37 @@ describe('POST /api/auth/verify with the choice of the person', () => {
         userId: user.id,
       }),
     ]);
+  });
+
+  // the account has just proved the address: the same as a subscription from the profile
+  it('takes the address off the lists of bounces and of complaints of the provider once it subscribes', async () => {
+    const { user, token } = await unverified();
+    const address = user.email.toLowerCase();
+    putOnList(address, 'bounces');
+    putOnList(address, 'spam_reports');
+    const bounces = watchBounceClearing();
+    const complaints = watchSpamReportClearing();
+
+    expect((await verify(token, true)).statusCode).toBe(200);
+
+    expect(bounces).toEqual([{ email: address, stream: 'newsletter', status: 204 }]);
+    expect(complaints).toEqual([{ email: address, stream: 'newsletter', status: 204 }]);
+    expect(isOnList(address, 'bounces')).toBe(false);
+    expect(isOnList(address, 'spam_reports')).toBe(false);
+  });
+
+  it('touches no list when the address has a subscription in force already, or the choice is no', async () => {
+    const subscribed = await unverified();
+    await arrange({ email: subscribed.user.email, status: 'active' });
+    const declined = await unverified();
+    const bounces = watchBounceClearing();
+    const complaints = watchSpamReportClearing();
+
+    expect((await verify(subscribed.token, true)).statusCode).toBe(200);
+    expect((await verify(declined.token, false)).statusCode).toBe(200);
+
+    expect(bounces).toEqual([]);
+    expect(complaints).toEqual([]);
   });
 
   // the account is not named by the choice, only by the token: a wrong token reaches no account

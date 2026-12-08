@@ -20,11 +20,7 @@ async function unitsLeftOf(db: Prisma.TransactionClient, orderId: number): Promi
     select exists (
       select 1 from cartlify.order_items as oi
       where oi."orderId" = ${orderId}::int
-        and oi.quantity > coalesce((
-          select sum(i.quantity)
-          from cartlify.return_items as i
-          where i."orderItemId" = oi.id and i.money <> 'refused'::cartlify."ReturnMoney"
-        ), 0)
+        and oi.quantity > cartlify.item_units_stated(oi.id)
     ) as left
   `);
   return row?.left === true;
@@ -62,7 +58,6 @@ export async function cancelBySystem(
     where: {
       orderId,
       returnId: null,
-      rolledBackAt: null,
       state: { notIn: ['created', 'void_pending', 'voided'] },
     },
   });

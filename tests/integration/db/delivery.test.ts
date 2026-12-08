@@ -4,13 +4,16 @@ import { prisma } from '@db/client.js';
 
 import { inRolledBackTx, type DbSession, type Outcome } from '../../helpers/db.js';
 import {
+  CARRIER_DELIVERY,
   DELIVERY,
   PICKUP,
   cartOf,
   confirm,
+  deliverSends,
   orderStateOf,
   pay,
   paidOrderOf,
+  shipBySend,
   waitingOrderOf,
   writeDelivery,
   type DeliveryData,
@@ -318,17 +321,26 @@ describe('cartlify.confirm_order: the price of the delivery', () => {
     expect(order!.total).toBe(20);
   });
 
-  it('asks nothing when the shop names no price', async () => {
-    const { delivery, order } = await confirmedWith({});
+  // a manual delivery the server gives no price for would go for nothing, a silent zero
+  // (fable-recheck4, 29): the confirmation is refused, as for a carrier
+  it('refuses a manual delivery the server names no price for', async () => {
+    const { outcome, order } = await confirmedWith({ flat: null });
+
+    refused(outcome, 'ORDER_DELIVERY_PRICE_REQUIRED');
+    expect(order).toMatchObject({ status: 'pending', confirmed: false });
+  });
+
+  it('refuses a free-from sum without a flat price, as no price', async () => {
+    const { outcome } = await confirmedWith({ flat: null, freeFrom: 5 });
+
+    refused(outcome, 'ORDER_DELIVERY_PRICE_REQUIRED');
+  });
+
+  it('asks nothing of a manual delivery whose price is 0', async () => {
+    const { delivery, order } = await confirmedWith({ flat: 0 });
 
     expect(delivery!.price).toBe(0);
     expect(order!.total).toBe(20);
-  });
-
-  it('takes a free-from sum without a flat price as no price', async () => {
-    const { delivery } = await confirmedWith({ freeFrom: 5 });
-
-    expect(delivery!.price).toBe(0);
   });
 
   it('confirms when the price the buyer saw is the one the rule gives', async () => {
@@ -459,12 +471,16 @@ describe('an order that goes back to unconfirmed', () => {
   });
 });
 
+// the status of an order sent by parcels follows them (follow_order_parcels, decision 6 of the final
+// check of the logic): an admin steps a pickup only, by its status; a manual order or one of a
+// carrier is shipped and delivered by its parcels, never by a plain update of its status
 describe('the shipping steps of an admin', () => {
-  const paid = (db: DbSession) => paidOrderOf(db, owner.id, admin.id, [[product.variantId, 1]]);
+  const pickup = (db: DbSession) =>
+    paidOrderOf(db, owner.id, admin.id, [[product.variantId, 1]], {}, PICKUP);
 
-  it('goes one step on from paid to shipped and from shipped to delivered', async () => {
+  it('goes one step on with a pickup, from paid to shipped and from shipped to delivered', async () => {
     const { shipped, delivered, state } = await inRolledBackTx(async (db) => {
-      const orderId = await paid(db);
+      const orderId = await pickup(db);
       const shipped = await moveTo(db, orderId, 'shipped');
       const delivered = await moveTo(db, orderId, 'delivered');
       return { shipped, delivered, state: await orderStateOf(db, admin.id, orderId) };
@@ -476,14 +492,14 @@ describe('the shipping steps of an admin', () => {
   });
 
   it('does not step over shipped: paid to delivered is refused', async () => {
-    const outcome = await inRolledBackTx(async (db) => moveTo(db, await paid(db), 'delivered'));
+    const outcome = await inRolledBackTx(async (db) => moveTo(db, await pickup(db), 'delivered'));
 
     refused(outcome, 'ORDER_UPDATE_FORBIDDEN');
   });
 
-  it('goes one step back, from shipped to paid and from delivered to shipped', async () => {
+  it('goes one step back with a pickup, from shipped to paid and from delivered to shipped', async () => {
     const { toPaid, toShipped, state } = await inRolledBackTx(async (db) => {
-      const orderId = await paid(db);
+      const orderId = await pickup(db);
       await moveTo(db, orderId, 'shipped');
       const toPaid = await moveTo(db, orderId, 'paid');
       await moveTo(db, orderId, 'shipped');
@@ -499,7 +515,7 @@ describe('the shipping steps of an admin', () => {
 
   it('does not step two back: delivered to paid is refused', async () => {
     const outcome = await inRolledBackTx(async (db) => {
-      const orderId = await paid(db);
+      const orderId = await pickup(db);
       await moveTo(db, orderId, 'shipped');
       await moveTo(db, orderId, 'delivered');
       return moveTo(db, orderId, 'paid');
@@ -508,9 +524,61 @@ describe('the shipping steps of an admin', () => {
     refused(outcome, 'ORDER_UPDATE_FORBIDDEN');
   });
 
+  it.each([
+    ['manual', DELIVERY],
+    ['carrier', CARRIER_DELIVERY],
+  ] as const)(
+    'refuses an admin and root to ship or deliver an order of the method %s by its status',
+    async (_method, delivery) => {
+      const outcome = await inRolledBackTx(async (db) => {
+        const paidId = await paidOrderOf(
+          db,
+          owner.id,
+          admin.id,
+          [[product.variantId, 1]],
+          {},
+          delivery,
+        );
+        const toShipped = await moveTo(db, paidId, 'shipped');
+        await db.as({ role: 'ROOT', userId: admin.id });
+        const byRoot = await db.attempt(
+          `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
+          paidId,
+        );
+        return { toShipped, byRoot, state: await orderStateOf(db, admin.id, paidId) };
+      });
+
+      refused(outcome.toShipped, 'ORDER_UPDATE_FORBIDDEN');
+      refused(outcome.byRoot, 'ORDER_UPDATE_FORBIDDEN');
+      expect(outcome.state!.status).toBe('paid');
+    },
+  );
+
+  it('refuses an admin to deliver a manual order sent by its parcel, or to take it back, by its status', async () => {
+    const outcome = await inRolledBackTx(async (db) => {
+      const orderId = await paidOrderOf(db, owner.id, admin.id, [[product.variantId, 1]]);
+      await db.as({ role: 'ADMIN', userId: admin.id });
+      await shipBySend(db, orderId);
+      const shipped = (await orderStateOf(db, admin.id, orderId))!.status;
+      const toDelivered = await moveTo(db, orderId, 'delivered');
+      const toPaid = await moveTo(db, orderId, 'paid');
+      await db.as({ role: 'ADMIN', userId: admin.id });
+      await deliverSends(db, orderId);
+      const delivered = (await orderStateOf(db, admin.id, orderId))!.status;
+      const toShipped = await moveTo(db, orderId, 'shipped');
+      return { shipped, toDelivered, toPaid, delivered, toShipped };
+    });
+
+    expect(outcome.shipped).toBe('shipped');
+    refused(outcome.toDelivered, 'ORDER_UPDATE_FORBIDDEN');
+    refused(outcome.toPaid, 'ORDER_UPDATE_FORBIDDEN');
+    expect(outcome.delivered).toBe('delivered');
+    refused(outcome.toShipped, 'ORDER_UPDATE_FORBIDDEN');
+  });
+
   it('refuses a buyer to move the status of an own order', async () => {
     const outcome = await inRolledBackTx(async (db) => {
-      const orderId = await paid(db);
+      const orderId = await pickup(db);
       await db.as({ role: 'USER', userId: owner.id });
       return db.attempt(
         `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
@@ -568,8 +636,8 @@ describe('an admin corrects where a paid order goes', () => {
   it('leaves a sent order as it is', async () => {
     const outcome = await inRolledBackTx(async (db) => {
       const orderId = await paidOrderOf(db, owner.id, admin.id, [[product.variantId, 1]]);
-      await moveTo(db, orderId, 'shipped');
       await db.as({ role: 'ADMIN', userId: admin.id });
+      await shipBySend(db, orderId);
       return correct(db, orderId);
     });
 
@@ -588,9 +656,11 @@ describe('an admin corrects where a paid order goes', () => {
 });
 
 describe('order_shipments: the sends of an order', () => {
+  // a manual order shipped by a send of its own
   const shippedOrder = async (db: DbSession) => {
     const orderId = await paidOrderOf(db, owner.id, admin.id, [[product.variantId, 1]]);
-    await moveTo(db, orderId, 'shipped');
+    await db.as({ role: 'ADMIN', userId: admin.id });
+    await shipBySend(db, orderId);
     return orderId;
   };
 
@@ -621,14 +691,8 @@ describe('order_shipments: the sends of an order', () => {
 
   const shipmentOf = async (db: DbSession, id: number) => {
     await db.as({ role: 'ADMIN', userId: admin.id });
-    const [row] = await db.rows<{
-      carrier: string | null;
-      trackingNumber: string | null;
-      expense: boolean;
-      rolledBack: boolean;
-    }>(
-      `select carrier, "trackingNumber", expense, "rolledBackAt" is not null as "rolledBack"
-       from cartlify.order_shipments where id = $1`,
+    const [row] = await db.rows<{ carrier: string | null; trackingNumber: string | null }>(
+      `select carrier, "trackingNumber" from cartlify.order_shipments where id = $1`,
       id,
     );
     return row;
@@ -652,18 +716,32 @@ describe('order_shipments: the sends of an order', () => {
     expect(bare.ok).toBe(true);
   });
 
-  it('refuses a send of an order that is not shipped, and a send by a buyer', async () => {
-    const { paidOrder, byBuyer } = await inRolledBackTx(async (db) => {
+  // a send by hand of a paid order is its step to shipped: the order follows its parcels
+  // (follow_order_parcels, decision 6 of the final check of the logic)
+  it('takes a send of a paid order, which ships it, and refuses one of an order not paid and one by a buyer', async () => {
+    const { waiting, paidOrder, status, byBuyer } = await inRolledBackTx(async (db) => {
+      const waitingId = await waitingOrderOf(db, owner.id, [[product.variantId, 1]]);
       const orderId = await paidOrderOf(db, owner.id, admin.id, [[product.variantId, 1]]);
       await db.as({ role: 'ADMIN', userId: admin.id });
+      const waiting = await send(db, waitingId, { carrier: 'DHL' });
       const paidOrder = await send(db, orderId, { carrier: 'DHL' });
+      const [row] = await db.rows<{ status: string }>(
+        'select status::text as status from cartlify.orders where id = $1',
+        orderId,
+      );
 
-      await moveTo(db, orderId, 'shipped');
       await db.as({ role: 'USER', userId: owner.id });
-      return { paidOrder, byBuyer: await send(db, orderId, { carrier: 'DHL' }) };
+      return {
+        waiting,
+        paidOrder,
+        status: row!.status,
+        byBuyer: await send(db, orderId, { carrier: 'DHL' }),
+      };
     });
 
-    refused(paidOrder, 'row-level security');
+    refused(waiting, 'row-level security');
+    expect(paidOrder.ok).toBe(true);
+    expect(status).toBe('shipped');
     refused(byBuyer, 'row-level security');
   });
 
@@ -674,7 +752,10 @@ describe('order_shipments: the sends of an order', () => {
       await send(db, orderId, { carrier: 'DHL' });
 
       const read = () =>
-        db.rows('select id from cartlify.order_shipments where "orderId" = $1', orderId);
+        db.rows(
+          `select id from cartlify.order_shipments where "orderId" = $1 and carrier = 'DHL'`,
+          orderId,
+        );
       await db.as({ role: 'USER', userId: owner.id });
       const buyer = await read();
       await db.as({ role: 'USER', userId: other.id });
@@ -734,7 +815,7 @@ describe('order_shipments: the sends of an order', () => {
       return { before, after: await shipmentOf(db, id) };
     });
 
-    expect(before).toMatchObject({ carrier: 'DHL', expense: true, rolledBack: false });
+    expect(before).toMatchObject({ carrier: 'DHL', trackingNumber: null });
     expect(after).toMatchObject({ carrier: 'UPS', trackingNumber: 'Z1' });
   });
 
@@ -759,43 +840,6 @@ describe('order_shipments: the sends of an order', () => {
 
     refused(toOrder, 'ORDER_SHIPMENT_UPDATE_FORBIDDEN');
     refused(day, 'ORDER_SHIPMENT_UPDATE_FORBIDDEN');
-  });
-
-  // its cost may still be corrected in the money journal (shippingCost.test.ts)
-  it('keeps a rolled back send as history: it is rolled back once, its carrier stays, what the shop owes for it can still be marked', async () => {
-    const { rolledBack, carrierAfter, again, markAfter, state } = await inRolledBackTx(
-      async (db) => {
-        const orderId = await shippedOrder(db);
-        await db.as({ role: 'ADMIN', userId: admin.id });
-        const id = await sendId(db, orderId, { carrier: 'DHL', trackingNumber: 'A1' });
-
-        await moveTo(db, orderId, 'paid');
-        await db.as({ role: 'ADMIN', userId: admin.id });
-        const rolledBack = await db.attempt(
-          `update cartlify.order_shipments set "rolledBackAt" = now() where id = $1 returning id`,
-          id,
-        );
-        const carrierAfter = await db.attempt(
-          `update cartlify.order_shipments set carrier = 'UPS' where id = $1`,
-          id,
-        );
-        const again = await db.attempt(
-          `update cartlify.order_shipments set "rolledBackAt" = null where id = $1`,
-          id,
-        );
-        const markAfter = await db.attempt(
-          `update cartlify.order_shipments set expense = false where id = $1 returning id`,
-          id,
-        );
-        return { rolledBack, carrierAfter, again, markAfter, state: await shipmentOf(db, id) };
-      },
-    );
-
-    expect(rolledBack).toMatchObject({ ok: true, rows: [expect.anything()] });
-    refused(carrierAfter, 'ORDER_SHIPMENT_UPDATE_FORBIDDEN');
-    refused(again, 'ORDER_SHIPMENT_UPDATE_FORBIDDEN');
-    expect(markAfter).toMatchObject({ ok: true, rows: [expect.anything()] });
-    expect(state).toMatchObject({ carrier: 'DHL', expense: false, rolledBack: true });
   });
 
   it('refuses a buyer to change a send', async () => {

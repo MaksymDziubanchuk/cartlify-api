@@ -9,15 +9,22 @@ import {
   createProduct,
   createUser,
   createVariant,
+  createVariantValue,
   type TestUser,
 } from '../../../helpers/factories.js';
+import { createChoice } from '../../../helpers/characteristics.js';
 import { asAdmin } from '../../../helpers/db.js';
 import {
   resetShopSettings,
   setShopSettings,
   testZonePrice,
 } from '../../../helpers/shopSettings.js';
-import { deliveryBody, quotedDeliveryPrice, shippingData } from '../../../helpers/orders.js';
+import {
+  deliveryBody,
+  quotedDeliveryPrice,
+  shippingData,
+  seenItemsTotal,
+} from '../../../helpers/orders.js';
 import { openPaymentPage } from '../../../helpers/payments.js';
 import {
   closeOpenSessions,
@@ -71,7 +78,11 @@ describe('the payment page of an order', () => {
       method: 'POST',
       url: '/api/orders/current/confirm',
       headers: withCsrf(csrf, accessCookie(buyer)),
-      payload: { orderId, ...shippingData },
+      payload: {
+        orderId,
+        expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
+        ...shippingData,
+      },
     });
     expect(confirmed.statusCode).toBe(200);
 
@@ -99,7 +110,11 @@ describe('the payment page of an order', () => {
       method: 'POST',
       url: '/api/orders/current/confirm',
       headers: withCsrf(csrf, accessCookie(buyer)),
-      payload: { orderId, ...shippingData },
+      payload: {
+        orderId,
+        expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
+        ...shippingData,
+      },
     });
     expect(confirmed.statusCode).toBe(200);
     // the name of the product changes after the confirmation: the page names what was confirmed
@@ -114,6 +129,44 @@ describe('the payment page of an order', () => {
       { description: 'Desk lamp', quantity: 1, unitAmount: 1400, amountTotal: 1400 },
     ]);
     expect((await readSession(sessionId)).amount_total).toBe(3900);
+  });
+
+  // a line is named by the product (at most 200) and the values that tell its variant apart (a value
+  // of a list at most 100): a longer name than stripe takes is cut to its longest (250), an ellipsis
+  // at its end, and stripe opens the page with it (service:stripe asks the sandbox itself)
+  it('cuts the name of a line to the longest stripe takes, an ellipsis at its end', async () => {
+    const buyer = await createUser();
+    userIds.push(buyer.id);
+    const productName = `Lamp ${'l'.repeat(195)}`;
+    const values = [`Red ${'r'.repeat(96)}`, `Blue ${'b'.repeat(95)}`];
+    const colour = await createChoice(values);
+    const red = await createProduct({ price: 12.5, stock: 5, name: productName });
+    const blue = await createVariant(red.id, { price: 12.5, stock: 5 });
+    await createVariantValue(red.variantId, colour.attribute.id, {
+      optionId: colour.option[values[0]!]!,
+    });
+    await createVariantValue(blue.id, colour.attribute.id, {
+      optionId: colour.option[values[1]!]!,
+    });
+    const orderId = (await addToCart(buyer, red.variantId, 1)).json().id as number;
+    const confirmed = await app.inject({
+      method: 'POST',
+      url: '/api/orders/current/confirm',
+      headers: withCsrf(csrf, accessCookie(buyer)),
+      payload: {
+        orderId,
+        expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
+        ...shippingData,
+      },
+    });
+    expect(confirmed.statusCode).toBe(200);
+    const sessionId = await openPaymentPage(app, csrf, buyer, orderId);
+
+    const name = (await lineItemsOf(sessionId))[0]!.description ?? '';
+    expect([...name]).toHaveLength(250);
+    expect(name.startsWith(`${productName} `)).toBe(true);
+    expect(name).toContain('Red rrr');
+    expect(name.endsWith('…')).toBe(true);
   });
 });
 
@@ -134,6 +187,7 @@ describe('the delivery on the payment page of an order', () => {
       headers: withCsrf(csrf, accessCookie(buyer)),
       payload: {
         orderId,
+        expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
         delivery,
         expectedDeliveryPrice: await quotedDeliveryPrice(
           app,
@@ -193,6 +247,7 @@ describe('the delivery on the payment page of an order', () => {
       headers: withCsrf(csrf, accessCookie(buyer)),
       payload: {
         orderId,
+        expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
         delivery: deliveryBody,
         expectedDeliveryPrice: await quotedDeliveryPrice(
           app,

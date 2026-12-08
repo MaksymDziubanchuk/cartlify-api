@@ -72,6 +72,7 @@ describe('buildOrderPaymentRefundedTemplate', () => {
     ['OUT_OF_STOCK', 'some items of it were no longer in stock'],
     ['ALREADY_PAID_OTHER_PAYMENT', 'the order was paid with another payment already'],
     ['AMOUNT_MISMATCH', 'the order changed after the payment page was opened'],
+    ['ITEMS_CHANGED', 'the items of the order changed after the payment page was opened'],
     ['ORDER_NOT_PAYABLE', 'the order could not take a payment any more'],
     ['ORDER_NOT_FOUND', 'the order no longer exists'],
   ] as const)('tells why for %s', (reason, why) => {

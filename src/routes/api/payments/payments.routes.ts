@@ -22,13 +22,13 @@ export default async function paymentsRouter(app: FastifyInstance) {
     paymentsController.postCheckoutSession,
   );
 
-  // the refunds of the money journal (admin, root), and root recording one that failed as sent
-  // another way
+  // the refunds of the money journal (root and an admin with the right of the money: the money of
+  // the whole shop), and root recording one that failed as sent another way
   app.get(
     '/refunds',
     {
       config: { personalData: { kind: 'list', place: 'refunds' } },
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), requireMoneyManager],
       schema: paymentsSchema.getRefundsSchema,
     },
     paymentsController.getRefunds,
@@ -74,12 +74,13 @@ export default async function paymentsRouter(app: FastifyInstance) {
     paymentsController.postMoneyDecision,
   );
 
-  // the disputes of the payments at the bank (admin, root), and the card of one
+  // the disputes of the payments at the bank (the list: root and an admin with the right of the
+  // money), and the card of one (admin, root)
   app.get(
     '/disputes',
     {
       config: { personalData: { kind: 'list', place: 'disputes' } },
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), requireMoneyManager],
       schema: paymentsSchema.getDisputesSchema,
     },
     paymentsController.getDisputes,

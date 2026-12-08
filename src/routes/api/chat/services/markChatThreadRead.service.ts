@@ -36,10 +36,15 @@ function toUserId(actorId: string | number): number {
     return id;
 }
 
+// The reader read the chat up to the last message the page showed (upToMessageId, a message of the
+// chat): the messages for the reader up to it become read, a message that came after it stays
+// unread, from the oldest such message. A read is no answer: the chat waits for an admin until one
+// answers it (sendChatMessage takes adminRequestedAt away)
 export async function markChatThreadReadService({
     actorId,
     actorRole,
     threadId,
+    upToMessageId,
 }: MarkChatThreadReadDto): Promise<MarkChatThreadReadResponseDto> {
     try {
         return await tx(
@@ -118,7 +123,19 @@ export async function markChatThreadReadService({
                     throw new ForbiddenError('CHAT_MARK_READ_FORBIDDEN');
                 }
 
-                // mark visible incoming messages as read
+                // the last message shown is a message of this chat; a page that showed none reads
+                // none
+                if (upToMessageId !== null) {
+                    const shown = await db.chatMessage.findFirst({
+                        where: { id: upToMessageId, threadId },
+                        select: { id: true },
+                    });
+                    if (!shown) {
+                        throw new NotFoundError('CHAT_MESSAGE_NOT_FOUND', { upToMessageId });
+                    }
+                }
+
+                // mark the incoming messages shown as read
                 await db.chatMessage.updateMany({
                     where: {
                         threadId,
@@ -126,22 +143,28 @@ export async function markChatThreadReadService({
                             in: senderTypesToRead,
                         },
                         isRead: false,
+                        id: { lte: upToMessageId ?? 0 },
                     },
                     data: {
                         isRead: true,
                     },
                 });
 
-                // move requested admin thread to active queue when admin reads it
+                // what came after the message shown stays unread for the admins; the chat stays in
+                // the waiting queue until an admin answers
                 if (shouldClearAdminUnreadState) {
+                    const left = await db.chatMessage.findMany({
+                        where: { threadId, senderType: { in: senderTypesToRead }, isRead: false },
+                        orderBy: { id: 'asc' },
+                        select: { createdAt: true },
+                    });
                     const thread = await db.chatThread.update({
                         where: {
                             id: threadId,
                         },
                         data: {
-                            unreadCount: 0,
-                            adminRequestedAt: null,
-                            adminUnreadSince: null,
+                            unreadCount: left.length,
+                            adminUnreadSince: left[0]?.createdAt ?? null,
                         },
                     });
 

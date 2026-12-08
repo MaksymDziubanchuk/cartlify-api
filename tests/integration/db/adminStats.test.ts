@@ -46,9 +46,6 @@ type Stats = {
   users: { total: number; newInPeriod: number; new7d: number; new30d: number };
   orders: {
     byStatus: Record<string, number>;
-    revenue: { total: number; inPeriod: number; last7d: number; last30d: number };
-    deliveryRevenue: { total: number; inPeriod: number; last7d: number; last30d: number };
-    returned: { total: number; inPeriod: number; last7d: number; last30d: number };
     averageOrderValue: number;
     itemsSold: number;
   };
@@ -129,98 +126,6 @@ const wholeShopStats = () =>
   inRolledBackTx((db) => statsOf(db, FAR_PAST, FAR_FUTURE), REPEATABLE_READ);
 
 describe('cartlify.admin_stats_view', () => {
-  it('counts a paid order in the revenue of the period it was paid in', async () => {
-    const { orderId } = await waitingOrder();
-
-    const { before, after } = await inRolledBackTx(async (db) => {
-      const from = await afterCartOf(db, orderId);
-      const before = await statsOf(db, from, FAR_FUTURE);
-      expect(await pay(db, admin.id, orderId)).toBe('PAID');
-      return { before, after: await statsOf(db, from, FAR_FUTURE) };
-    }, REPEATABLE_READ);
-
-    expect(after.orders.revenue.total - before.orders.revenue.total).toBeCloseTo(80, 2);
-    expect(after.orders.revenue.inPeriod - before.orders.revenue.inPeriod).toBeCloseTo(80, 2);
-  });
-
-  // the revenue is what the buyers paid, the delivery they paid for included; the delivery alone is
-  // a part of it, and it is none while the order is not paid
-  it('counts the delivery a buyer paid for in the revenue and apart in the delivery revenue', async () => {
-    const { orderId } = await waitingOrder(2, { flat: 6 });
-
-    const { waiting, before, after } = await inRolledBackTx(async (db) => {
-      const from = await afterCartOf(db, orderId);
-      const before = await statsOf(db, from, FAR_FUTURE);
-      const waiting = await statsOf(db, from, FAR_FUTURE);
-      expect(await pay(db, admin.id, orderId)).toBe('PAID');
-      return { waiting, before, after: await statsOf(db, from, FAR_FUTURE) };
-    }, REPEATABLE_READ);
-
-    expect(waiting.orders.deliveryRevenue).toEqual(before.orders.deliveryRevenue);
-    for (const period of ['total', 'inPeriod'] as const) {
-      expect(after.orders.revenue[period] - before.orders.revenue[period]).toBeCloseTo(86, 2);
-      expect(
-        after.orders.deliveryRevenue[period] - before.orders.deliveryRevenue[period],
-      ).toBeCloseTo(6, 2);
-    }
-  });
-
-  it('counts the delivery of the last 7 and 30 days from the payment', async () => {
-    const { orderId } = await waitingOrder(2, { flat: 6 });
-
-    const { before, after } = await inRolledBackTx(async (db) => {
-      const before = await statsOf(db, FAR_PAST, FAR_FUTURE);
-      await pay(db, admin.id, orderId);
-      return { before, after: await statsOf(db, FAR_PAST, FAR_FUTURE) };
-    }, REPEATABLE_READ);
-
-    for (const period of ['last7d', 'last30d'] as const) {
-      expect(
-        after.orders.deliveryRevenue[period] - before.orders.deliveryRevenue[period],
-      ).toBeCloseTo(6, 2);
-    }
-  });
-
-  it('counts nothing for the delivery of a pickup or of a delivery that cost nothing', async () => {
-    const { orderId } = await waitingOrder(2);
-
-    const { before, after } = await inRolledBackTx(async (db) => {
-      const before = await statsOf(db, FAR_PAST, FAR_FUTURE);
-      await pay(db, admin.id, orderId);
-      return { before, after: await statsOf(db, FAR_PAST, FAR_FUTURE) };
-    }, REPEATABLE_READ);
-
-    expect(after.orders.deliveryRevenue.total).toBeCloseTo(before.orders.deliveryRevenue.total, 2);
-    expect(after.orders.revenue.total - before.orders.revenue.total).toBeCloseTo(80, 2);
-  });
-
-  // the order keeps the time it was paid: its delivery stays in the revenue of that time whatever
-  // happens to it; what goes back with a return is told apart, when the money goes back
-  it('keeps the delivery in the revenue once the order is cancelled, and counts what went back apart', async () => {
-    const { orderId } = await waitingOrder(2, { flat: 6 });
-
-    const { paid, cancelled, refunded } = await inRolledBackTx(async (db) => {
-      await pay(db, admin.id, orderId);
-      const paid = await statsOf(db, FAR_PAST, FAR_FUTURE);
-      const returnId = await cancelPaidOrderIn(db, admin.id, orderId);
-      const cancelled = await statsOf(db, FAR_PAST, FAR_FUTURE);
-      await refundReturnIn(db, admin.id, returnId);
-      return { paid, cancelled, refunded: await statsOf(db, FAR_PAST, FAR_FUTURE) };
-    }, REPEATABLE_READ);
-
-    expect(cancelled.orders.deliveryRevenue.total).toBeCloseTo(
-      paid.orders.deliveryRevenue.total,
-      2,
-    );
-    expect(cancelled.orders.revenue.total).toBeCloseTo(paid.orders.revenue.total, 2);
-    // the goods are back, the money is not: nothing went back yet
-    expect(cancelled.orders.returned.total).toBeCloseTo(paid.orders.returned.total, 2);
-    expect(refunded.orders.revenue.total).toBeCloseTo(paid.orders.revenue.total, 2);
-    // 80 for the units and 6 for the delivery went back
-    expect(refunded.orders.returned.total - paid.orders.returned.total).toBeCloseTo(86, 2);
-    expect(refunded.orders.returned.inPeriod - paid.orders.returned.inPeriod).toBeCloseTo(86, 2);
-  });
-
   it('names the product and the category of an order paid in the period in its tops', async () => {
     const { product, orderId } = await waitingOrder();
 
@@ -388,22 +293,9 @@ describe('cartlify.admin_stats_view', () => {
     });
   });
 
-  it('counts the money of the last 7 and 30 days from the payment', async () => {
-    const { orderId } = await waitingOrder();
-
-    const { before, after } = await inRolledBackTx(async (db) => {
-      const before = await statsOf(db, FAR_PAST, FAR_FUTURE);
-      await pay(db, admin.id, orderId);
-      return { before, after: await statsOf(db, FAR_PAST, FAR_FUTURE) };
-    }, REPEATABLE_READ);
-
-    expect(after.orders.revenue.last7d - before.orders.revenue.last7d).toBeCloseTo(80, 2);
-    expect(after.orders.revenue.last30d - before.orders.revenue.last30d).toBeCloseTo(80, 2);
-  });
-
-  // a cancelled order was paid: it stays in the revenue of the time it was paid, and the money that
-  // went back is told apart, in the time it went back
-  it('keeps a cancelled order in the revenue and counts the money that went back apart', async () => {
+  // a cancelled order was paid: it leaves the paid ones for the cancelled ones (its revenue and
+  // the money that went back are the report of the accounting, GET /api/admin/stats reads them there)
+  it('counts a cancelled order among the cancelled ones, out of the paid ones', async () => {
     const { orderId } = await waitingOrder();
 
     const { paid, cancelled, refunded } = await inRolledBackTx(async (db) => {
@@ -415,12 +307,7 @@ describe('cartlify.admin_stats_view', () => {
       return { paid, cancelled, refunded: await statsOf(db, FAR_PAST, FAR_FUTURE) };
     }, REPEATABLE_READ);
 
-    expect(cancelled.orders.revenue.total).toBeCloseTo(paid.orders.revenue.total, 2);
-    expect(cancelled.orders.revenue.inPeriod).toBeCloseTo(paid.orders.revenue.inPeriod, 2);
-    expect(refunded.orders.revenue.total).toBeCloseTo(paid.orders.revenue.total, 2);
-    expect(cancelled.orders.returned.total).toBeCloseTo(paid.orders.returned.total, 2);
-    expect(refunded.orders.returned.total - paid.orders.returned.total).toBeCloseTo(80, 2);
-    expect(refunded.orders.returned.inPeriod - paid.orders.returned.inPeriod).toBeCloseTo(80, 2);
+    expect(refunded.orders.byStatus.cancelled).toBe(cancelled.orders.byStatus.cancelled);
     expect(cancelled.orders.byStatus.cancelled! - paid.orders.byStatus.cancelled!).toBe(1);
     expect(paid.orders.byStatus.paid! - cancelled.orders.byStatus.paid!).toBe(1);
   });
@@ -545,7 +432,6 @@ describe('cartlify.admin_stats_view', () => {
       return statsOf(db, from, to);
     }, REPEATABLE_READ);
 
-    expect(stats.orders.revenue.inPeriod).toBeCloseTo(120, 2);
     expect(stats.orders.averageOrderValue).toBeCloseTo(60, 2);
     expect(stats.orders.itemsSold).toBe(3);
   });

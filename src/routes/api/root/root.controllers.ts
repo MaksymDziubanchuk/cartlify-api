@@ -16,6 +16,9 @@ import type {
   DeleteAdminResponseDto,
   GetAccessLogQueryDto,
   GetAccessLogResponseDto,
+  PersonErasureBodyDto,
+  PersonErasureDto,
+  PersonErasureResponseDto,
 } from 'types/dto/root.dto.js';
 import pickDefined from '@helpers/parameterNormalize.js';
 import { rootServices } from './root.services.js';
@@ -123,6 +126,23 @@ const deleteAdminTwoFactor: ControllerRouter<DeleteAdminParamsDto, {}, {}, void>
   return reply.code(204).send();
 };
 
+// root erases the data of a person without an account on their word
+const postPersonErasure: ControllerRouter<
+  {},
+  PersonErasureBodyDto,
+  {},
+  PersonErasureResponseDto
+> = async (req, reply) => {
+  const { id: actorId, role: actorRole } = req.user as UserEntity;
+  const { email, returnId, chatId } = req.body;
+
+  const result = await rootServices.erasePerson(
+    pickDefined<PersonErasureDto>({ actorId, actorRole }, { email, returnId, chatId }),
+  );
+
+  return reply.code(200).send(result);
+};
+
 export const rootAdminsController = {
   getAdmins,
   getAccessLog,
@@ -130,4 +150,5 @@ export const rootAdminsController = {
   patchAdmin,
   deleteAdmin,
   deleteAdminTwoFactor,
+  postPersonErasure,
 };

@@ -39,6 +39,8 @@ export const AUDIT_EVENTS = [
   // the stock: one line for a whole delivery or write-off (the line of each variant is in the stock log)
   'stock.delivery',
   'stock.write_off',
+  // root corrected the cost or the last good day of a batch written wrong
+  'stock.batch_correct',
   // reviews
   'review.delete',
   // categories
@@ -74,16 +76,17 @@ export const AUDIT_EVENTS = [
   'attribute_option.reorder',
   // one value put in the place of another in every variant that has it (one line with how many changed)
   'attribute_option.replace',
-  // orders: a step of shipping, one at a time or in bulk, and a step back: a manual order is shipped
-  // to a carrier and delivered, a pickup is ready and collected
+  // orders: a send by hand recorded (the order follows its parcels), a parcel of a carrier an admin
+  // marked sent, a parcel an admin marked delivered and such a delivery taken back, a parcel on its
+  // way back an admin marked back at the shop or lost and such an end taken back; a pickup is ready and collected, one at a time or in
+  // bulk, and a step back of each
   'order.ship',
-  'order.ship_bulk',
-  'order.deliver',
-  'order.deliver_bulk',
-  'order.ship_back',
-  'order.ship_back_bulk',
-  'order.deliver_back',
-  'order.deliver_back_bulk',
+  'order.parcel_send',
+  'order.parcel_deliver',
+  'order.parcel_deliver_back',
+  'order.parcel_return',
+  'order.parcel_lose',
+  'order.parcel_end_undo',
   'order.pickup_ready',
   'order.pickup_ready_bulk',
   'order.pickup_collected',
@@ -99,6 +102,12 @@ export const AUDIT_EVENTS = [
   'order.parcel_create_bulk',
   'order.parcel_void',
   'order.parcel_void_confirm',
+  'order.unkept_parcel_confirm',
+  // an admin reached the buyer another way about the mails of the order and of its statements that
+  // did not arrive: the order and its statements forget them (the line names them)
+  'order.mails_reached',
+  // an admin ended the reserve of an order that waits for its payment (its variant out of sale)
+  'order.reserve_cancel',
   // a fiscal receipt the admin registered by hand at the fiscal service, confirmed with its number
   'order.receipt_confirm',
   // root sent the money of a refund that failed (of a payment the order could not take, or made by
@@ -118,9 +127,12 @@ export const AUDIT_EVENTS = [
   // line of the money journal
   'payment.compensation',
   // root recorded money the buyer gave back outside the app for rows of a statement, or money a
-  // carrier paid the shop for a send; the line names the line of the money journal
+  // carrier paid the shop for a send, and the correction of either sum written wrong; the line
+  // names the line of the money journal
   'return.money_received',
   'order.carrier_money',
+  'return.money_received_correct',
+  'order.carrier_money_correct',
   // root decided on what holds a paid order from its sending and is root's to let go (a refund made
   // by hand of part of it, an early warning of fraud): send it, or cancel it (the statement of the
   // cancel with it), with the reason
@@ -132,6 +144,8 @@ export const AUDIT_EVENTS = [
   // (returnLogIds, RETURN_LOG_EVENTS), where everything else of it is
   'return.create',
   'return.receive',
+  // root took back a result of the goods set by mistake: the row waits for its goods again
+  'return.result_undo',
   'return.proof_confirm',
   'return.accept',
   // units of a statement went into a new statement of their own, sent in a parcel of their own
@@ -154,12 +168,18 @@ export const AUDIT_EVENTS = [
   // accounts
   'user.avatar_remove',
   'user.delete',
+  // root blocked an account with a reason of the list, and let it in again
+  'user.block',
+  'user.unblock',
   'user.export',
   'user.role_grant',
   'user.role_revoke',
   // the second step of the login of an admin reset by root (the line is about the account; what an
   // account does to its own second step is in the account log)
   'two_factor.reset',
+  // root erased the data of a person without an account on their word (the line names the kind of
+  // the key and how much went, never the email)
+  'person.erase',
   // root: the settings of the shop, its logo, a version of a legal document published, a country the
   // shop sells to set or taken away, the classes of the products copied from one country to
   // another, a tax group made, renamed or deleted
@@ -232,6 +252,11 @@ export const ACCOUNT_EVENTS = [
   'password.change',
   'password.reset_request',
   'password.reset',
+  // a change of the email asked for (the link sent to the new address), confirmed by that link, and
+  // brought back by the link "this is not me" sent to the address before it
+  'email.change_request',
+  'email.change',
+  'email.change_undo',
   // the second step of the login of an admin or root: set up, moved to a new app, a login with a
   // recovery code, a new set of recovery codes, a trusted browser forgotten, a wrong code
   'two_factor.enable',
@@ -281,6 +306,9 @@ export const SYSTEM_EVENTS = [
   'payment.review_closed',
   // the reservation of a waiting order ran out: the order is a cart again
   'order.reservation_expired',
+  // a change of the tax of the shop itself (vatPayer) took effect once no order waited for its
+  // payment any more (applyWaitingVatPayer)
+  'shop_settings.vat_payer_applied',
   // a statement of return the system made by itself: a parcel the carrier says the buyer refused,
   // a dispute the bank decided for the buyer, the whole payment given back by hand at the
   // provider. The line names the steps it made in the journal of the statements (returnLogIds)
@@ -289,6 +317,8 @@ export const SYSTEM_EVENTS = [
   'return.refund',
   // a parcel: its state from the delivery provider, a label the carrier never took voided
   'parcel.state_change',
+  // the carrier reported a problem of a parcel that is none of its states (with its code)
+  'delivery.parcel_problem',
   'parcel.void',
   // a receipt of a tax document: sent, confirmed, refused, failed
   'receipt.state_change',
@@ -304,6 +334,13 @@ export const SYSTEM_EVENTS = [
   // a request from outside refused: a wrong signature, an event of nothing of the shop
   'webhook.signature_invalid',
   'webhook.event_skipped',
+  // a mail the shop owes a person (the confirmation of a payment or of a statement, a mail about
+  // money given back) that nothing sends any more: its tries ended, or it could not be queued
+  'mail.failed',
+  // a mail of a buyer whose bounce is watched did not arrive (the provider reported a bounce or a
+  // drop: the order or the statement keeps it), or one of its kind arrived after it (forgotten)
+  'mail.bounced',
+  'mail.bounce_cleared',
   // a failure of the automation: the work did not happen and goes again later, or gave up
   'webhook.failed',
   'worker.failed',
@@ -346,6 +383,8 @@ export const RETURN_LOG_EVENTS = [
   'return.buyer_paid',
   // what became of the goods, also of the ones that came back to the shelf at once
   'return.receive',
+  // root took back a result of the goods set by mistake
+  'return.result_undo',
   // units went into a new statement, and the new statement was made of them
   'return.split',
   'return.split_from',
@@ -359,6 +398,7 @@ export const RETURN_LOG_EVENTS = [
   'return.money_covered',
   'return.refund_outside',
   'return.money_received',
+  'return.money_received_correct',
   // rows closed without money; the statement over, and open again; the status of the order changed
   // by a step of the statement
   'return.close',
@@ -379,6 +419,12 @@ export const STOCK_LOG_EVENTS = [
   // the units that came back with a statement and went out of the stock at once (written off or
   // lost), the line after the one of their return
   'stock.return_write_off',
+  // the units root took back off the shelf with a result of a statement set by mistake: out through
+  // the batches the line stock.return of the row brought them into
+  'stock.return_undo',
+  // root corrected a batch written wrong: no units move; a new cost of a unit moves the value of the
+  // units of the batch (their batches: in at the new cost, out at the old one)
+  'stock.batch_correct',
 ] as const;
 
 // the money journal (db/05, money_log): what moved the money. A line is written by a function of the
@@ -403,7 +449,8 @@ export const MONEY_LOG_EVENTS = [
   // what the bank took for a dispute and gave back
   'money.dispute_withdrawn',
   'money.dispute_reinstated',
-  // the correction of a sum a person wrote: a new line with the difference
+  // the correction of a sum a person wrote: a new line with the difference (the cost of a send or
+  // of a parcel back, money the shop got back outside the app)
   'money.correction',
   // money the shop got back outside the app: from the buyer for rows of a statement, from a carrier
   // for a send of an order

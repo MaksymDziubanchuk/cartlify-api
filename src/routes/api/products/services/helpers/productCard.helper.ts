@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { readProductWithdrawals } from '@db/productWithdrawal.helper.js';
 import { InternalError, NotFoundError } from '@utils/errors.js';
@@ -162,7 +162,7 @@ export async function readAdminCard(
   productId: number,
   variantId?: number,
 ): Promise<FullProductResponseDto> {
-  return prisma.$transaction(async (tx) => {
+  return tx(async (tx) => {
     await setUserContext(tx, { userId: actor.actorId, role: actor.actorRole });
 
     return buildProductCard(tx, {
@@ -179,7 +179,7 @@ export async function readAdminCards(
   actor: { actorId: UserId; actorRole: Role },
   productIds: readonly number[],
 ): Promise<FullProductResponseDto[]> {
-  return prisma.$transaction(
+  return tx(
     async (tx) => {
       await setUserContext(tx, { userId: actor.actorId, role: actor.actorRole });
 

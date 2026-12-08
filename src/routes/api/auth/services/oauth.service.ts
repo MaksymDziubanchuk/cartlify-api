@@ -1,5 +1,5 @@
 import type { Role } from '@prisma/client';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 
 import {
   AppError,
@@ -7,6 +7,7 @@ import {
   BadRequestError,
   ForbiddenError,
   InternalError,
+  NotFoundError,
 } from '@utils/errors.js';
 
 import { enabledLocaleOf } from '@helpers/locale.js';
@@ -42,6 +43,13 @@ import type {
 // callback checks the state, takes the person the provider vouches for, and makes or links the
 // account of the shop by the proven address
 
+// a provider the shop did not set up (no id of its app): its login is not offered
+function assertEnabled(provider: IdentityProvider): void {
+  if (!provider.enabled()) {
+    throw new NotFoundError('OAUTH_PROVIDER_DISABLED', { provider: provider.name });
+  }
+}
+
 export async function oauthStart(
   provider: IdentityProvider,
   { guestId, role, acceptedDocumentIds = [], newsletter = false }: OAuthStartDto,
@@ -49,6 +57,7 @@ export async function oauthStart(
   if (role !== 'GUEST') {
     throw new AlreadyAuthenticatedError({ flow: 'OAUTH_START', provider: provider.name });
   }
+  assertEnabled(provider);
   if (!guestId) throw new BadRequestError('GUEST_ID_REQUIRED');
 
   return { url: provider.startUrl(String(guestId), acceptedDocumentIds, newsletter) };
@@ -77,6 +86,7 @@ export async function oauthCallback(
   if (role !== 'GUEST') {
     throw new AlreadyAuthenticatedError({ flow: 'OAUTH_CALLBACK', provider: provider.name });
   }
+  assertEnabled(provider);
   if (!guestId) throw new BadRequestError('GUEST_ID_REQUIRED');
   if (!code) throw new BadRequestError('MISSING_CODE');
   if (!state) throw new BadRequestError('MISSING_STATE');
@@ -106,7 +116,7 @@ export async function oauthCallback(
   let login: OAuthLoginOutcome | { secondStep: SecondStep };
 
   try {
-    login = await prisma.$transaction(async (tx) => {
+    login = await tx(async (tx) => {
       // create or link the account by the proven address
       const u = await upsertOAuthUserByEmail(tx, {
         email,

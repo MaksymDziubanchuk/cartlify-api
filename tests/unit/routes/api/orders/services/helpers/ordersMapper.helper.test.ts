@@ -99,9 +99,10 @@ const send = (patch: Record<string, unknown> = {}) => ({
   trackingUrl: 'https://dhl.example.com/JD0146',
   // what the send cost the shop, the sum of its lines in the money journal
   cost: 7.35,
-  expense: true,
   shippedAt: new Date('2026-01-02T08:00:00Z'),
-  rolledBackAt: null,
+  deliveredAt: null,
+  stateByHand: false,
+  revivedAt: null,
   state: 'sent',
   labelUrl: null,
   boxes: [],
@@ -504,19 +505,19 @@ describe('mapOrderRowToResponse', () => {
     expect(JSON.stringify(shipped)).not.toContain('7.35');
   });
 
-  it('gives the send that was not taken back, the latest one first in the row', () => {
+  it('gives the parcels the carrier has or had, not one only made nor a voided one', () => {
     const out = map({
       status: 'shipped',
       confirmed: true,
       delivery: delivery(),
       shipments: [
-        send({ id: 3, carrier: 'UPS', rolledBackAt: new Date('2026-01-03T00:00:00Z') }),
+        send({ id: 3, carrier: 'UPS', state: 'created', shippedAt: null }),
         send({ id: 2, carrier: 'DPD' }),
-        send({ id: 1, carrier: 'DHL', rolledBackAt: new Date('2026-01-02T00:00:00Z') }),
+        send({ id: 1, carrier: 'DHL', state: 'voided', shippedAt: null }),
       ],
     });
 
-    expect(out.delivery?.shipments[0]?.carrier).toBe('DPD');
+    expect(out.delivery?.shipments.map((one) => one.carrier)).toEqual(['DPD']);
   });
 
   it('gives a pickup no send', () => {
@@ -537,13 +538,13 @@ describe('mapOrderRowToResponse', () => {
       status: 'shipped',
       confirmed: true,
       delivery: delivery(),
-      shipments: [send({ id: 2 }), send({ id: 1, cost: null, expense: false })],
+      shipments: [send({ id: 2 }), send({ id: 1, cost: null })],
       items: [heavy, bare],
     });
 
     expect(out.shipments).toEqual([
-      expect.objectContaining({ id: 2, cost: 7.35, expense: true, rolledBackAt: null }),
-      expect.objectContaining({ id: 1, cost: null, expense: false }),
+      expect.objectContaining({ id: 2, cost: 7.35, shippedAt: new Date('2026-01-02T08:00:00Z') }),
+      expect.objectContaining({ id: 1, cost: null }),
     ]);
     // the item without a weight is not counted, and the weight is not the whole one then
     expect(out.weight).toEqual({ grams: 700, complete: false });

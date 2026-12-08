@@ -354,4 +354,65 @@ describe('PATCH /api/users/me with a form', () => {
       expect(await rowOf(user.id)).toMatchObject({ avatarUrl: ownAvatar().avatarUrl });
     });
   });
+
+  // a form whose end never came (a dropped connection, a broken client): the parser finds no
+  // closing boundary; nothing of the form is saved
+  describe('a form cut off before its end', () => {
+    const cutOff = (cookie: string, parts: FormPart[]) => {
+      const { payload, headers } = multipartBody(parts);
+      // the closing boundary and a part of the last value are gone
+      const cut = payload.subarray(0, payload.lastIndexOf('\r\n--') - 2);
+
+      return app.inject({
+        method: 'PATCH',
+        url: '/api/users/me',
+        headers: { ...withCsrf(csrf, cookie), ...headers },
+        payload: cut,
+      });
+    };
+
+    it('refuses a cut field with 400 FORM_INVALID', async () => {
+      const user = await newUser({ name: 'Anna' });
+
+      const res = await cutOff(
+        accessCookie(user),
+        fields({ name: 'Maria', phone: '+380501234567' }),
+      );
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ errorCode: 'FORM_INVALID' });
+      expect(await rowOf(user.id)).toMatchObject({ name: 'Anna', phone: null });
+    });
+
+    it('refuses a form without its boundary with 400 FORM_INVALID', async () => {
+      const user = await newUser({ name: 'Anna' });
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/users/me',
+        headers: { ...withCsrf(csrf, accessCookie(user)), 'content-type': 'multipart/form-data' },
+        payload: 'name=Maria',
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ errorCode: 'FORM_INVALID' });
+      expect(await rowOf(user.id)).toMatchObject({ name: 'Anna' });
+    });
+
+    it('refuses a cut avatar file with 400 FORM_INVALID and keeps the avatar', async () => {
+      const user = await newUser({ name: 'Anna', ...ownAvatar() });
+
+      const res = await cutOff(accessCookie(user), [
+        ...fields({ name: 'Maria' }),
+        imageField('avatar', pngImage(20, 20)),
+      ]);
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ errorCode: 'FORM_INVALID' });
+      expect(await rowOf(user.id)).toMatchObject({
+        name: 'Anna',
+        avatarUrl: ownAvatar().avatarUrl,
+      });
+    });
+  });
 });

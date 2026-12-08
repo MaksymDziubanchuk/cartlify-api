@@ -5,7 +5,7 @@ import { prisma } from '@db/client.js';
 
 import { inRolledBackTx, type Actor, type DbSession, type Outcome } from '../../helpers/db.js';
 import { paidOrderOf } from '../../helpers/dbOrders.js';
-import { answerOf, call, linesWhere, stepOf, SYSTEM } from '../../helpers/dbMoney.js';
+import { answerOf, call, linesWhere, SYSTEM } from '../../helpers/dbMoney.js';
 import {
   closeSessions,
   createProduct,
@@ -32,8 +32,8 @@ import {
 //   later is a line money.correction with the difference (the old cost less the new one: a higher
 //   cost is below 0, a lower one above 0) that names the first line (coversId), with the same send,
 //   order and buyer. The same cost again writes nothing; a cost of 0 while no line names the send
-//   writes nothing. A send taken back keeps its lines and may still be corrected; whether the shop
-//   owes the carrier (expense) stays the rule of the app (SHIPMENT_COST_NOT_OWED).
+//   writes nothing. A voided parcel of the delivery provider takes no new cost: the rule of the app
+//   (SHIPMENT_COST_NOT_OWED).
 //   The answer: { shipmentId, orderId, oldCost, changed }; oldCost: the cost before the call, text
 //   with two decimals, null while no line names the send; changed: a line was written.
 
@@ -63,10 +63,9 @@ const asAdmin = (): Actor => ({ role: 'ADMIN', userId: admin.id });
 
 const COST = `select cartlify.record_order_shipment_cost($1::int, $2::numeric) as result`;
 
-// the admin ships the order and records the send, the way the route does; the id of the send
+// the admin records the send, the way the route does: a paid order follows it to shipped; the id
+// of the send
 async function shipped(db: DbSession, orderId: number) {
-  const step = await stepOf(db, admin.id, orderId, 'shipped');
-  if (!step.ok) throw new Error(`the order was not shipped: ${step.message}`);
   await db.as(asAdmin());
   const [row] = await db.rows<{ id: number }>(
     `insert into cartlify.order_shipments ("orderId", carrier, "trackingNumber")
@@ -81,19 +80,6 @@ async function shipped(db: DbSession, orderId: number) {
 async function sentOrder(db: DbSession) {
   const orderId = await paidOrderOf(db, buyer.id, admin.id, [[product.variantId, 1]]);
   return { orderId, shipmentId: await shipped(db, orderId) };
-}
-
-// the admin takes the send back: the order waits to be sent again, the send stays as history, and
-// the admin said the shop owes the carrier nothing for it
-async function takenBack(db: DbSession, orderId: number, shipmentId: number) {
-  await db.as(asAdmin());
-  await db.rows(`update cartlify.orders set status = 'paid' where id = $1 returning id`, orderId);
-  await db.rows(
-    `update cartlify.order_shipments
-     set "rolledBackAt" = now() at time zone 'UTC', expense = false
-     where id = $1 returning id`,
-    shipmentId,
-  );
 }
 
 const costLinesOf = (db: DbSession, shipmentId: number) =>
@@ -197,12 +183,11 @@ describe('the cost of a send', () => {
     ]);
   });
 
-  // the step back of the admin: the send was a mistake and cost nothing
-  it('stays with a send taken back, and is corrected to nothing when the carrier was not paid', async () => {
+  // the carrier was not paid after all: the cost is corrected to nothing, the first line stays
+  it('is corrected to nothing when the carrier was not paid', async () => {
     const result = await inRolledBackTx(async (db) => {
       const sent = await sentOrder(db);
       await answerOf(db, asAdmin(), COST, sent.shipmentId, 7);
-      await takenBack(db, sent.orderId, sent.shipmentId);
       const kept = await costLinesOf(db, sent.shipmentId);
       const back = await answerOf(db, asAdmin(), COST, sent.shipmentId, 0);
       return { kept, back, lines: await costLinesOf(db, sent.shipmentId) };
@@ -221,7 +206,6 @@ describe('the cost of a send', () => {
     const result = await inRolledBackTx(async (db) => {
       const sent = await sentOrder(db);
       await answerOf(db, asAdmin(), COST, sent.shipmentId, 7);
-      await takenBack(db, sent.orderId, sent.shipmentId);
       const again = await shipped(db, sent.orderId);
       const first = await answerOf(db, asAdmin(), COST, again, 8);
       const corrected = await answerOf(db, asAdmin(), COST, again, 5);

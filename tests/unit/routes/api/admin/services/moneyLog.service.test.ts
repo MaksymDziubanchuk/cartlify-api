@@ -147,6 +147,9 @@ const lineOf = (over: Partial<MoneyRow> = {}): MoneyRow => ({
   note: null,
   happenedAt: null,
   moneyUse: null,
+  fee: null,
+  feeCurrency: null,
+  feeAt: null,
   ip: '203.0.113.10',
   userAgent: 'Admin browser',
   meta: [{ returnItemId: 8, variantId: 31, amount: 10.5 }],
@@ -190,6 +193,9 @@ describe('moneyLogItemOf', () => {
       note: null,
       happenedAt: null,
       moneyUse: null,
+      fee: null,
+      feeCurrency: null,
+      feeAt: null,
       ip: '203.0.113.10',
       userAgent: 'Admin browser',
       meta: [{ returnItemId: 8, variantId: 31, amount: 10.5 }],
@@ -248,8 +254,8 @@ describe('moneyLogItemOf', () => {
     const seenByRoot = moneyLogItemOf(rootLine, 'ROOT');
 
     expect(seenByAdmin).toMatchObject({
-      actorId: 0,
-      actor: { id: 0, name: 'hidden', email: 'hidden', role: 'ROOT' },
+      actorId: 1,
+      actor: { id: 1, name: 'hidden', email: 'hidden', role: 'ROOT' },
       actorRole: 'ROOT',
       ip: 'hidden',
       userAgent: 'hidden',
@@ -267,7 +273,7 @@ describe('moneyLogItemOf', () => {
     expect(Object.keys(seenByAdmin).sort()).toEqual(Object.keys(seenByRoot).sort());
   });
 
-  it('hides root from an admin also when it was an admin then, and when the money is its own', () => {
+  it('hides the person of root from an admin also when it was an admin then, and when the money is its own', () => {
     // an account that is root now wrote the line as an admin
     const promoted = moneyLogItemOf(lineOf({ actorRoleNow: 'ROOT' }), 'ADMIN');
     // root bought the order
@@ -281,14 +287,14 @@ describe('moneyLogItemOf', () => {
     );
 
     expect(promoted).toMatchObject({
-      actorId: 0,
-      actor: { id: 0, email: 'hidden', role: 'ROOT' },
+      actorId: 7,
+      actor: { id: 7, email: 'hidden', role: 'ROOT' },
       actorRole: 'ADMIN',
       ip: 'hidden',
     });
     expect(rootBuyer).toMatchObject({
-      userId: 0,
-      user: { id: 0, name: 'hidden', email: 'hidden', role: 'ROOT', deleted: false },
+      userId: 1,
+      user: { id: 1, name: 'hidden', email: 'hidden', role: 'ROOT', deleted: false },
       // the line of the admin is the admin's: the address of the request is not hidden
       actorId: 7,
       ip: '203.0.113.10',

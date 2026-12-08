@@ -282,6 +282,7 @@ export async function writeAdminAuditLog(
       | 'PRODUCT_SALE'
       | 'STOCK_DELIVERY'
       | 'STOCK_WRITE_OFF'
+      | 'STOCK_BATCH_CORRECT'
       | 'USER_ROLE_CHANGE'
       | 'ORDER_STATUS_CHANGE'
       | 'ORDER_SHIPMENT_CHANGE'

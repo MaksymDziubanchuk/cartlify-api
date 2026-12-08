@@ -86,10 +86,13 @@ const orderDeliverySchema = {
   properties: {
     method: { type: 'string', enum: [...DELIVERY_METHOD_NAMES] },
     price: {
-      type: 'number',
+      'x-money': 'buyer',
+      type: ['number', 'null'],
       description:
         'What the buyer pays for the delivery: fixed when the order is confirmed, the price of ' +
-        'now before that.',
+        'now before that; null for a carrier before it, as its price comes with the carriers for ' +
+        'the address (POST /api/orders/current/delivery-options), never 0. Null in the list of ' +
+        'the orders for an admin without the right of the money (the card of an order keeps it).',
     },
     recipient: deliveryPersonSchema,
     address: {
@@ -141,7 +144,8 @@ const orderDeliverySchema = {
             },
             description:
               'sent: the carrier has it; delivered; returning, returned: on its way back to the ' +
-              'shop, back; lost: the carrier lost it.',
+              'shop, back; lost: the carrier lost it. A send by hand: sent, delivered once the shop ' +
+              'says so.',
           },
         },
         required: ['carrier', 'trackingNumber', 'trackingUrl', 'state'],
@@ -154,7 +158,8 @@ const orderDeliverySchema = {
 const orderDeliveryQuotesSchema = {
   type: 'array',
   description:
-    'An order that is not confirmed: what each method the shop has enabled costs now, to the ' +
+    'Their prices are null in the list of the orders for an admin without the right of the ' +
+    'money. An order that is not confirmed: what each method the shop has enabled costs now, to the ' +
     'country of the delivery the order has.',
   items: {
     type: 'object',
@@ -162,6 +167,7 @@ const orderDeliveryQuotesSchema = {
     properties: {
       method: { type: 'string', enum: [...DELIVERY_METHOD_NAMES] },
       price: {
+        'x-money': 'buyer',
         type: ['number', 'null'],
         description:
           'Empty while the order names no country the method goes to, and for a carrier: its ' +
@@ -283,26 +289,57 @@ const orderShipmentsSchema = {
       trackingNumber: { type: ['string', 'null'] },
       trackingUrl: { type: ['string', 'null'] },
       cost: {
+        'x-money': 'shop',
         type: ['number', 'null'],
         description:
           'What the shop pays the carrier: the sum of the lines of the money journal of the send ' +
-          '(the cost and its corrections), empty until a cost above 0 is written.',
-      },
-      expense: {
-        type: 'boolean',
-        description: 'false when the shop owes the carrier nothing for this send.',
+          '(the cost and its corrections), empty until a cost above 0 is written. Null for an ' +
+          'admin without the right of the money, in the card of an order and in the list.',
       },
       shippedAt: {
         type: ['string', 'null'],
         format: 'date-time',
         description:
-          'When the parcel was sent; empty while the carrier has not taken a parcel of the ' +
+          'When the parcel was sent (the moment the carrier took it, or the one of the database ' +
+          'when an admin marked it sent); empty while the carrier has not taken a parcel of the ' +
           'delivery provider.',
       },
-      rolledBackAt: {
+      deliveredAt: {
         type: ['string', 'null'],
         format: 'date-time',
-        description: 'When the status went back from shipped; the send stays as history.',
+        description:
+          'When the parcel reached the buyer (the moment of the event of the carrier, or the one ' +
+          'the admin gave with the step of the parcel), only while it is delivered. The order is ' +
+          'delivered at the latest one of its parcels that reached the buyer.',
+      },
+      stateByHand: {
+        type: 'boolean',
+        description:
+          'An admin ended the parcel by hand (POST ' +
+          '/api/orders/{orderId}/shipments/{shipmentId}/state): delivered (only such a delivery goes ' +
+          'back to sent by hand), back at the shop or lost (only such an end goes back to its way ' +
+          'back by hand). The same end of the carrier takes it over; a different one only when it ' +
+          'is later than the step of the admin.',
+      },
+      revivedAt: {
+        type: ['string', 'null'],
+        format: 'date-time',
+        description:
+          'A parcel of the delivery provider the carrier took while it waited for its void: when ' +
+          'the shop learned it. What it holds may be on the shelf again: the alert ' +
+          'parcels_ahead_of_order keeps the order before the admin. Empty for any other parcel.',
+      },
+      problemAt: {
+        type: ['string', 'null'],
+        format: 'date-time',
+        description:
+          'A parcel of the delivery provider the carrier reported a problem of that is none of its ' +
+          'states (held at the customs, damaged, a wrong address): when the latest came; empty ' +
+          'again once the parcel moves on (the alert parcels_problem).',
+      },
+      problemCode: {
+        type: ['string', 'null'],
+        description: 'The code of the carrier of that problem, to look up in its list.',
       },
     },
     required: [
@@ -311,9 +348,12 @@ const orderShipmentsSchema = {
       'trackingNumber',
       'trackingUrl',
       'cost',
-      'expense',
       'shippedAt',
-      'rolledBackAt',
+      'deliveredAt',
+      'stateByHand',
+      'revivedAt',
+      'problemAt',
+      'problemCode',
       'state',
       'labelUrl',
       'customsInvoice',
@@ -355,16 +395,31 @@ const ordersOrderItemSchema = {
     },
 
     quantity: { type: 'number' },
-    unitPrice: { type: 'number' },
-    totalPrice: { type: 'number' },
+    unitPrice: {
+      'x-money': 'buyer',
+      type: ['number', 'null'],
+      description:
+        'What a unit costs. Null in the list of the orders for an admin without the right of the ' +
+        'money (the card of an order keeps it, and its tax, left out there).',
+    },
+    totalPrice: {
+      'x-money': 'buyer',
+      type: ['number', 'null'],
+      description:
+        'What the units of the item cost. Null in the list of the orders for an admin without the ' +
+        'right of the money (the card of an order keeps it).',
+    },
     tax: {
       type: 'object',
       additionalProperties: false,
       description:
         'The tax the price of the line holds as the confirmation fixed it (docs/taxes.md): the ' +
-        'rate (null: none) and the tax. Left out while the order is a cart and for a shop that ' +
-        'takes no tax.',
-      properties: { rate: { type: ['number', 'null'] }, amount: { type: 'number' } },
+        'rate (null: none) and the tax. Left out while the order is a cart, for a shop that ' +
+        'takes no tax, and in the list of the orders for an admin without the right of the money.',
+      properties: {
+        rate: { type: ['number', 'null'], 'x-money': 'buyer' },
+        amount: { type: 'number', 'x-money': 'buyer' },
+      },
       required: ['rate', 'amount'],
     },
     withdrawal: {
@@ -402,10 +457,20 @@ const ordersOrderResponseSchema = {
       enum: ['pending', 'unconfirmed', 'waiting', 'paid', 'shipped', 'delivered', 'cancelled'],
     },
     items: { type: 'array', items: { $ref: 'ordersOrderItemSchema#' } },
-    itemsTotal: { type: 'number', description: 'What the items cost.' },
+    itemsTotal: {
+      'x-money': 'buyer',
+      type: ['number', 'null'],
+      description:
+        'What the items cost. Null in the list of the orders for an admin without the right of ' +
+        'the money (the card of an order keeps it).',
+    },
     total: {
-      type: 'number',
-      description: 'What the buyer pays: the items and the delivery.',
+      'x-money': 'buyer',
+      type: ['number', 'null'],
+      description:
+        'What the buyer pays: the items and the delivery (the items alone in a cart with a carrier, ' +
+        'whose price is not known before the confirmation). Null in the list of the orders for an ' +
+        'admin without the right of the money (the card of an order keeps it).',
     },
     delivery: orderDeliverySchema,
     deliveryQuotes: orderDeliveryQuotesSchema,
@@ -458,7 +523,10 @@ const ordersOrderResponseSchema = {
     deliveredAt: {
       type: 'string',
       format: 'date-time',
-      description: 'When the order was delivered, only while it is delivered.',
+      description:
+        'When the order was delivered, only while it is delivered: the step to delivered or the ' +
+        'moment the admin gave with it; an order of the delivery provider, the latest delivery of ' +
+        'its parcels that reached the buyer. The period of withdrawal counts from it.',
     },
     withdrawalEndsAt: {
       type: 'string',
@@ -484,8 +552,9 @@ const ordersOrderResponseSchema = {
       description:
         'The tax the confirmation fixed (docs/taxes.md): the rule and the country it is taxed in, ' +
         'the items and the delivery by rate, whether customs may ask the buyer for the tax and the ' +
-        'duty on receipt, whether the buyer asked for an invoice. Left out while the order is a cart ' +
-        'and for a shop that takes no tax.',
+        'duty on receipt, whether the buyer asked for an invoice. Left out while the order is a cart, ' +
+        'for a shop that takes no tax, and in the list of the orders for an admin without the ' +
+        'right of the money.',
       properties: {
         rule: { type: 'string', enum: ['seller', 'recipient', 'none', 'buyer_at_receipt'] },
         country: { type: 'string' },
@@ -495,10 +564,10 @@ const ordersOrderResponseSchema = {
             type: 'object',
             additionalProperties: false,
             properties: {
-              rate: { type: ['number', 'null'] },
-              net: { type: 'number' },
-              tax: { type: 'number' },
-              gross: { type: 'number' },
+              rate: { 'x-money': 'buyer', type: ['number', 'null'] },
+              net: { 'x-money': 'buyer', type: 'number' },
+              tax: { 'x-money': 'buyer', type: 'number' },
+              gross: { 'x-money': 'buyer', type: 'number' },
             },
             required: ['rate', 'net', 'tax', 'gross'],
           },
@@ -532,6 +601,34 @@ const ordersOrderResponseSchema = {
         required: ['reason', 'since', 'ref'],
       },
     },
+    unkeptParcels: {
+      type: 'array',
+      description:
+        'Admin and root: the labels the delivery provider made that the shop could not keep (the ' +
+        'order changed while they were made) and their carrier cannot be asked to void: each lives ' +
+        'only in the dashboard of the carrier, the alert parcels_void_pending holds the order ' +
+        'until the admin cancels it there and confirms (POST ' +
+        '/api/orders/{orderId}/unkept-parcels/{parcelId}/confirmation). A label confirmed stays ' +
+        'with its confirmedAt: the provider still has it under the number of the next parcel of ' +
+        'the order, which never takes it.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          parcelId: { type: 'string', description: 'The number of the parcel at the provider.' },
+          carrierName: { type: 'string' },
+          at: { type: 'string', format: 'date-time', description: 'When it was not kept.' },
+          confirmedAt: {
+            type: 'string',
+            format: 'date-time',
+            description:
+              'When an admin confirmed it cancelled at the carrier; none while it waits.',
+          },
+        },
+        required: ['parcelId', 'carrierName', 'at'],
+      },
+    },
+    bouncedMails: { $ref: 'bouncedMailsSchema#' },
     fraudWarnedAt: {
       type: 'string',
       format: 'date-time',
@@ -539,13 +636,23 @@ const ordersOrderResponseSchema = {
         'Admin and root, only for an order the provider warned of after it was sent: when the ' +
         'warning that its payment may be fraud came (a paid order is held instead).',
     },
+    pickupRefusalAt: {
+      type: 'string',
+      format: 'date-time',
+      description:
+        'Admin and root, only for a pickup ready at the shop whose buyer was reminded to collect ' +
+        'it: when the system refuses it (the whole order back, its money with it) unless an admin ' +
+        'marks it collected first (the alert pickup_refusal_soon).',
+    },
     money: {
       type: 'array',
       description:
         'Admin and root: the money of the order from the money journal, a line at a time, the ' +
         'oldest first: its payment, the refunds, the money of its statements, a late payment, ' +
         'the money of a dispute, what the shop paid the carriers. The whole lines are ' +
-        'GET /api/admin/money-log?orderId=.',
+        'GET /api/admin/money-log?orderId=. Empty for an admin without the right of the money, ' +
+        'in the card of an order and in the list of the orders (lines of the money journal are ' +
+        'money of the shop).',
       items: {
         type: 'object',
         additionalProperties: false,
@@ -555,6 +662,7 @@ const ordersOrderResponseSchema = {
           purpose: { type: 'string', enum: Object.values(MoneyPurpose) },
           part: { type: 'string', enum: Object.values(MoneyPart) },
           amount: {
+            'x-money': 'shop',
             type: 'number',
             description: 'Above 0 to the shop, below 0 from it.',
           },
@@ -607,7 +715,11 @@ const ordersOrderResponseSchema = {
             properties: {
               orderItemId: { type: 'integer' },
               quantity: { type: 'integer', description: 'The units the order bought.' },
-              refunded: { type: 'integer', description: 'The units whose money went back.' },
+              refunded: {
+                'x-money': 'none',
+                type: 'integer',
+                description: 'The units whose money went back.',
+              },
               refused: { type: 'integer', description: 'The units whose money was refused.' },
               waiting: {
                 type: 'integer',
@@ -638,14 +750,19 @@ const ordersOrderResponseSchema = {
           },
         },
         refundedTotal: {
-          type: 'number',
+          'x-money': 'buyer',
+          type: ['number', 'null'],
           description:
             'The money that went back to the buyer by the statements in all, the delivery with it ' +
-            '(the sum of their refundedTotal, counted by the database from the money journal).',
+            '(the sum of their refundedTotal, counted by the database from the money journal). ' +
+            'Null in the list of the orders for an admin without the right of the money.',
         },
         netTotal: {
-          type: 'number',
-          description: 'What the order is worth now: the total paid less the money that went back.',
+          'x-money': 'buyer',
+          type: ['number', 'null'],
+          description:
+            'What the order is worth now: the total paid less the money that went back. Null in ' +
+            'the list of the orders for an admin without the right of the money.',
         },
       },
       required: ['items', 'refundedTotal', 'netTotal'],
@@ -655,7 +772,8 @@ const ordersOrderResponseSchema = {
       description:
         'The buyer: their statements of withdrawal of the order, the oldest first, with the path of ' +
         'each (step: received, proof_provided, proof_confirmed, closed) and the money of each row ' +
-        '(never what became of the goods).',
+        '(never what became of the goods). Their sums are null in the list of the orders for an ' +
+        'admin without the right of the money.',
       items: {
         type: 'object',
         additionalProperties: false,
@@ -694,6 +812,7 @@ const ordersOrderResponseSchema = {
                   description: 'A parcel to the shop: whether the shop confirmed it.',
                 },
                 buyerPaid: {
+                  'x-money': 'buyer',
                   type: ['number', 'null'],
                   description: 'What the buyer paid the carrier for a parcel to the shop, as told.',
                 },
@@ -710,7 +829,8 @@ const ordersOrderResponseSchema = {
             },
           },
           refundedTotal: {
-            type: 'number',
+            'x-money': 'buyer',
+            type: ['number', 'null'],
             description:
               'How much went back to the buyer by this statement in all: what was sent or is on ' +
               'its way less what failed, the money sent another way, the way back paid back.',
@@ -740,7 +860,8 @@ const ordersOrderResponseSchema = {
                   description: 'The delivery that goes back with them, 0 for none.',
                 },
                 deduction: {
-                  type: 'number',
+                  'x-money': 'buyer',
+                  type: ['number', 'null'],
                   description:
                     'The cost of sending the goods back taken off (the contract says the buyer ' +
                     'pays it), 0 for none.',
@@ -752,7 +873,8 @@ const ordersOrderResponseSchema = {
                     'shop pays the way back, 0 for none.',
                 },
                 amount: {
-                  type: 'number',
+                  'x-money': 'buyer',
+                  type: ['number', 'null'],
                   description:
                     'What the buyer gets: the goods, the delivery and the way back less the ' +
                     'deduction.',
@@ -797,7 +919,11 @@ const ordersOrderResponseSchema = {
                 },
                 orderItemId: { type: 'integer' },
                 quantity: { type: 'integer' },
-                amount: { type: 'number', description: 'What the units cost.' },
+                amount: {
+                  'x-money': 'buyer',
+                  type: ['number', 'null'],
+                  description: 'What the units cost.',
+                },
                 money: { type: 'string', enum: [...RETURN_MONEY] },
                 refundedAt: {
                   type: ['string', 'null'],
@@ -1047,6 +1173,7 @@ const ordersCurrentConfirmBodySchema = {
     orderId: wholeNumberField('Id of the order to confirm'),
     delivery: confirmDeliverySchema,
     expectedDeliveryPrice: {
+      'x-money': 'buyer',
       type: 'number',
       minimum: 0,
       maximum: 99999999.99,
@@ -1057,6 +1184,18 @@ const ordersCurrentConfirmBodySchema = {
         '(DELIVERY_PRICE_CHANGED, with the price now) and nothing is confirmed: the page shows the ' +
         'price now and the buyer confirms again.',
     },
+    expectedItemsTotal: {
+      'x-money': 'buyer',
+      type: 'number',
+      minimum: 0,
+      maximum: 99999999.99,
+      multipleOf: MONEY_STEP,
+      description:
+        'Required: the sum of the items the page showed the buyer (`itemsTotal` of the order as ' +
+        'its read gave it). The confirmation brings the order to the prices of now and drops the ' +
+        'items a buyer does not see; another sum refuses it (ORDER_PRICES_CHANGED, with the sum ' +
+        'now) and nothing is confirmed: the page reads the order again and the buyer confirms again.',
+    },
     invoice: {
       type: 'boolean',
       description:
@@ -1065,7 +1204,7 @@ const ordersCurrentConfirmBodySchema = {
         'order makes it anyway.',
     },
   },
-  required: ['orderId', 'expectedDeliveryPrice'],
+  required: ['orderId', 'expectedItemsTotal', 'expectedDeliveryPrice'],
 } as const;
 
 const ordersDeliveryOptionsBodySchema = {
@@ -1113,6 +1252,7 @@ const ordersDeliveryOptionsResponseSchema = {
         properties: {
           method: { type: 'string', enum: [...DELIVERY_METHOD_NAMES] },
           price: {
+            'x-money': 'buyer',
             type: 'number',
             description:
               'What the buyer pays. From the free-from sum of the zone the manual delivery and ' +
@@ -1150,10 +1290,10 @@ const ordersDeliveryOptionsResponseSchema = {
                   additionalProperties: false,
                   properties: {
                     itemId: { type: 'integer' },
-                    unitPrice: { type: 'number' },
-                    totalPrice: { type: 'number' },
-                    rate: { type: ['number', 'null'] },
-                    tax: { type: 'number' },
+                    unitPrice: { 'x-money': 'buyer', type: 'number' },
+                    totalPrice: { 'x-money': 'buyer', type: 'number' },
+                    rate: { 'x-money': 'buyer', type: ['number', 'null'] },
+                    tax: { 'x-money': 'buyer', type: 'number' },
                   },
                   required: ['itemId', 'unitPrice', 'totalPrice', 'rate', 'tax'],
                 },
@@ -1166,15 +1306,16 @@ const ordersDeliveryOptionsResponseSchema = {
                   type: 'object',
                   additionalProperties: false,
                   properties: {
-                    rate: { type: ['number', 'null'] },
-                    net: { type: 'number' },
-                    tax: { type: 'number' },
-                    gross: { type: 'number' },
+                    rate: { 'x-money': 'shop', type: ['number', 'null'] },
+                    net: { 'x-money': 'buyer', type: 'number' },
+                    tax: { 'x-money': 'buyer', type: 'number' },
+                    gross: { 'x-money': 'buyer', type: 'number' },
                   },
                   required: ['rate', 'net', 'tax', 'gross'],
                 },
               },
               total: {
+                'x-money': 'buyer',
                 type: 'number',
                 description: 'The items and the delivery, what the buyer pays.',
               },
@@ -1186,13 +1327,21 @@ const ordersDeliveryOptionsResponseSchema = {
                 type: ['object', 'null'],
                 description:
                   'Why the confirmation would refuse the order this way, with the same code: ' +
-                  'TAX_SALES_STOPPED, TAX_PARCEL_LIMIT (with the limit: an order above it can ' +
-                  'go), ORDER_TOTAL_ABOVE_MAXIMUM (with the largest total); null when it can go.',
+                  'TAX_SALES_STOPPED, TAX_RATE_MISSING (with the country whose record has no ' +
+                  'rate in force for an item or the delivery), TAX_PARCEL_LIMIT (with the limit: ' +
+                  'an order above it can go), ORDER_TOTAL_ABOVE_MAXIMUM (with the largest total); ' +
+                  'null when it can go.',
                 properties: {
                   code: {
                     type: 'string',
-                    enum: ['TAX_SALES_STOPPED', 'TAX_PARCEL_LIMIT', 'ORDER_TOTAL_ABOVE_MAXIMUM'],
+                    enum: [
+                      'TAX_SALES_STOPPED',
+                      'TAX_RATE_MISSING',
+                      'TAX_PARCEL_LIMIT',
+                      'ORDER_TOTAL_ABOVE_MAXIMUM',
+                    ],
                   },
+                  country: { type: 'string' },
                   limit: { type: 'number' },
                   withDelivery: { type: 'boolean' },
                   withVat: { type: 'boolean' },
@@ -1350,7 +1499,7 @@ const ordersGetQuerySchema = {
       maxLength: 100,
       description:
         'Admin and root: the orders whose send on its way names this carrier, a part of the name ' +
-        'without the case. A send that was rolled back does not count.',
+        'without the case.',
     },
     shippedWithoutNumber: {
       type: 'boolean',
@@ -1370,8 +1519,9 @@ const ordersGetQuerySchema = {
     shippingCostMissing: {
       type: 'boolean',
       description:
-        'Admin and root: true lists the orders with a send the shop owes something for and has ' +
-        'not written the cost of. With shippedTo it is the same send that was sent before it.',
+        'Admin and root: true lists the orders with a send the shop has not written the cost of ' +
+        '(a voided parcel of the delivery provider is owed nothing). With shippedTo it is the ' +
+        'same send that was sent before it.',
     },
     shippedTo: {
       type: 'string',
@@ -1421,9 +1571,15 @@ const ordersGetQuerySchema = {
         'made and not taken by the carrier; void_pending: a parcel waiting for its void; ' +
         'coming_back: a parcel going back to the shop or back at it with units no statement ' +
         'holds; lost: a parcel the carrier lost with units no statement holds; ahead: a cancelled ' +
-        'order a parcel of went to the buyer after the cancel, a paid order something holds the ' +
-        'carrier took a parcel of, or a paid order the carrier has every live parcel of and that ' +
-        'is not shipped; none: a paid order of the carrier with no live parcel yet.',
+        'order a parcel of went to the buyer after the cancel, a paid order the carrier took a ' +
+        'parcel of (something holds it), a paid or shipped order a parcel of which the carrier ' +
+        'took while it waited for its void, a shipped order with an open refusal whose live ' +
+        'parcels were all delivered, a shipped order whose live parcels are all over, one ' +
+        'delivered, with nothing left to wait for, or a paid or shipped order whose live parcels ' +
+        'hold more units than it bought; problem: ' +
+        'a live parcel the carrier reported a problem of (held at the customs, damaged, a wrong ' +
+        'address: its problemCode), until it moves on; none: ' +
+        'a paid order of the carrier with no live parcel yet.',
     },
     parcelsMadeTo: {
       type: 'string',
@@ -1431,6 +1587,14 @@ const ordersGetQuerySchema = {
       description:
         'Admin and root (FILTER_FORBIDDEN for a buyer): with parcels=not_collected, only the ' +
         'parcels made before this time.',
+    },
+    pickups: {
+      type: 'string',
+      enum: ['refusal_due'],
+      description:
+        'Admin and root (FILTER_FORBIDDEN for a buyer): refusal_due, the pickups ready at the shop ' +
+        'whose buyer was reminded to collect them, that the system refuses at their ' +
+        'pickupRefusalAt unless an admin marks them collected (the alert pickup_refusal_soon).',
     },
 
     // sorting
@@ -1475,7 +1639,7 @@ const ordersListResponseSchema = {
     nextCursor: {
       anyOf: [{ type: 'string', minLength: 1, pattern: '^[A-Za-z0-9_-]+$' }, { type: 'null' }],
     },
-    total: { type: 'integer', minimum: 0 },
+    total: { 'x-money': 'none', type: 'integer', minimum: 0 },
   },
   required: ['items', 'limit', 'total'],
 } as const;
@@ -1554,6 +1718,7 @@ const shipmentInputSchema = {
       description: 'The page to follow the parcel on, https.',
     },
     cost: {
+      'x-money': 'shop',
       type: ['number', 'null'],
       minimum: 0,
       maximum: 99999999.99,
@@ -1566,17 +1731,16 @@ const shipmentInputSchema = {
   },
 } as const;
 
-// the parcels of a manual order with the step to shipped; none: one parcel, nothing known of it
+// the parcels of the send by hand of a manual order; none: one parcel, nothing known of it
 const shipmentsInputSchema = {
   type: 'array',
   minItems: 1,
   maxItems: 20,
   items: shipmentInputSchema,
   description:
-    'The parcels of a manual order with the step to shipped (an order of a carrier of the delivery ' +
-    'provider is sent with the parcels the app made for it, PARCELS_REQUIRED without them; a pickup ' +
-    'has none, SHIPMENT_NOT_ALLOWED). None: one parcel of every unit, nothing known of it. Several: ' +
-    'each with its boxes.',
+    'The parcels of the send by hand of a manual order (an order of a carrier of the delivery ' +
+    'provider goes in the parcels the app makes for it, a pickup has none: SHIPMENT_NOT_ALLOWED). ' +
+    'None: one parcel of every unit, nothing known of it. Several: each with its boxes.',
 } as const;
 
 // the boxes of the parcels of an order of a carrier: the box of the draft and of the answers
@@ -1643,6 +1807,7 @@ const ordersCarriersResponseSchema = {
           label: { type: ['string', 'null'], description: 'The name of the carrier.' },
           days: { type: ['string', 'null'], description: 'How long the carrier takes ("1-3").' },
           price: {
+            'x-money': 'carrierQuote',
             type: 'number',
             description:
               'What the provider counts for the parcel now: the cost of the shop, not what the ' +
@@ -1761,19 +1926,21 @@ const deliveredAtSchema = {
   type: 'string',
   format: 'date-time',
   description:
-    'With the step to delivered: the moment the carrier delivered the order (a pickup: it was ' +
-    'collected), when the admin marks it later; not before the order was sent (a pickup: paid) and ' +
-    'never of the future (ORDER_DELIVERED_AT_INVALID). Now when none is given. The period of ' +
-    'withdrawal counts from it. Not allowed with another step (DELIVERED_AT_NOT_ALLOWED).',
+    'With the step to delivered: the moment the buyer collected the pickup, when the admin marks ' +
+    'it later; not before the payment and never of the future (ORDER_DELIVERED_AT_INVALID). Now ' +
+    'when none is given. The period of withdrawal counts from it. Not allowed with another step ' +
+    '(DELIVERED_AT_NOT_ALLOWED).',
 } as const;
 
-const keepShippingCostSchema = {
-  type: 'boolean',
+// the status the page saw the order in: the step goes only from it
+const statusSeenSchema = {
+  type: 'string',
+  enum: ['pending', 'unconfirmed', 'waiting', 'paid', 'shipped', 'delivered', 'cancelled'],
   description:
-    'With the step back to paid of a manual order that was shipped: true keeps the cost of the ' +
-    'send as owed (the carrier was used), false makes it 0 (the shipping was a mistake: a line of ' +
-    'the money journal corrects the cost it had to nothing, the admin log keeps it). Needed ' +
-    'then (KEEP_SHIPPING_COST_REQUIRED), not allowed otherwise (KEEP_SHIPPING_COST_NOT_ALLOWED).',
+    'The status the page saw the order in before the step. An order in another status now is ' +
+    'ORDER_STATUS_CHANGED with details { orderId, status } (the status now), checked before any ' +
+    'other refusal of the step, and nothing changes: another admin moved the order meanwhile, ' +
+    'the page reloads it.',
 } as const;
 
 // one step for many orders
@@ -1793,11 +1960,10 @@ const ordersBulkStatusBodySchema = {
         additionalProperties: false,
         properties: {
           orderId: { type: 'integer', minimum: 1, maximum: MAX_ID },
-          shipments: shipmentsInputSchema,
-          keepShippingCost: keepShippingCostSchema,
+          from: statusSeenSchema,
           deliveredAt: deliveredAtSchema,
         },
-        required: ['orderId'],
+        required: ['orderId', 'from'],
       },
     },
   },
@@ -1830,11 +1996,10 @@ const ordersBulkStatusResponseSchema = {
             description:
               'Without ok: why the order did not take the step, the code PATCH ' +
               '/api/orders/{orderId}/status would answer (ORDER_NOT_FOUND, ' +
-              'ORDER_STATUS_TRANSITION_INVALID, ORDER_HAS_OPEN_REFUSAL, ORDER_ON_HOLD with ' +
-              'details.holds, ORDER_STATUS_CHANGED, RESOURCE_BUSY, ' +
-              'SHIPMENT_NOT_ALLOWED, SHIPMENT_CARRIER_REQUIRED, ' +
-              'SHIPMENT_CARRIER_INVALID, SHIPMENT_NUMBER_INVALID, KEEP_SHIPPING_COST_REQUIRED, ' +
-              'KEEP_SHIPPING_COST_NOT_ALLOWED, DELIVERED_AT_NOT_ALLOWED, ORDER_DELIVERED_AT_INVALID).',
+              'ORDER_STATUS_FOLLOWS_PARCELS, ORDER_STATUS_TRANSITION_INVALID, ' +
+              'ORDER_HAS_OPEN_REFUSAL, ORDER_ON_HOLD with details.holds, ORDER_STATUS_CHANGED with ' +
+              'details { orderId, status }, RESOURCE_BUSY, DELIVERED_AT_NOT_ALLOWED, ' +
+              'ORDER_DELIVERED_AT_INVALID).',
           },
           details: { type: 'object', additionalProperties: true },
         },
@@ -1854,15 +2019,78 @@ const ordersUpdateStatusBodySchema = {
       type: 'string',
       enum: ['paid', 'shipped', 'delivered'],
       description:
-        'The steps go on from paid to shipped (a pickup: ready to be collected) and to delivered ' +
-        '(collected), and one step back: delivered to shipped, shipped to paid. A cancel is a ' +
-        'statement of return: POST /api/returns with the reason shop_cancel or refused.',
+        'The steps of a pickup go on from paid to shipped (ready to be collected) and to delivered ' +
+        '(collected), and one step back: delivered to shipped, shipped to paid. An order sent by ' +
+        'parcels follows them (ORDER_STATUS_FOLLOWS_PARCELS). A cancel is a statement of return: ' +
+        'POST /api/returns with the reason shop_cancel or refused.',
     },
-    shipments: shipmentsInputSchema,
-    keepShippingCost: keepShippingCostSchema,
+    from: statusSeenSchema,
     deliveredAt: deliveredAtSchema,
   },
-  required: ['status'],
+  required: ['status', 'from'],
+} as const;
+
+// the send by hand of a paid manual order: its parcels
+const ordersSendBodySchema = {
+  $id: 'ordersSendBodySchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    shipments: shipmentsInputSchema,
+  },
+} as const;
+
+// a step of a parcel to the buyer an admin takes
+const ordersParcelStateBodySchema = {
+  $id: 'ordersParcelStateBodySchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    from: {
+      type: 'string',
+      enum: [
+        'created',
+        'void_pending',
+        'voided',
+        'sent',
+        'delivered',
+        'returning',
+        'returned',
+        'lost',
+      ],
+      description:
+        'The state the page saw the parcel in before the step. A parcel in another state now is ' +
+        'PARCEL_STATE_CHANGED with details { shipmentId, state } (the state now), checked before ' +
+        'any other refusal of the step, and nothing changes: another admin or the carrier moved ' +
+        'it meanwhile, the page reloads the order.',
+    },
+    state: {
+      type: 'string',
+      enum: ['sent', 'delivered', 'returning', 'returned', 'lost'],
+      description:
+        'delivered: a parcel on its way (sent) reached the buyer, as the admin knows it (a send by ' +
+        'hand, a parcel of a carrier that says nothing more of it); sent: a parcel of the delivery ' +
+        'provider only made (created) that the carrier took and says nothing of, at the moment of ' +
+        'the database (not while something holds the order: ORDER_ON_HOLD), or a delivery the ' +
+        'admin marked that was a mistake; returned, lost: a parcel of the delivery provider on its ' +
+        'way back (returning) the carrier says nothing more of is back at the shop, or lost; ' +
+        'returning: such an end the admin marked by mistake goes back to its way back, while no ' +
+        'statement has a result on its units (PARCEL_STATEMENT_SETTLED). The ' +
+        'order follows its parcels: shipped once the first is gone, delivered once every parcel ' +
+        'is, shipped again once one is on its way again.',
+    },
+    deliveredAt: {
+      type: 'string',
+      format: 'date-time',
+      description:
+        'With the step to delivered: the moment the parcel reached the buyer, when the admin marks ' +
+        'it later; not before its send and never of the future (PARCEL_DELIVERED_AT_INVALID). Now ' +
+        'when none is given. The order is delivered at the latest delivery of its parcels, and the ' +
+        'period of withdrawal counts from it. Not allowed with the step to sent ' +
+        '(DELIVERED_AT_NOT_ALLOWED).',
+    },
+  },
+  required: ['from', 'state'],
 } as const;
 
 const ordersShipmentParamsSchema = {
@@ -1883,6 +2111,7 @@ const ordersCarrierMoneyBodySchema = {
   required: ['amount', 'method', 'note', 'at'],
   properties: {
     amount: {
+      'x-money': 'shop',
       type: 'number',
       exclusiveMinimum: 0,
       maximum: 99_999_999.99,
@@ -1926,6 +2155,7 @@ const ordersShipmentUpdateBodySchema = {
       description: 'The page to follow the parcel on, https.',
     },
     cost: {
+      'x-money': 'shop',
       type: ['number', 'null'],
       minimum: 0,
       maximum: 99999999.99,
@@ -2046,7 +2276,7 @@ const ordersReturnProofBodySchema = {
       pattern: '^https://[^\\s]+$',
       description: 'A link to follow the parcel (https).',
     },
-    buyerPaid: buyerPaidField,
+    buyerPaid: { ...buyerPaidField, 'x-money': 'buyer' },
     items: {
       type: 'array',
       minItems: 1,
@@ -2130,7 +2360,145 @@ const ordersHoldDecisionBodySchema = {
   },
 } as const;
 
+const ordersMoneyLineParamsSchema = {
+  $id: 'ordersMoneyLineParamsSchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    orderId: idPathParam('the order'),
+    moneyLogId: idPathParam('the line money.received of a send of the order'),
+  },
+  required: ['orderId', 'moneyLogId'],
+} as const;
+
+const ordersCarrierMoneyCorrectionBodySchema = {
+  $id: 'ordersCarrierMoneyCorrectionBodySchema',
+  type: 'object',
+  additionalProperties: false,
+  required: ['amount', 'note'],
+  properties: {
+    amount: {
+      'x-money': 'shop',
+      type: 'number',
+      minimum: 0,
+      maximum: 99_999_999.99,
+      multipleOf: MONEY_STEP,
+      description:
+        'What the carrier really paid, to the smallest unit of the currency (0: nothing).',
+    },
+    note: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 500,
+      description: 'Why the sum written was wrong: for the shop.',
+    },
+  },
+} as const;
+
+// the mails of the buyer that did not arrive, kept on an order or a statement (decision 8 of the
+// final check, src/services/email/buyerMails.ts)
+const bouncedMailProperties = {
+  mail: {
+    type: 'string',
+    description:
+      'The kind of the mail (the name of its template: orderPaid, returnRefunded, ' +
+      'orderNotice.pickup_ready, ...).',
+  },
+  at: { type: 'string', format: 'date-time', description: 'When the provider reported it.' },
+  reason: {
+    type: ['string', 'null'],
+    description:
+      'The text of the provider or of the receiving server about why, without the address (a ' +
+      'bounce: the answer of the mailbox; a drop: why the provider did not send it); null when it ' +
+      'gave none.',
+  },
+} as const;
+
+const bouncedMailsSchema = {
+  $id: 'bouncedMailsSchema',
+  type: 'array',
+  description:
+    'Admin and root: the mails of the buyer whose bounce is watched (the money, the documents, the ' +
+    'statements, a pickup) that the provider took and the mailbox gave back for good, one a kind, ' +
+    'the latest; the alert buyer_mails_bounced counts them. Forgotten when the next mail of the ' +
+    'kind arrives, when the email changes, and when an admin reached the buyer another way (DELETE ' +
+    '/api/orders/{orderId}/bounced-mails). Empty when every mail arrived.',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    properties: bouncedMailProperties,
+    required: ['mail', 'at', 'reason'],
+  },
+} as const;
+
+const ordersBouncedMailsQuerySchema = {
+  $id: 'ordersBouncedMailsQuerySchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    orderId: {
+      type: 'integer',
+      minimum: 1,
+      maximum: 2147483647,
+      description: 'Only the mails of this order and of its statements.',
+    },
+    from: {
+      type: 'string',
+      format: 'date-time',
+      description: 'Only the mails reported since this time.',
+    },
+    page: {
+      type: 'integer',
+      minimum: 1,
+      maximum: 100_000,
+      default: 1,
+      description: 'The page, from 1.',
+    },
+    limit: {
+      type: 'integer',
+      minimum: 1,
+      maximum: 100,
+      default: 20,
+      description: 'The mails a page, at most 100.',
+    },
+  },
+} as const;
+
+const ordersBouncedMailsResponseSchema = {
+  $id: 'ordersBouncedMailsResponseSchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    items: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          orderId: {
+            type: 'integer',
+            description: 'The order the mail is about, or of its statement.',
+          },
+          returnId: {
+            type: ['integer', 'null'],
+            description: 'The statement the mail is about; null for a mail of the order.',
+          },
+          ...bouncedMailProperties,
+        },
+        required: ['orderId', 'returnId', 'mail', 'at', 'reason'],
+      },
+    },
+    total: { 'x-money': 'none', type: 'integer', description: 'The mails of the filter.' },
+    page: { type: 'integer' },
+    limit: { type: 'integer' },
+  },
+  required: ['items', 'total', 'page', 'limit'],
+} as const;
+
 export const ordersDtoSchemas = [
+  bouncedMailsSchema,
+  ordersBouncedMailsQuerySchema,
+  ordersBouncedMailsResponseSchema,
   ordersWithdrawBodySchema,
   ordersReturnProofParamsSchema,
   ordersReturnProofBodySchema,
@@ -2156,9 +2524,13 @@ export const ordersDtoSchemas = [
   ordersBulkStatusBodySchema,
   ordersBulkStatusResponseSchema,
   ordersUpdateStatusBodySchema,
+  ordersSendBodySchema,
+  ordersParcelStateBodySchema,
   ordersShipmentParamsSchema,
   ordersShipmentUpdateBodySchema,
   ordersCarrierMoneyBodySchema,
+  ordersMoneyLineParamsSchema,
+  ordersCarrierMoneyCorrectionBodySchema,
   ordersDeliveryUpdateBodySchema,
   ordersUpdateStatusResponseSchema,
   ordersListResponseSchema,

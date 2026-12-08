@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/glob
 
 import env from '@config/env.js';
 import { setAdminContext } from '@db/dbContext.service.js';
+import { siteDomain } from '@helpers/siteDomain.js';
 import { withdrawalCodeOf } from '@helpers/withdrawalCode.js';
 
 import { accessCookie } from '../../../helpers/actors.js';
@@ -20,7 +21,14 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { watchMail } from '../../../helpers/mail.js';
-import { placeOrderOf } from '../../../helpers/orders.js';
+import {
+  TEST_ENVIRONMENT,
+  WEBHOOK_URL,
+  nowSeconds,
+  requestOf,
+} from '../../../helpers/newsletterWebhook.js';
+import { signOrdersWebhook } from '../../../helpers/newsletterWebhookKey.js';
+import { deliverOrder, placeOrderOf } from '../../../helpers/orders.js';
 import { moveClock, placePaidOrderOf } from '../../../helpers/payments.js';
 import { refundsOf, withStripeOutOfReach } from '../../../helpers/stripe.js';
 import { journalsOf, stepOf } from '../../../helpers/returnLog.js';
@@ -105,11 +113,7 @@ async function order(quantity: number, stage: 'paid' | 'shipped' = 'paid', user:
   return { product, orderId, paymentId };
 }
 
-const delivered = (orderId: number) =>
-  asAdmin(
-    (tx) =>
-      tx.$executeRaw`update cartlify.orders set status = 'delivered' where id = ${orderId}::int`,
-  );
+const delivered = (orderId: number) => deliverOrder(orderId);
 
 // the statements of an order with the parcel the goods go back to the shop in, as the buyer told it
 const statementsOf = (orderId: number) =>
@@ -219,7 +223,8 @@ describe('POST /api/withdrawals with the code of the order', () => {
     const res = await form(filled(orderId, { code: withdrawalCodeOf(orderId) }));
 
     expect(res.statusCode).toBe(201);
-    expect(mails.filter((mail) => mail.to.includes(owner.email))).toHaveLength(0);
+    // the account is told of the statement once, in its own language (the form came from another address)
+    expect(mails.filter((mail) => mail.to.includes(owner.email))).toHaveLength(1);
     const own = mails.filter((mail) => mail.to.includes(FORM_EMAIL));
     expect(own.map((mail) => mail.subject)).toEqual(
       expect.arrayContaining([
@@ -255,8 +260,10 @@ describe('POST /api/withdrawals with the code of the order', () => {
     expect((await stockOf(product)).stock).toBe(before.stock + 2);
     expect(await refundsOf(paymentId)).toEqual([expect.objectContaining({ amount: 2000 })]);
 
-    // the notice, then the money: both to the email of the form, none to the account
-    expect(mails.filter((mail) => mail.to.includes(buyer.email))).toHaveLength(0);
+    // the notice, then the money: both to the email of the form; the account gets the notice only
+    const toAccount = mails.filter((mail) => mail.to.includes(buyer.email));
+    expect(toAccount).toHaveLength(1);
+    expect(toAccount[0]!.subject).toContain('Withdrawal from order');
     const own = mails.filter((mail) => mail.to.includes(FORM_EMAIL));
     expect(own).toHaveLength(2);
     const notice = own.find((mail) => mail.subject.includes('Withdrawal from order'))!;
@@ -492,7 +499,7 @@ describe('POST /api/withdrawals by hand, which anybody who knows the order and i
     expect(await statementsOf(orderId)).toHaveLength(1);
   });
 
-  it('tells the account of the order too, in a mail that names no goods, so the buyer knows of a statement they did not make', async () => {
+  it('tells the account of the order too, in a mail that names the units stated, so the buyer knows of a statement they did not make', async () => {
     const { orderId } = await order(1);
     const mails = watchMail();
 
@@ -506,11 +513,76 @@ describe('POST /api/withdrawals by hand, which anybody who knows the order and i
 
     for (const mail of [toForm[0]!, toOwner[0]!]) {
       expect(mail.text).toContain('If you did not make this statement, write to us.');
-      // no line of the goods: the order is not told to whoever sends the form
-      expect(mail.text).not.toMatch(/^- .* x \d+/m);
-      expect(mail.html).not.toContain('>Qty<');
+      // what was stated (Directive 2011/83/EU, art. 11a): the units the form showed and the person chose
+      expect(mail.text).toMatch(/^- .* x 1$/m);
     }
     expect(toOwner[0]!.text.startsWith('Hi Anna Koval,')).toBe(true);
+  });
+
+  // the confirmation is owed to the person who made the statement (item 8 of the last round of the
+  // logic): only the mail to the contact of the statement names the statement, so the copy that
+  // reached the account of the order takes no bounce of the contact off, whatever came first
+  it('watches the bounce of the mail to the person of the statement only, not of the copy to the account', async () => {
+    const { orderId } = await order(1);
+    const mails = watchMail();
+
+    const res = await form(filled(orderId, { recipientName: 'Anna Koval' }));
+
+    expect(res.statusCode).toBe(201);
+    const [statement] = await statementsOf(orderId);
+    const returnId = statement!.id;
+    const tagsTo = (to: string) => mails.find((mail) => mail.to.includes(to))?.tags;
+    expect(tagsTo(FORM_EMAIL)).toEqual({
+      mail: 'returnReceived',
+      returnId: String(returnId),
+      environment: TEST_ENVIRONMENT,
+    });
+    expect(tagsTo(buyer.email)).toEqual({ mail: 'returnReceived', environment: TEST_ENVIRONMENT });
+
+    const event = (email: string, name: string, tags: Record<string, string>, ago = 0) => ({
+      email,
+      timestamp: nowSeconds(ago),
+      event: name,
+      sg_event_id: `${name}${returnId}${email.length}${ago}`,
+      ...(name === 'bounce' ? { type: 'bounce', status: '5.1.1', reason: '550 User unknown' } : {}),
+      ...tags,
+    });
+    const webhook = (events: unknown[]) =>
+      app.inject({
+        method: 'POST',
+        url: WEBHOOK_URL,
+        ...requestOf(events, { signWith: signOrdersWebhook }),
+      });
+    const toOwner = tagsTo(buyer.email)!;
+    const toContact = tagsTo(FORM_EMAIL)!;
+    await webhook([event(buyer.email, 'delivered', toOwner, -60)]);
+    await webhook([event(FORM_EMAIL, 'bounce', toContact, -30)]);
+    await webhook([event(buyer.email, 'delivered', toOwner)]);
+
+    const row = await asAdmin((tx) =>
+      tx.orderReturn.findUniqueOrThrow({ where: { id: returnId }, select: { bouncedMails: true } }),
+    );
+    expect(row.bouncedMails).toEqual([expect.objectContaining({ mail: 'returnReceived' })]);
+  });
+
+  // the code is in every mail of the order, so a mail sent on or a box shared gives it: a statement
+  // with the code from another address is told to the account as well
+  it('tells the account of the order of a statement with the code from another address', async () => {
+    const { orderId } = await order(1);
+    const mails = watchMail();
+
+    const res = await form(
+      filled(orderId, { code: withdrawalCodeOf(orderId), items: await oneUnit(orderId) }),
+    );
+
+    expect(res.statusCode).toBe(201);
+    const notice = (to: string) =>
+      mails.filter(
+        (mail) => mail.to.includes(to) && mail.subject.includes('Withdrawal from order'),
+      );
+    expect(notice(FORM_EMAIL)).toHaveLength(1);
+    expect(notice(buyer.email)).toHaveLength(1);
+    expect(mails.filter((mail) => mail.to.includes(buyer.email))).toHaveLength(1);
   });
 
   it('mails one address once when the form gives the address of the account', async () => {
@@ -727,6 +799,85 @@ describe('POST /api/returns/:returnId/accept', () => {
     expect(notManual.json()).toMatchObject({ errorCode: 'RETURN_NOT_MANUAL' });
     expect(missing.statusCode).toBe(404);
   });
+
+  // the goods of an order not sent are on the shelf: they come back with the acceptance, and the
+  // money goes back right after (decision 3 of the check of the logic)
+  it('takes the goods of an order not sent back at once and gives the money back', async () => {
+    const admin = await createUser({ role: 'ADMIN' });
+    userIds.push(admin.id);
+    const { product, orderId, paymentId } = await order(2);
+    expect((await form(filled(orderId))).statusCode).toBe(201);
+    const [manual] = await statementsOf(orderId);
+    const before = await stockOf(product);
+
+    const res = await accept(manual!.id, admin);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      order: { status: 'cancelled' },
+      items: [expect.objectContaining({ quantity: 2, goods: 'to_stock', money: 'refunded' })],
+    });
+    expect((await stockOf(product)).stock).toBe(before.stock + 2);
+    expect(await refundsOf(paymentId)).toEqual([expect.objectContaining({ amount: 2000 })]);
+  });
+
+  // an admin without the right of the money accepts it and the goods come back, the money waits
+  // for root or an admin with the right (CLAUDE.md, the right of the money, 3)
+  it('takes the goods of an order not sent back for an admin without the right, the money waiting', async () => {
+    const clerk = await createUser({ role: 'ADMIN', money: false });
+    const admin = await createUser({ role: 'ADMIN' });
+    userIds.push(clerk.id, admin.id);
+    const { product, orderId, paymentId } = await order(2);
+    expect((await form(filled(orderId))).statusCode).toBe(201);
+    const [manual] = await statementsOf(orderId);
+    const before = await stockOf(product);
+
+    const res = await accept(manual!.id, clerk);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      items: [expect.objectContaining({ quantity: 2, goods: 'to_stock', money: 'not_refunded' })],
+    });
+    expect((await stockOf(product)).stock).toBe(before.stock + 2);
+    expect(await refundsOf(paymentId)).toEqual([]);
+
+    const refund = await app.inject({
+      method: 'POST',
+      url: `/api/returns/${manual!.id}/refund`,
+      headers: withCsrf(csrf, accessCookie(admin)),
+      payload: {},
+    });
+    expect(refund.statusCode).toBe(200);
+    expect(await refundsOf(paymentId)).toEqual([expect.objectContaining({ amount: 2000 })]);
+  });
+
+  // the person of the form learns the statement is accepted and has 14 days from then to send the
+  // goods (decision 4 of the check of the logic): the form has no page of the parcel, so they write
+  // the carrier and the number to the shop
+  it('mails the person of the form that it is accepted, with 14 days from the acceptance to send the goods', async () => {
+    const admin = await createUser({ role: 'ADMIN' });
+    userIds.push(admin.id);
+    const { orderId } = await order(1, 'shipped');
+    expect((await form(filled(orderId))).statusCode).toBe(201);
+    const [manual] = await statementsOf(orderId);
+    const mails = watchMail();
+
+    const res = await accept(manual!.id, admin);
+
+    expect(res.statusCode).toBe(200);
+    const sendBy = new Intl.DateTimeFormat('en-GB', {
+      dateStyle: 'long',
+      timeZone: env.SHOP_TIME_ZONE,
+    }).format(new Date(Date.parse(res.json().acceptedAt as string) + 14 * 86_400_000));
+    const sent = mails.filter((mail) => mail.to.includes(FORM_EMAIL));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.subject).toContain('accepted');
+    expect(sent[0]!.text).toContain('Please send the goods back to us.');
+    expect(sent[0]!.text).toContain(`Send them back by ${sendBy}.`);
+    expect(sent[0]!.text).toContain('write to us with the carrier and the number of the parcel');
+    expect(sent[0]!.text).not.toContain('/withdrawal?return=');
+    expect(mails.filter((mail) => mail.to.includes(buyer.email))).toEqual([]);
+  });
 });
 
 describe('POST /api/withdrawals when the database is busy', () => {
@@ -911,6 +1062,28 @@ describe('POST /api/withdrawals for an order of a deleted account', () => {
     expect(await refundsOf(paymentId)).toEqual([expect.objectContaining({ amount: 1000 })]);
     expect(mails.filter((mail) => mail.to.includes(FORM_EMAIL))).toHaveLength(2);
     expect(mails.every((mail) => !mail.to.some((to) => to.startsWith('deleted+')))).toBe(true);
+  });
+
+  // an address of the shape a deleted account is left with leads nowhere (it is on the domain of the
+  // site): a statement that names it gets no mail at it, whoever wrote it (the same rule as the mails
+  // of its money, fable-final-2 F16)
+  it('mails nothing to an address of a deleted account a statement names', async () => {
+    const admin = await createUser({ role: 'ADMIN' });
+    userIds.push(admin.id);
+    const { orderId } = await order(1, 'shipped');
+    const nowhere = `deleted+2000000000@${siteDomain}`;
+    const mails = watchMail();
+
+    const res = await form(filled(orderId, { email: nowhere }));
+    const [manual] = await statementsOf(orderId);
+    const accepted = await app.inject({
+      method: 'POST',
+      url: `/api/returns/${manual!.id}/accept`,
+      headers: withCsrf(csrf, accessCookie(admin)),
+    });
+
+    expect([res.statusCode, accepted.statusCode]).toEqual([201, 200]);
+    expect(mails.filter((mail) => mail.to.includes(nowhere))).toEqual([]);
   });
 });
 

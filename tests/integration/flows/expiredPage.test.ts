@@ -12,7 +12,7 @@ import { startApp, stopApp } from '../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../helpers/csrf.js';
 import { closeSessions, createProduct, createUser, stockOf } from '../../helpers/factories.js';
 import { watchMail } from '../../helpers/mail.js';
-import { placeOrder } from '../../helpers/orders.js';
+import { placeOrder, seenItemsTotal } from '../../helpers/orders.js';
 import { moveClock, openPaymentPage, orderStateOf, payPage } from '../../helpers/payments.js';
 import {
   closeOpenSessions,
@@ -21,6 +21,7 @@ import {
   payCheckoutSession,
   stripeEvent,
 } from '../../helpers/stripe.js';
+import { giveMoneyRight } from '../../helpers/moneyManager.js';
 
 // a payment page that runs out, through the routes of orders and payments with Stripe (its mock,
 // or the test sandbox with service:stripe): the page closes, its event comes after the grace window and gives the reserved units
@@ -73,7 +74,11 @@ describe('a payment page that runs out', () => {
       method: 'POST',
       url: '/api/orders/current/confirm',
       headers: withCsrf(csrf, accessCookie(buyer)),
-      payload: { orderId, expectedDeliveryPrice: 0 },
+      payload: {
+        orderId,
+        expectedItemsTotal: await seenItemsTotal(app, buyer, orderId),
+        expectedDeliveryPrice: 0,
+      },
     });
     expect(confirmed.statusCode).toBe(200);
     expect(confirmed.json()).toMatchObject({ id: orderId, status: 'waiting' });
@@ -99,6 +104,8 @@ describe('a payment page paid while its event never came', () => {
     const product = await createProduct({ price: 20, stock: 4 });
     const buyer = await createUser();
     const admin = await createUser({ role: 'ADMIN' });
+    // the money of the shop is for an admin root allowed to handle the money (decision 21)
+    await giveMoneyRight((await createUser({ role: 'ROOT' })).id, admin.id);
     userIds.push(buyer.id, admin.id);
     const mails = watchMail();
     const orderId = await placeOrder(app, csrf, buyer, product, 'waiting', 3);

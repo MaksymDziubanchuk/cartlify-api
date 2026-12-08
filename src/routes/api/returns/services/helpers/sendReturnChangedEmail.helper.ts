@@ -1,12 +1,14 @@
 import { Prisma } from '@prisma/client';
 
 import { shopSettings } from '@config/shopSettings.js';
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
+import { isDeletedEmail } from '@helpers/deletedEmail.js';
 import { failureOf } from '@helpers/failureOf.js';
 import { mailLocaleOf } from '@helpers/locale.js';
 import { returnCodeOf } from '@helpers/returns.js';
 import { sendEmail } from '@routes/api/auth/services/helpers/sendEmail.helper.js';
+import { queueDutyMail, whileOwed } from '@services/email/mailDuty.js';
 import { buildReturnChangedTemplate } from '@services/email/templates/returns/returnChanged.template.js';
 
 import type { ReturnMailLogger } from './sendReturnByShopEmail.helper.js';
@@ -33,7 +35,7 @@ export async function manualStatementsTakenOf(
 
 // the statement as the mail tells it; read after the commit, as the system
 function loadReturn(returnId: number) {
-  return prisma.$transaction(async (tx) => {
+  return tx(async (tx) => {
     await setAdminContext(tx);
 
     const row = await tx.orderReturn.findUnique({
@@ -53,12 +55,19 @@ function loadReturn(returnId: number) {
 
 // mails the person of a statement of the form without the code that its units are handled in another
 // statement of the order (one of the buyer took them over): not who made it and not the units, the
-// person of the form may not be the buyer. The new statement is kept before this runs, so a mail
-// that fails is only logged
+// person of the form may not be the buyer. The new statement is kept before this runs; a mail that
+// fails is logged and tried again by the worker of the money (services/email/mailDuty.ts)
+// a mail owed: it stands in the queue of the mails tried again while it goes (whileOwed)
 export async function sendReturnChangedEmail(
   returnId: number,
   log: ReturnMailLogger,
 ): Promise<void> {
+  await whileOwed({ kind: 'return.changed', args: [returnId] }, () =>
+    sendReturnChangedEmailOnce(returnId, log),
+  );
+}
+
+async function sendReturnChangedEmailOnce(returnId: number, log: ReturnMailLogger): Promise<void> {
   try {
     const row = await loadReturn(returnId);
 
@@ -66,6 +75,8 @@ export async function sendReturnChangedEmail(
       log.warn({ returnId }, 'return mail skipped: the statement is gone');
       return;
     }
+    // the address of a deleted account leads nowhere: no mail
+    if (isDeletedEmail(row.contactEmail)) return;
 
     const { subject, text, html } = buildReturnChangedTemplate({
       appName: shopSettings().shopName,
@@ -81,12 +92,19 @@ export async function sendReturnChangedEmail(
     });
 
     await sendEmail({
+      mail: 'returnChanged',
+      about: { returnId },
       to: row.contactEmail,
       subject,
       text,
       html,
     });
   } catch (err) {
+    await queueDutyMail(
+      { kind: 'return.changed', args: [returnId] },
+      { entityType: 'other', entityId: null, returnId },
+      log,
+    );
     log.error({ ...failureOf(err), returnId }, 'return changed mail was not sent');
   }
 }

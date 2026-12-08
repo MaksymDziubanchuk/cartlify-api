@@ -5,6 +5,7 @@ import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { asAdmin } from '../../../helpers/db.js';
+import { afterAHeldWrite } from '../../../helpers/interleave.js';
 import {
   closeSessions,
   createCategory,
@@ -207,6 +208,41 @@ describe('POST /api/products/sales with a sale for each variant', () => {
     });
     expect(await salesOf([product.variantId])).toEqual([
       { id: product.variantId, salePrice: null },
+    ]);
+  });
+
+  // the variant was taken out of sale while the request waited for its row: it gets no sale
+  it('puts nothing on when a variant was taken out of sale while the request waited for it', async () => {
+    const product = await createProduct({ price: 20 });
+    const out = await createVariant(product.id, { price: 20 });
+
+    const res = await afterAHeldWrite(
+      async (db) => {
+        await db.as({ role: 'ADMIN', userId: admin.id });
+        await db.rows(
+          `update cartlify.product_variants set "deletedAt" = now() at time zone 'UTC'
+           where id = $1 returning id`,
+          out.id,
+        );
+      },
+      'product_variants',
+      () =>
+        postSales({
+          items: [
+            { variantId: product.variantId, sale: { percent: 10, endsAt: inMs(DAY) } },
+            { variantId: out.id, sale: { percent: 10, endsAt: inMs(DAY) } },
+          ],
+        }),
+    );
+
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({
+      errorCode: 'VARIANT_NOT_FOUND',
+      details: { variantIds: [out.id] },
+    });
+    expect(await salesOf([product.variantId, out.id])).toEqual([
+      { id: product.variantId, salePrice: null },
+      { id: out.id, salePrice: null },
     ]);
   });
 
@@ -538,5 +574,57 @@ describe('POST /api/products/sales for a category', () => {
 
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ errorCode: 'PRODUCT_SALE_ENDS_AT_INVALID' });
+  });
+});
+
+// a sale null takes the sales off, the way PATCH /api/products/:productId/sale does: a variant
+// without one stays as it is
+describe('POST /api/products/sales taking sales off', () => {
+  it('takes off the sale of each item and leaves a variant without one unchanged', async () => {
+    const onSale = await createProduct({ price: 20 });
+    const plain = await createProduct({ price: 30 });
+    await postSales({
+      items: [{ variantId: onSale.variantId, sale: { percent: 25, endsAt: inMs(DAY) } }],
+    });
+
+    const res = await postSales({
+      items: [
+        { variantId: onSale.variantId, sale: null },
+        { productId: plain.id, sale: null },
+      ],
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(
+      res.json().variants.map((v: { id: number; status: string }) => [v.id, v.status]),
+    ).toEqual([
+      [onSale.variantId, 'removed'],
+      [plain.variantId, 'unchanged'],
+    ]);
+    expect(await salesOf([onSale.variantId, plain.variantId])).toEqual([
+      { id: onSale.variantId, salePrice: null },
+      { id: plain.variantId, salePrice: null },
+    ]);
+    // the start and the removal of the sale; nothing for the variant that had none
+    expect(await linesOf([plain.variantId])).toEqual({ prices: 0, admin: 0 });
+  });
+
+  it('ends the sale of a category early for every variant of its catalog', async () => {
+    const category = await createCategory({ name: `Sale over ${uniqueTag()}` });
+    const one = await createProduct({ price: 40, categoryId: category.id });
+    const two = await createProduct({ price: 10, categoryId: category.id });
+    await postSales({ categoryId: category.id, sale: { percent: 10, endsAt: inMs(DAY) } });
+
+    const res = await postSales({ categoryId: category.id, sale: null });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().variants.map((v: { status: string }) => v.status)).toEqual([
+      'removed',
+      'removed',
+    ]);
+    expect(await salesOf([one.variantId, two.variantId])).toEqual([
+      { id: one.variantId, salePrice: null },
+      { id: two.variantId, salePrice: null },
+    ]);
   });
 });

@@ -143,7 +143,9 @@ const postRootLegalDocumentSchema = {
     '(a person said the address is not theirs, or an admin added it) is kept as hashes with ' +
     'no term until an admin removes a record, and the proof of the consent and the rows of ' +
     'the mails of a campaign are kept for `newsletterConsentDays` and ' +
-    '`newsletterRecipientsDays`, `taxDocumentsDays`. The terms carry neither. The database numbers the versions of each ' +
+    '`newsletterRecipientsDays`, `taxDocumentsDays`, `unverifiedAccountsDays` (an account never ' +
+    'confirmed), `blockedEmailsDays` (the hash of the address of a blocked account that was ' +
+    'deleted). The terms carry neither. The database numbers the versions of each ' +
     'kind and keeps the sha256 of the text; nobody changes or takes a version away, the next one ' +
     'replaces it. The text of the version an order is confirmed with goes to the buyer as a file ' +
     'of the mail of the payment, the copy of the contract: the terms and the contract together ' +
@@ -167,6 +169,8 @@ const postRootLegalDocumentSchema = {
           newsletterConsentDays: 3650,
           newsletterRecipientsDays: 365,
           taxDocumentsDays: 3650,
+          unverifiedAccountsDays: 30,
+          blockedEmailsDays: 1825,
         },
       },
     ],
@@ -186,7 +190,9 @@ const postRootLegalDocumentSchema = {
         '(LEGAL_DOCUMENT_FIELDS_UNEXPECTED, `details.fields`); a title and a text of other ' +
         'languages (LEGAL_DOCUMENT_LOCALES_MISMATCH, `details`: `title`, `content`); one without ' +
         'the language of the shop (TEXT_SHOP_LOCALE_REQUIRED), any before root sets one ' +
-        '(SHOP_LOCALE_NOT_SET).',
+        '(SHOP_LOCALE_NOT_SET); the tax documents kept fewer days than the bound of the law the ' +
+        'server is given, RETENTION_TAX_DOCUMENTS_MIN_DAYS (LEGAL_RETENTION_BELOW_MINIMUM, ' +
+        '`details`: `field`, `minimum`).',
       $ref: 'errorResponseSchema#',
     },
     500: {

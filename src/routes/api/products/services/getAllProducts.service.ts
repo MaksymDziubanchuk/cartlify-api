@@ -1,4 +1,4 @@
-import { prisma } from '@db/client.js';
+import { tx } from '@db/client.js';
 import { setShopDayContext, setUserContext } from '@db/dbContext.service.js';
 import { resolveCharacteristicFilter } from '@helpers/characteristicFilter.js';
 
@@ -25,7 +25,7 @@ export async function findAll(dto: ReadProductsDto): Promise<ProductsResponseDto
   const q = normalizeFindAllProductsInput(dto);
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await tx(async (tx) => {
       // an admin reads the cost of the latest delivery of each variant: admins alone read batches
       if (q.view === 'admin') {
         await setUserContext(tx, { userId: dto.actorId!, role: dto.actorRole });

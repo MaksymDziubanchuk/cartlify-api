@@ -18,6 +18,9 @@ export type SendNewsletterEmailInput = {
   headers?: Record<string, string>;
   // what comes back with every event of the webhook for this mail (the campaign and the recipient)
   tags?: Record<string, string>;
+  // the mail goes also to an address on the list of bounces of the stream: only the confirmation of
+  // the form, which the person has just asked for (src/providers/mail/types.ts, reachBounced)
+  reachBounced?: boolean;
 };
 
 // a header the stream never sets: there is no Reply-To, the answers go to an address that drops them
@@ -82,5 +85,6 @@ export async function sendNewsletterEmail(
     category: NEWSLETTER_CATEGORY,
     ...(Object.keys(headers).length ? { headers } : {}),
     ...(Object.keys(input.tags ?? {}).length ? { tags: input.tags! } : {}),
+    ...(input.reachBounced ? { reachBounced: true } : {}),
   });
 }

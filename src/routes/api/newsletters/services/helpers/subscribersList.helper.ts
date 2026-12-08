@@ -44,6 +44,7 @@ export type SubscriberRow = {
   endedAt: Date | null;
   endReason:
     | 'unsubscribed'
+    | 'email_changed'
     | 'account_deleted'
     | 'removed_by_admin'
     | 'expired'

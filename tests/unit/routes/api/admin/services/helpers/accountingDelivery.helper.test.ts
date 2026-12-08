@@ -21,8 +21,10 @@ const dec = (value: string) => new Prisma.Decimal(value);
 const columns = (patch: Partial<DeliveryColumns> = {}): DeliveryColumns => ({
   paid_orders: 9n,
   paid_revenue: dec('45.00'),
+  paid_tax: dec('0'),
   refunded_orders: 1n,
   refunded_revenue: dec('5.00'),
+  refunded_tax: dec('0'),
   sends: 10n,
   ship_cost: dec('36.50'),
   sends_without_cost: 2n,
@@ -30,6 +32,7 @@ const columns = (patch: Partial<DeliveryColumns> = {}): DeliveryColumns => ({
   return_ship_cost: dec('4.50'),
   return_sends_without_cost: 0n,
   return_ship_deducted: dec('0'),
+  return_ship_deducted_tax: dec('0'),
   return_ship_reimbursed: dec('0'),
   ship_corrections: dec('0'),
   ...patch,
@@ -40,10 +43,17 @@ describe('deliveryMoneyOf', () => {
   // result, and so do the sends and the parcels back
   it('gives the income, the refunds apart, the cost of the sends and the parcels back and the result', () => {
     expect(deliveryMoneyOf(columns())).toEqual({
-      income: { orders: 9, revenue: 45 },
-      refunded: { orders: 1, revenue: 5 },
+      income: { orders: 9, revenue: 45, tax: 0 },
+      refunded: { orders: 1, revenue: 5, tax: 0 },
       shipping: { sends: 10, cost: 36.5, withoutCost: 2 },
-      returnShipping: { sends: 1, cost: 4.5, withoutCost: 0, deducted: 0, reimbursed: 0 },
+      returnShipping: {
+        sends: 1,
+        cost: 4.5,
+        withoutCost: 0,
+        deducted: 0,
+        deductedTax: 0,
+        reimbursed: 0,
+      },
       corrections: 0,
       // 45 - 5 - 36.5 - 4.5
       result: -1,
@@ -72,6 +82,7 @@ describe('deliveryMoneyOf', () => {
       cost: 4.5,
       withoutCost: 0,
       deducted: 6,
+      deductedTax: 0,
       reimbursed: 2.5,
     });
     // 45 - 5 - 36.5 - 4.5 + 6 - 2.5
@@ -92,6 +103,7 @@ describe('deliveryMoneyOf', () => {
       cost: 9,
       withoutCost: 2,
       deducted: 0,
+      deductedTax: 0,
       reimbursed: 0,
     });
     expect(out.result).toBe(-5.5);
@@ -126,14 +138,22 @@ describe('deliveryMoneyOf', () => {
           return_ship_cost: '0',
           return_sends_without_cost: 0n,
           return_ship_deducted: '0',
+          return_ship_deducted_tax: '0',
           return_ship_reimbursed: 0,
         }),
       ),
     ).toEqual({
-      income: { orders: 2, revenue: 10.01 },
-      refunded: { orders: 0, revenue: 0 },
+      income: { orders: 2, revenue: 10.01, tax: 0 },
+      refunded: { orders: 0, revenue: 0, tax: 0 },
       shipping: { sends: 3, cost: 1, withoutCost: 0 },
-      returnShipping: { sends: 0, cost: 0, withoutCost: 0, deducted: 0, reimbursed: 0 },
+      returnShipping: {
+        sends: 0,
+        cost: 0,
+        withoutCost: 0,
+        deducted: 0,
+        deductedTax: 0,
+        reimbursed: 0,
+      },
       corrections: 0,
       result: 9.01,
     });
@@ -155,15 +175,23 @@ describe('deliveryMoneyOf', () => {
           return_ship_cost: zero,
           return_sends_without_cost: 0n,
           return_ship_deducted: zero,
+          return_ship_deducted_tax: zero,
           return_ship_reimbursed: zero,
           ship_corrections: zero,
         }),
       ),
     ).toEqual({
-      income: { orders: 0, revenue: 0 },
-      refunded: { orders: 0, revenue: 0 },
+      income: { orders: 0, revenue: 0, tax: 0 },
+      refunded: { orders: 0, revenue: 0, tax: 0 },
       shipping: { sends: 0, cost: 0, withoutCost: 0 },
-      returnShipping: { sends: 0, cost: 0, withoutCost: 0, deducted: 0, reimbursed: 0 },
+      returnShipping: {
+        sends: 0,
+        cost: 0,
+        withoutCost: 0,
+        deducted: 0,
+        deductedTax: 0,
+        reimbursed: 0,
+      },
       corrections: 0,
       result: 0,
     });
@@ -182,9 +210,16 @@ describe('summaryOf', () => {
       }),
     ).toEqual({
       // the delivery less what went back with the returns: 45 - 5
-      income: { items: 100, delivery: 40, total: 140 },
+      income: { items: 100, delivery: 40, total: 140, afterFees: null },
       // the sends to the buyers and the parcels back are the one expense of the carriers: 36.5 + 4.5
-      expenses: { costOfGoods: 60, writeOffs: 4, shipping: 41, otherRefunds: null, total: 105 },
+      expenses: {
+        costOfGoods: 60,
+        writeOffs: 4,
+        shipping: 41,
+        otherRefunds: null,
+        paymentFees: null,
+        total: 105,
+      },
       margin: { items: 40, delivery: -1, total: 35 },
     });
   });
@@ -199,13 +234,14 @@ describe('summaryOf', () => {
     });
 
     // 45 - 5 + 6
-    expect(out.income).toEqual({ items: 100, delivery: 46, total: 146 });
+    expect(out.income).toEqual({ items: 100, delivery: 46, total: 146, afterFees: null });
     // 36.5 + 4.5 + 2.5
     expect(out.expenses).toEqual({
       costOfGoods: 60,
       writeOffs: 4,
       shipping: 43.5,
       otherRefunds: null,
+      paymentFees: null,
       total: 107.5,
     });
     expect(out.margin).toEqual({ items: 40, delivery: 2.5, total: 38.5 });
@@ -221,12 +257,13 @@ describe('summaryOf', () => {
         payments: null,
       }),
     ).toEqual({
-      income: { items: 10.1, delivery: null, total: 10.1 },
+      income: { items: 10.1, delivery: null, total: 10.1, afterFees: null },
       expenses: {
         costOfGoods: 3.05,
         writeOffs: 1.01,
         shipping: null,
         otherRefunds: null,
+        paymentFees: null,
         total: 4.06,
       },
       margin: { items: 7.05, delivery: null, total: 6.04 },
@@ -280,13 +317,13 @@ describe('deliveryCsvColumns', () => {
 
   it('names the columns and gives the delivery of a row', () => {
     expect(csv([{ delivery }])).toEqual([
-      'delivery_income,delivery_refunded,shipping_sends,shipping_cost,shipping_sends_without_cost,return_shipping_sends,return_shipping_cost,return_shipping_sends_without_cost,return_shipping_deducted,return_shipping_reimbursed,delivery_result',
-      '45.00,5.00,10,36.50,2,1,4.50,0,0.00,0.00,-1.00',
+      'delivery_income,delivery_refunded,shipping_sends,shipping_cost,shipping_sends_without_cost,return_shipping_sends,return_shipping_cost,return_shipping_sends_without_cost,return_shipping_deducted,return_shipping_deducted_tax,return_shipping_reimbursed,delivery_result',
+      '45.00,5.00,10,36.50,2,1,4.50,0,0.00,0.00,0.00,-1.00',
       '',
     ]);
   });
 
   it('leaves the columns empty for a row without the delivery', () => {
-    expect(csv([{ delivery: null }])[1]).toBe(',,,,,,,,,,');
+    expect(csv([{ delivery: null }])[1]).toBe(',,,,,,,,,,,');
   });
 });

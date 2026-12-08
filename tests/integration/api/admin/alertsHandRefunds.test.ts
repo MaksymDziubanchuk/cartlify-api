@@ -78,6 +78,8 @@ const newUser = async (opts: Parameters<typeof createUser>[0] = {}) => {
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
+  // the admin who works the statements has the right of the money: what the buyer paid for the
+  // parcel back is a sum (CLAUDE.md, the right of the money, 2)
   admin = await newUser({ role: 'ADMIN' });
   root = await newUser({ role: 'ROOT' });
 });
@@ -155,14 +157,15 @@ const decide = (lineId: number, items: Record<string, unknown>[] = [], note = 'G
   post(`/api/payments/money-lines/${lineId}/decision`, { items, note });
 
 describe('the kinds of the refunds made by hand', () => {
-  // the refunds made by hand in transit and failed are root's and a money admin's to follow, first among the kinds of the money
+  // the refunds made by hand in transit and failed are root's and a money admin's to follow, after
+  // the late refunds and the transfers of the statements among the kinds of the money
   it('give root the refunds in transit and failed and the work of root, an admin without the right none of them', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const adminKinds = (await alerts.alerts(someone)).map((alert) => alert.kind);
     const rootKinds = (await alerts.alerts(root)).map((alert) => alert.kind);
 
     const at = rootKinds.indexOf('hand_refunds_in_transit');
-    expect(at).toBe(rootKinds.indexOf('newsletter_sending_halted') + 1);
+    expect(at).toBe(rootKinds.indexOf('return_refunds_failed') + 1);
     expect(rootKinds[at + 1]).toBe('hand_refunds_failed');
     for (const kind of ['hand_refunds_in_transit', 'hand_refunds_failed']) {
       expect(adminKinds).not.toContain(kind);
@@ -175,6 +178,7 @@ describe('the kinds of the refunds made by hand', () => {
       expect(await subscriptionOf(root, kind)).toEqual({
         kind,
         subscribed: false,
+        mail: 'none',
         threshold: null,
       });
     }
@@ -192,7 +196,7 @@ describe('the kinds of the refunds made by hand', () => {
   // root allows an admin to handle the money: the admin gets the decisions on the money as root does,
   // each for themselves, and never the actions of the admins
   it('give an admin root allowed to handle the money the decisions on the money too, not the actions of the admins', async () => {
-    const manager = await newUser({ role: 'ADMIN' });
+    const manager = await newUser({ role: 'ADMIN', money: false });
     await giveMoneyRight(root.id, manager.id);
     const kinds = (await alerts.alerts(manager)).map((alert) => alert.kind);
 
@@ -267,7 +271,7 @@ describe('hand_refunds_to_explain', () => {
   // the transfers of the statement wait for root (RETURN_HAND_REFUND_PENDING): its money is not late
   // for the shop meanwhile, and the list of the statements names it held
   it('holds the money of the statement out of the late money until root decides', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const order = await paidOrder({ stage: 'shipped' });
     const returnId = await waitingStatement(order.orderId);
     const { lineId } = await refundByHand(order.paymentId, 1000);
@@ -294,7 +298,7 @@ describe('hand_refunds_to_decide', () => {
   const kind = 'hand_refunds_to_decide';
 
   it('counts an order not sent part of which came back by hand, until root decides, and it is not to ship meanwhile', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const order = await paidOrder();
     await refundByHand(order.paymentId, 500);
     const narrow = { userId: order.buyer.id };
@@ -327,7 +331,7 @@ describe('hand_refunds_in_transit', () => {
   mockOnly(
     'counts a refund made by hand the provider has not told sent, made more than the days ago',
     async () => {
-      const someone = await newUser({ role: 'ADMIN' });
+      const someone = await newUser({ role: 'ADMIN', money: false });
       await giveMoneyRight(root.id, someone.id);
       const order = await paidOrder({ stage: 'shipped', card: PENDING_REFUND_CARD });
       const { refund, lineId } = await refundByHand(order.paymentId, 500);
@@ -355,7 +359,7 @@ describe('hand_refunds_failed', () => {
   mockOnly(
     'counts a refund made by hand that failed, until root sends the money another way',
     async () => {
-      const someone = await newUser({ role: 'ADMIN' });
+      const someone = await newUser({ role: 'ADMIN', money: false });
       await giveMoneyRight(root.id, someone.id);
       const order = await paidOrder({ stage: 'shipped' });
       const { refund, lineId } = await refundByHand(order.paymentId, 500);

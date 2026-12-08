@@ -25,5 +25,5 @@
     "api:legal",
     "providers"
   ],
-  "3": ["flows", "api:newsletters", "worker", "api:shopSettings", "api:documents"]
+  "3": ["flows", "api:newsletters", "api:mail", "worker", "api:shopSettings", "api:documents"]
 }
