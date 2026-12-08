@@ -2,11 +2,12 @@ import type { CustomsInvoiceMode, Role } from '@prisma/client';
 import type { FastifyBaseLogger } from 'fastify';
 
 import { tx } from '@db/client.js';
-import { setUserContext } from '@db/dbContext.service.js';
+import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { failureOf } from '@helpers/failureOf.js';
 import {
   DELIVERY_PARCEL_REFUSED,
+  DELIVERY_PROVIDER_UNAVAILABLE,
   deliveryProvider,
   type DeliveryParcel,
 } from '@providers/delivery/index.js';
@@ -16,6 +17,7 @@ import {
   ForbiddenError,
   NotFoundError,
   ResourceBusyError,
+  ServiceUnavailableError,
   isAppError,
 } from '@utils/errors.js';
 
@@ -284,12 +286,33 @@ export async function createParcels(
         if (!(await lock.extend(LOCK_MS))) throw new ConflictError('PARCELS_BEING_MADE');
         // made before, its answer lost on the way: taken as it is when it is the parcel asked
         // for now (as many boxes, of the same weight); one laid out another way carries another
-        // label: it is given up and the parcel is made anew
+        // label, and so does one made before the delivery of the order changed (its number is
+        // kept on the order with the carrier it was asked of: the same boxes, another address): it
+        // is given up with that carrier and the parcel is made anew. A label the order keeps among
+        // the ones not kept (its carrier could not void it) is never taken
+        const stale = request.reference === read.staleParcelRef;
         let parcel = await deliveryProvider.findParcel(request.reference);
-        if (parcel && !sameParcel(parcel, boxes)) {
-          await giveUpParcel(parcel, request.option.carrierName, args.orderId, log);
+        // the parcel under the number of a change is dealt with: none there (an order older than the
+        // look may still have one, the log names it), one the order keeps as not kept, or one voided
+        let dealtWith = parcel === null;
+        if (!parcel && stale) await warnOfParcelBeyondLookup(args.orderId, request.reference, log);
+        if (parcel && read.unkeptParcelIds.includes(parcel.parcelId)) {
+          parcel = null;
+          dealtWith = true;
+        } else if (parcel && (stale || !sameParcel(parcel, boxes))) {
+          dealtWith = await giveUpParcel(
+            parcel,
+            (stale ? read.staleParcelCarrier : null) ?? request.option.carrierName,
+            args.orderId,
+            log,
+          );
           parcel = null;
         }
+        if (stale && dealtWith) await forgetStaleParcel(args, args.orderId, request.reference);
+        // the old parcel under this number is neither voided nor kept among the labels not kept: a
+        // new one under the same number would never match the mark again, so none is made now and
+        // the mark waits for the next try (as when the provider does not answer)
+        if (stale && !dealtWith) throw new ServiceUnavailableError(DELIVERY_PROVIDER_UNAVAILABLE);
         parcel ??= await deliveryProvider.createParcel(request, log);
         const customsInvoice = await customsInvoiceOf(read, request, parcel, log);
         try {
@@ -345,15 +368,55 @@ const sameParcel = (found: DeliveryParcel, boxes: readonly BoxData[]): boolean =
     Math.abs(found.weightGrams - boxes.reduce((sum, box) => sum + (box.weightGrams ?? 0), 0)) <=
       10);
 
+// the order forgets the number of a parcel made with its old delivery once the provider was asked
+// about it (the parcel found there was given up, or there was none)
+export async function forgetStaleParcel(
+  actor: Actor,
+  orderId: number,
+  reference: string,
+): Promise<void> {
+  await tx(async (db) => {
+    await setUserContext(db, { userId: actor.actorId, role: actor.actorRole });
+    await db.orderDelivery.updateMany({
+      where: { orderId, staleParcelRef: reference },
+      data: { staleParcelRef: null, staleParcelCarrier: null },
+    });
+  });
+}
+
+// whether the order was paid longer ago than the provider looks back for a parcel of our number: a
+// parcel made then is not found by findParcel, so a parcel made before a change of the delivery may
+// lie at the provider unseen: the log names it for the dashboard of the carrier
+export async function warnOfParcelBeyondLookup(
+  orderId: number,
+  reference: string,
+  log: Pick<FastifyBaseLogger, 'warn'>,
+): Promise<void> {
+  const [row] = await tx(async (db) => {
+    await setAdminContext(db);
+    return db.$queryRaw<{ older: boolean }[]>`
+      select coalesce(o."paidAt", o."createdAt")
+        < (now() at time zone 'UTC') - make_interval(days => ${deliveryProvider.findParcelDays}::int) as older
+      from cartlify.orders as o where o.id = ${orderId}::int
+    `;
+  });
+  if (row?.older !== true) return;
+  log.warn(
+    { orderId, reference },
+    'a parcel made before the change of the delivery may be older than the provider is asked about: check the dashboard of the carrier',
+  );
+}
+
 // a parcel the provider made that the shop could not keep (the order changed meanwhile): voided at
 // the provider when its carrier can be asked, else the log names it for the admin to cancel in the
-// dashboard of the carrier
-async function giveUpParcel(
+// dashboard of the carrier and the order keeps it among its labels not kept. Whether it is dealt with:
+// voided, or kept on the order (false: neither, the number of a change stays for the next try)
+export async function giveUpParcel(
   parcel: DeliveryParcel,
   carrierName: string,
   orderId: number,
-  log: FastifyBaseLogger,
-): Promise<void> {
+  log: Pick<FastifyBaseLogger, 'warn' | 'error'>,
+): Promise<boolean> {
   try {
     if (
       (await deliveryProvider.voidParcel({ parcelId: parcel.parcelId, carrierName })) === 'voided'
@@ -362,7 +425,7 @@ async function giveUpParcel(
         { orderId, parcelId: parcel.parcelId },
         'a parcel not kept was voided at the provider',
       );
-      return;
+      return true;
     }
   } catch {
     // the error below names it
@@ -371,6 +434,24 @@ async function giveUpParcel(
     { orderId, parcelId: parcel.parcelId },
     'a parcel made at the provider was not kept: cancel it in the dashboard of the carrier',
   );
+  // the order keeps it: the alert parcels_void_pending holds the order until an admin confirms it is
+  // cancelled in the dashboard of the carrier (POST .../unkept-parcels/:parcelId/confirmation)
+  try {
+    await tx(async (db) => {
+      await setAdminContext(db);
+      await db.$queryRaw`
+        select cartlify.add_unkept_parcel(${orderId}::int, ${parcel.parcelId}::text, ${carrierName}::text) as kept
+      `;
+    });
+  } catch (err) {
+    log.error(
+      { ...failureOf(err), orderId, parcelId: parcel.parcelId },
+      'a label not kept was not written on its order',
+    );
+    return false;
+  }
+  // kept on the order: the next try never takes it
+  return true;
 }
 
 // GET /api/orders/:orderId/shipments/:shipmentId/customs-invoice: the commercial invoice of a parcel

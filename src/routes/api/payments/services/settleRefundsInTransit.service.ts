@@ -11,7 +11,7 @@ import { settleMoneyRefund } from './helpers/settleMoneyRefund.helper.js';
 
 import type { PaymentProviderName, RefundAnswer } from '@providers/payments/types.js';
 import type { PaymentRefundMailLogger } from './helpers/paymentRefundMails.helper.js';
-import { writeSystemFailure } from '@db/systemLog.helper.js';
+import { writeAutomationSignal, writeSystemFailure } from '@db/systemLog.helper.js';
 
 type WorkerLogger = PaymentRefundMailLogger & { info: (obj: unknown, msg?: string) => void };
 
@@ -140,6 +140,7 @@ async function settleRefund(
   refund: InTransit,
   warnAfterMs: number,
   log: WorkerLogger,
+  told: { keyRefused: boolean },
 ): Promise<boolean> {
   if (refund.ageMs >= warnAfterMs) {
     log.warn(
@@ -167,6 +168,29 @@ async function settleRefund(
         amount: refund.amount,
         key: refund.key,
       }));
+  }
+
+  // the provider refuses the key of the shop: every refund waits until a person fixes it. The run
+  // says it where the admins look, once however many refunds wait (keyRefusedTold)
+  if (answer.keyRefused) {
+    log.error(
+      { key: refund.key, orderId: refund.orderId, provider: refund.provider },
+      'the payment provider refused the key of the shop: the refund waits',
+    );
+    if (!told.keyRefused) {
+      told.keyRefused = true;
+      await writeAutomationSignal(
+        {
+          entityType: 'order',
+          entityId: refund.orderId,
+          action: 'PAYMENT_CHANGE',
+          changes: [{ field: 'provider', old: null, new: refund.provider }],
+        },
+        'PAYMENT_KEY_REFUSED',
+      ).catch((err: unknown) =>
+        log.error(failureOf(err), 'the failure was not written to the system log'),
+      );
+    }
   }
 
   // still on its way and nothing new to keep (the id the provider just gave is new)
@@ -221,10 +245,12 @@ export async function settleRefundsInTransit(
   const refunds = await readRefundsInTransit(sweep);
 
   let settled = 0;
+  // what this run already said in the system log
+  const told = { keyRefused: false };
 
   for (const refund of refunds) {
     try {
-      if (await settleRefund(refund, warnAfterMs, log)) settled += 1;
+      if (await settleRefund(refund, warnAfterMs, log, told)) settled += 1;
     } catch (err) {
       log.error({ ...failureOf(err), key: refund.key }, 'refund check failed');
       await refundCheckFailed(err, [{ field: 'transferKey', old: null, new: refund.key }], log);
@@ -269,7 +295,13 @@ async function refundCheckFailed(
   log: { error: (obj: unknown, msg?: string) => void },
 ): Promise<void> {
   await writeSystemFailure(
-    { entityType: 'payment', entityId: null, action: 'PAYMENT_CHANGE', event: 'payment.refund_settled', changes },
+    {
+      entityType: 'payment',
+      entityId: null,
+      action: 'PAYMENT_CHANGE',
+      event: 'payment.refund_settled',
+      changes,
+    },
     failureCodeOf(err),
   ).catch((logErr: unknown) =>
     log.error(failureOf(logErr), 'the failure was not written to the system log'),

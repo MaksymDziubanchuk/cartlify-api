@@ -4,6 +4,7 @@ import { moneyFormat } from '@helpers/money.js';
 import { greetingOf } from '@services/email/greeting.js';
 import { renderTemplate } from '@services/email/renderTemplate.js';
 import { sellerLineOf } from '@services/email/seller.js';
+import { mailZoneOf } from '../mailTime.js';
 
 export type ReturnByShopItem = { name: string; quantity: number };
 
@@ -65,7 +66,7 @@ export function buildReturnByShopTemplate(args: ReturnByShopTemplateArgs): {
   if (!args.items?.length) throw new Error('ORDER_ITEMS_REQUIRED');
 
   // the time in the time zone of the shop, which the mail names
-  const zone = args.timeZone || 'UTC';
+  const zone = mailZoneOf(args.timeZone);
   const dateLocale = locale === 'en' ? 'en-GB' : locale;
   const statedAt = `${new Intl.DateTimeFormat(dateLocale, {
     dateStyle: 'long',

@@ -53,6 +53,7 @@ export function normalizeFindOrdersInput(dto: FindOrdersDto) {
       'receiptsMadeTo',
       'parcels',
       'parcelsMadeTo',
+      'pickups',
     ] as const) {
       if (dto[filter] !== undefined) throw new ForbiddenError('FILTER_FORBIDDEN', { filter });
     }
@@ -155,6 +156,7 @@ export function normalizeFindOrdersInput(dto: FindOrdersDto) {
     receiptsMadeTo: dto.receiptsMadeTo,
     parcels: dto.parcels,
     parcelsMadeTo: dto.parcelsMadeTo,
+    pickups: dto.pickups,
     sortBy,
     sortDir,
   };
@@ -224,6 +226,8 @@ export function buildOrdersWhere(args: {
   receiptsMadeTo?: Date | undefined;
   // the orders of a case of the parcels, read by the service first (ordersOfParcelCase)
   parcelOrderIds?: number[] | undefined;
+  // the pickups the system refuses soon, read by the service first (pickupsRefusedSoon)
+  pickupOrderIds?: number[] | undefined;
   // the paid orders of a carrier with no live parcel yet (parcels=none)
   withoutParcels?: boolean | undefined;
   sortBy: OrdersSortBy;
@@ -260,13 +264,13 @@ export function buildOrdersWhere(args: {
       delivery: { is: { price: args.deliveryCharged ? { gt: 0 } : { equals: 0 } } },
     });
   }
-  // the send on its way is the one that was not rolled back
+  // a send of the order with the carrier
   if (args.carrier) {
     const part = {
       contains: args.carrier.replace(/[\\%_]/g, '\\$&'),
       mode: 'insensitive' as const,
     };
-    and.push({ shipments: { some: { returnId: null, rolledBackAt: null, carrier: part } } });
+    and.push({ shipments: { some: { returnId: null, carrier: part } } });
   }
   // the send without a number is the one on its way; with shippedTo it is that very send that was
   // sent before the time (the clock of the alert of the shipments without a number)
@@ -276,7 +280,6 @@ export function buildOrdersWhere(args: {
       shipments: {
         some: {
           returnId: null,
-          rolledBackAt: null,
           trackingNumber: null,
           ...(args.shippedTo ? { shippedAt: { lt: args.shippedTo } } : {}),
         },
@@ -287,8 +290,8 @@ export function buildOrdersWhere(args: {
     and.push({ items: { some: { variant: { weightGrams: null } } } });
   }
   // a send whose cost the shop has not written (no line of the money journal of what the shop pays
-  // the carrier names it), one it owes something for, and one sent before a time: the parts are
-  // about the same send
+  // the carrier names it; a voided parcel of the delivery provider is owed nothing), and one sent
+  // before a time: the parts are about the same send
   if (args.shippingCostMissing || args.shippedTo) {
     and.push({
       shipments: {
@@ -296,7 +299,7 @@ export function buildOrdersWhere(args: {
           returnId: null,
           ...(args.shippingCostMissing
             ? {
-                expense: true,
+                state: { not: 'voided' as const },
                 moneyLogs: { none: { purpose: 'shipping', method: null } },
               }
             : {}),
@@ -331,6 +334,7 @@ export function buildOrdersWhere(args: {
   }
   // the parcels of the delivery provider that wait for an admin: the orders of the case
   if (args.parcelOrderIds) and.push({ id: { in: args.parcelOrderIds } });
+  if (args.pickupOrderIds) and.push({ id: { in: args.pickupOrderIds } });
   if (args.withoutParcels) {
     and.push({
       status: 'paid',
@@ -339,7 +343,6 @@ export function buildOrdersWhere(args: {
         none: {
           returnId: null,
           direction: 'to_buyer',
-          rolledBackAt: null,
           state: { in: LIVE_PARCEL_STATES },
         },
       },
@@ -369,8 +372,7 @@ export function buildOrdersWhere(args: {
   return where;
 }
 
-// The orders of the filters by the oldest send of each that the shop owes the carrier for and has
-// written no cost of, the order id breaking ties in the same direction; the ids after the cursor
+// The orders of the filters by the oldest send of each whose cost the shop has written none of, the order id breaking ties in the same direction; the ids after the cursor
 // (a page is cut from them). Prisma does not sort by a value of many rows: the ids the filters find
 // are read first, then the time of each from its sends
 export async function ordersByMissingCost(
@@ -385,7 +387,7 @@ export async function ordersByMissingCost(
   const rows = await db.$queryRaw<{ id: number; since: Date }[]>`
     select s."orderId" as id, min(s."shippedAt") as since
     from cartlify.order_shipments as s
-    where s."returnId" is null and s.expense
+    where s."returnId" is null and s.state <> 'voided'::cartlify."ParcelState"
       and not exists (
         select 1 from cartlify.money_log as l
         where l."orderShipmentId" = s.id and l.purpose = 'shipping'::cartlify."MoneyPurpose"

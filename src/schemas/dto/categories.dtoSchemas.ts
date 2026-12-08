@@ -97,8 +97,8 @@ const categoriesCategoryResponseSchema = {
       type: 'integer',
       minimum: 0,
       description:
-        'Only in the answer of a change of the rule: how many live products took another rule by ' +
-        'it (the ones that follow the category, below it too).',
+        'Only in the answer of a change of the rule or of the parent: how many live products took ' +
+        'another rule by it (the ones that follow the category, below it too).',
     },
     createdAt: { type: 'string', format: 'date-time' },
     updatedAt: { type: 'string', format: 'date-time' },
@@ -169,15 +169,19 @@ const categoriesCreateBodySchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    name: textsInputSchema({ description: 'The name of the category.' }),
+    name: textsInputSchema({ maxLength: 100, description: 'The name of the category.' }),
     slug: {
       type: 'string',
+      maxLength: 100,
       description:
         'The part of the address of the category page, for example phones. The server keeps small ' +
         'latin letters and digits, any other sign becomes a dash, so a slug of other letters only ' +
         'is refused (CATEGORY_SLUG_INVALID). Unique (CATEGORY_SLUG_TAKEN).',
     },
-    description: textsInputSchema({ description: 'The description of the category.' }),
+    description: textsInputSchema({
+      maxLength: 5000,
+      description: 'The description of the category.',
+    }),
     parentId: parentIdField,
     withdrawal: withdrawalBodyField,
   },
@@ -204,11 +208,16 @@ const categoriesUpdateBodySchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    name: textsInputSchema({ description: 'The name of the category.', patch: true }),
-    slug: { type: 'string' },
+    name: textsInputSchema({
+      maxLength: 100,
+      description: 'The name of the category.',
+      patch: true,
+    }),
+    slug: { type: 'string', maxLength: 100 },
     description: {
       anyOf: [
         textsInputSchema({
+          maxLength: 5000,
           description: 'The description of the category; null or an empty text takes it out.',
           patch: true,
         }),
@@ -250,8 +259,15 @@ const categoriesDeleteResponseSchema = {
   additionalProperties: false,
   properties: {
     message: { type: 'string' },
+    affectedProducts: {
+      type: 'integer',
+      minimum: 0,
+      description:
+        'How many live products of the branches below took another rule of withdrawal: the rule ' +
+        'of the deleted category is no longer above them.',
+    },
   },
-  required: ['message'],
+  required: ['message', 'affectedProducts'],
 } as const;
 
 export const categoriesDtoSchemas = [

@@ -10,6 +10,7 @@ import {
   uniqueTag,
   type TestUser,
 } from '../../helpers/factories.js';
+import { giveMoneyRight } from '../../helpers/moneyManager.js';
 import { placeOrder } from '../../helpers/orders.js';
 import { journeyOf } from '../../helpers/returnJourney.js';
 
@@ -29,7 +30,10 @@ const j = journeyOf(
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
+  // the one who keeps the stock here also reads what it cost: an admin with the right of the money
   admin = await createUser({ role: 'ADMIN' });
+  const root = await createUser({ role: 'ROOT' });
+  await giveMoneyRight(root.id, admin.id);
   buyer = await createUser({ name: 'Stock Buyer' });
 });
 

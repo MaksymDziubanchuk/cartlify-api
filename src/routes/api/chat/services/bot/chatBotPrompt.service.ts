@@ -112,6 +112,8 @@ export interface BuildChatBotPromptDto {
   currency: string;
   // how the payment providers the customer may pay with are named (their labels)
   paymentProviders: string[];
+  // the ways to pay their pages offer, as a buyer reads them
+  paymentMethods: string[];
   // the ways the shop delivers an order and the zones it delivers to, as the list of the delivery
   // methods gives them
   delivery: Pick<GetDeliveryMethodsResponseDto, 'methods' | 'zones'>;
@@ -264,6 +266,7 @@ const buildSystemInstructions = (
   orders: ChatBotOrderContextItemDto[],
   currency: string,
   paymentProviders: string[],
+  paymentMethods: string[],
   delivery: Pick<GetDeliveryMethodsResponseDto, 'methods' | 'zones'>,
 ): string => {
   return [
@@ -283,7 +286,7 @@ const buildSystemInstructions = (
     "A product has one or more variants (a size, a color, a memory): the customer buys a variant, and the price, the sale and the stock are the variant's. When you recommend, name a concrete variant by its name and its price; recommend only a variant that is listed and in stock.",
     'A variant with a sale price sells at the sale price until the end of the sale; its price is the usual one, name it only next to the sale price.',
     'in stock is the number of units of the variant free to buy now; never promise more of a variant than that.',
-    `Payment is by card only, ${describePaymentPage(paymentProviders)}. There are no other payment methods: no PayPal, no cash, no bank transfer.`,
+    `Payment is by ${listWithOr(paymentMethods)}, ${describePaymentPage(paymentProviders)}; the page shows a way only where it can take the payment. There is no cash and no bank transfer.`,
     ...describeDelivery(delivery, currency),
     'If product context is missing or insufficient, say that you do not have enough product data and ask a focused follow-up question.',
     'Do not claim that you are an admin, human operator, manager, or specialist.',
@@ -623,6 +626,7 @@ export const buildChatBotPrompt = (dto: BuildChatBotPromptDto): BuildChatBotProm
       dto.orders,
       currency,
       dto.paymentProviders,
+      dto.paymentMethods,
       dto.delivery,
     ),
     messages: [

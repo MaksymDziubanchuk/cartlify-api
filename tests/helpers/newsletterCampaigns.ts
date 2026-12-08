@@ -163,21 +163,6 @@ export async function moveTo(
   });
 }
 
-// a scheduled campaign back to a draft, the way a manager does it, so the draft can be deleted
-export async function unschedule(user: Pick<TestUser, 'id' | 'role'>, id: number): Promise<void> {
-  await inOwnerTx(
-    async (db) => {
-      await db.as(actorOf(user));
-      await db.rows(
-        `update cartlify.newsletter_campaigns set status = 'draft', "updatedById" = $2::int where id = $1`,
-        id,
-        user.id,
-      );
-    },
-    { commit: true },
-  );
-}
-
 // the row as the database keeps it
 export const campaignRowOf = (id: number) =>
   asAdmin((tx) => tx.newsletterCampaign.findUnique({ where: { id } }));
@@ -200,8 +185,7 @@ export const campaignLinesOf = (id: number) =>
     }),
   );
 
-// removes the drafts a test made (a scheduled one is taken back to a draft first); the ones that were
-// started stay
+// removes the drafts a test made and calls off the scheduled ones; the ones that were started stay
 export async function forgetCampaigns(
   api: CampaignApi,
   user: Pick<TestUser, 'id' | 'role'>,
@@ -210,8 +194,10 @@ export async function forgetCampaigns(
   for (const id of ids) {
     const row = await campaignRowOf(id);
     if (!row) continue;
-    if (row.status === 'scheduled') await unschedule(user, id);
-    if (row.status === 'draft' || row.status === 'scheduled') await api.remove(user, id);
+    // a scheduled campaign is called off the way the app does it (no route takes it back to a
+    // draft): it counts in no window of the limit; a draft goes
+    if (row.status === 'scheduled') await api.cancel(user, id);
+    if (row.status === 'draft') await api.remove(user, id);
   }
 }
 

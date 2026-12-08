@@ -70,12 +70,13 @@ describe('requestResponseLogger outside development', () => {
     expect(lines()[0]!.responseTime as number).toBeGreaterThanOrEqual(0);
   });
 
-  it('logs the url with its query, so the search and filters stay visible', async () => {
+  // the text searched may be a person's (src/helpers/maskUrlSecrets.ts): hidden, the filters stay
+  it('logs the url with its query, the filters visible and the text searched hidden', async () => {
     const { app, lines } = await buildApp(requestResponseLogger);
 
     await app.inject({ method: 'GET', url: '/api/products?search=phone&limit=20' });
 
-    expect(lines()[0]).toMatchObject({ url: '/api/products?search=phone&limit=20' });
+    expect(lines()[0]).toMatchObject({ url: '/api/products?search=[hidden]&limit=20' });
   });
 
   it('logs failed requests too, with their status', async () => {

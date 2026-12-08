@@ -5,7 +5,7 @@ import fp from 'fastify-plugin';
 
 import authGuard, { authGuardWithoutRefresh } from '@middlewares/auth.js';
 import requireCaptcha from '@middlewares/requireCaptcha.js';
-import requireMoneyManager from '@middlewares/requireMoneyManager.js';
+import requireMoneyManager, { moneyGuardKeys, moneyGuards } from '@middlewares/requireMoneyManager.js';
 import requireNewsletterManager from '@middlewares/requireNewsletterManager.js';
 import { isRateLimitFree } from '@helpers/rateLimitFree.js';
 
@@ -120,7 +120,7 @@ type RouteHandlers = {
     onRequest?: unknown;
     preValidation?: unknown;
     preHandler?: unknown;
-    config?: { formBodySchema?: string };
+    config?: { formBodySchema?: string; moneyList?: boolean };
 };
 
 const hooksOf = (route: RouteHandlers): unknown[] =>
@@ -136,6 +136,22 @@ const allowedRolesOf = (hook: unknown): readonly string[] | undefined => {
     const roles = (hook as { allowedRoles?: unknown } | null)?.allowedRoles;
     return typeof hook === 'function' && Array.isArray(roles) ? (roles as string[]) : undefined;
 };
+
+// What guards a route against the money (x-money-guard of the operation): "all" for a route of the
+// money alone, the keys of the body its guard counts for a route that takes money among other things,
+// none for a route without a guard of the money; and the roles it lets in (x-roles). The guard test of
+// the fields of the money reads them (tests/integration/api/system/moneyFields.test.ts)
+const moneyGuardOf = (route: RouteHandlers): 'all' | string[] | undefined => {
+    const hooks = hooksOf(route);
+    if (hooks.includes(requireMoneyManager)) return 'all';
+    const keys = hooks.flatMap((hook) =>
+        moneyGuards.has(hook as never) ? [...(moneyGuardKeys.get(hook as never) ?? [])] : [],
+    );
+    return hooks.some((hook) => moneyGuards.has(hook as never)) ? keys : undefined;
+};
+
+const rolesOf = (route: RouteHandlers): readonly string[] | undefined =>
+    hooksOf(route).map(allowedRolesOf).find((roles) => roles !== undefined);
 
 // The refusals of the parts every route is built from: its request schema, the body parser, the
 // id and role guards, the session guard, the csrf check, the rate limit and the error handler.
@@ -266,11 +282,11 @@ const sharedRefusals = (
     }
     // the routes of the money root alone had: root, or an admin whom root allowed to handle the money,
     // read from the database at every request (a right root took away stops at once)
-    if (hooks.includes(requireMoneyManager)) {
+    if (hooks.includes(requireMoneyManager) || hooks.some((hook) => moneyGuards.has(hook as never))) {
         refusals.push({
             status: '403',
             code: 'MONEY_MANAGER_REQUIRED',
-            text: 'the account may not handle the money this way: only root and an admin whom root allowed may (the profile tells it in `canManageMoney`); the right is checked in the database at every request, so one root took away stops at once.',
+            text: (hooks.includes(requireMoneyManager) ? '' : 'the request carries money of the shop (a price, a sale, a tax group, a cost) and ') + 'the account may not handle the money this way: only root and an admin whom root allowed may (the profile tells it in `canManageMoney`); the right is checked in the database at every request, so one root took away stops at once.',
         });
     }
     // the captcha of a form: the same two refusals on every route that has it
@@ -308,6 +324,14 @@ const sharedRefusals = (
             status: '409',
             code: 'RESOURCE_BUSY',
             text: 'the database was too busy for the request (a lock it could not take in time, or a transaction whose time ran out); nothing was changed, repeat the request.',
+        });
+    }
+    // a check of the database a route of the orders gives no code of its own (src/helpers/orderCheckRefusal.ts)
+    if (needsCsrf && /^\/api\/orders(\/|$)/.test(url)) {
+        refusals.push({
+            status: '409',
+            code: 'ORDER_CHECK_FAILED',
+            text: 'a check of the database refused the change (`details.check` names it); nothing was changed.',
         });
     }
     // the parts of a form are read one by one (src/helpers/formParts.ts)
@@ -439,6 +463,9 @@ const openApiPlugin: FastifyPluginAsync = async (app) => {
                 url,
                 schema: {
                     ...schema,
+                    ...(moneyGuardOf(route) ? { 'x-money-guard': moneyGuardOf(route) } : {}),
+                    ...(rolesOf(route) ? { 'x-roles': rolesOf(route) } : {}),
+                    ...(route.config?.moneyList ? { 'x-money-list': true } : {}),
                     ...(needsCsrf ? { security: withCsrfToken(schema.security) } : {}),
                     ...(schema.params
                         ? { params: spreadExampleOverParams(schema.params, getSchema) }

@@ -3,6 +3,8 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 
 import { setUserContext } from '@db/dbContext.service.js';
+import { asAutomation } from '@db/systemLog.helper.js';
+import { autoCloseSupportChats } from '@routes/api/chat/services/autoCloseChats.service.js';
 
 import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
@@ -15,6 +17,8 @@ import {
   createUser,
   type TestUser,
 } from '../../../helpers/factories.js';
+import { watchMail } from '../../../helpers/mail.js';
+import { inRoleTx } from '../../../helpers/ownerDb.js';
 import { placeOrder } from '../../../helpers/orders.js';
 import { returnFlows } from '../../../helpers/returnFlows.js';
 
@@ -170,6 +174,44 @@ describe('GET /api/chat/admin/threads', () => {
 
     expect(await queueOf('waiting')).not.toContain(chat.id);
     expect(await queueOf('active')).not.toContain(chat.id);
+  });
+
+  // a chat given to the admins whose customer has not described the problem (A0, B6.8): no queue
+  // shows it, the alert of the chats does not count it, and nothing closes it, however old: it waits
+  // for the customer, whose next message puts it in the waiting queue
+  it('shows a chat with no description to no admin and closes it never, however old', async () => {
+    const chat = await escalatedChat((await customer()).id);
+    // given to the admins three days ago (the time is the database's to keep: written as postgres)
+    await inRoleTx(
+      'postgres',
+      (db) =>
+        db.rows(
+          `update cartlify.chat_threads set "adminRequestedAt" = $2, "lastMessageAt" = $2 where id = $1::uuid`,
+          chat.id,
+          new Date(Date.now() - 3 * 86_400_000).toISOString().slice(0, 23),
+        ),
+      { commit: true },
+    );
+
+    const queues = [
+      ...(await queueOf('waiting')),
+      ...(await queueOf('active')),
+      ...(await queueOf('unread')),
+    ];
+    const aside = await app.inject({
+      method: 'PUT',
+      url: `/api/admin/alerts/dismissals/chats_waiting/${chat.id}`,
+      headers: withCsrf(csrf, accessCookie(admin)),
+    });
+    const run = await asAutomation('worker.chat_auto_close', () =>
+      autoCloseSupportChats({ error: () => undefined }, { threadIds: [chat.id] }),
+    );
+
+    expect(queues).not.toContain(chat.id);
+    // the alert counts no such case: it is none to put aside
+    expect(aside.statusCode).toBe(404);
+    expect(run).toEqual({ warned: 0, closed: 0 });
+    expect(await threadOf(chat.id)).toMatchObject({ status: 'open', type: 'admin' });
   });
 
   it('keeps a chat an admin read but did not answer in the waiting queue, until an admin answers', async () => {
@@ -964,5 +1006,25 @@ describe('the chat socket of an admin', () => {
 
     userSocket.send({ type: 'typing:stop', payload: { threadId: chat.id } });
     expect((await adminSocket.take('typing:stop')).payload.actorId).toBe(user.id);
+  });
+});
+
+// an answer of an admin is told in the chat only (decision 9 of the final check): a customer away
+// from the shop gets no mail of it, and a chat they leave unanswered closes with its warning in the
+// chat itself
+describe('an answer to a customer away from the shop', () => {
+  it('sends the customer no mail', async () => {
+    const mails = watchMail();
+    const user = await customer();
+    const chat = await createChatThread(user.id);
+    const adminSocket = await socketOf(admin);
+    await adminSocket.join(chat.id);
+
+    adminSocket.send({ type: 'message:send', payload: { threadId: chat.id, content: 'Hello!' } });
+    await adminSocket.take('message:new', (e) => e.payload?.content === 'Hello!');
+    // a mail would go once the answer is saved: the test gives it the time it took
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    expect(mails.filter((m) => m.to.includes(user.email))).toEqual([]);
   });
 });

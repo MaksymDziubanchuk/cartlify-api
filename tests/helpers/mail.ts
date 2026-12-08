@@ -71,6 +71,9 @@ export type SentMail = {
 const watchers = new Map<SentMail[], MailStream>();
 const ALL_STREAMS: MailStream[] = ['orders', 'newsletter'];
 const refusing = new Set<MailStream>();
+// the addresses SendGrid refuses a mail to (refuseMailTo), whatever the stream
+const refusingTo = new Set<string>();
+const refusedTo = (to: string[]) => to.some((address) => refusingTo.has(address.toLowerCase()));
 
 // how the mock answers the mails of the newsletter stream when a test scripts it (answerNewsletterMail)
 let newsletterRule: NewsletterRule | null = null;
@@ -219,7 +222,7 @@ function mockAnswer(payload: SendGridPayload, init: RequestInit | undefined): Re
 
   return !/^Bearer \S+$/.test(key)
     ? sendGridAnswer(401, ['The provided authorization grant is invalid, expired, or revoked'])
-    : refusing.has(stream)
+    : refusing.has(stream) || refusedTo(mail.to)
       ? sendGridAnswer(401, ['Maximum credits exceeded'])
       : errors.length
         ? sendGridAnswer(400, errors)
@@ -241,7 +244,9 @@ function senderRefusal(stream: MailStream, from: string): Response | null {
 // the real service: the same request in sandbox mode, with a key SendGrid refuses after refuseMail
 function sandboxRequest(payload: SendGridPayload, init: RequestInit | undefined): RequestInit {
   const headers = new Headers(init?.headers);
-  if (refusing.has('orders')) headers.set('authorization', `Bearer ${REFUSED_KEY}`);
+  if (refusing.has('orders') || refusedTo(mailOf(payload, 'orders').to)) {
+    headers.set('authorization', `Bearer ${REFUSED_KEY}`);
+  }
 
   return {
     ...init,
@@ -317,6 +322,7 @@ export function resetSendGrid(): void {
     onLists[list].clear();
   }
   refusing.clear();
+  refusingTo.clear();
   newsletterRule = null;
   newsletterCalls = 0;
 }
@@ -356,6 +362,22 @@ export function answerNewsletterMail(rule: NewsletterRule): void {
 // it does not know
 export function refuseMail(...streams: MailStream[]): void {
   (streams.length ? streams : ALL_STREAMS).forEach((stream) => refusing.add(stream));
+}
+
+// the account takes the mails of the streams again (after refuseMail), for a test of a mail that is
+// tried again later
+export function acceptMail(...streams: MailStream[]): void {
+  (streams.length ? streams : ALL_STREAMS).forEach((stream) => refusing.delete(stream));
+}
+
+// SendGrid refuses every mail to the address until the test ends (or acceptMailTo), the other
+// recipients of the same mails get theirs
+export function refuseMailTo(address: string): void {
+  refusingTo.add(address.toLowerCase());
+}
+
+export function acceptMailTo(address: string): void {
+  refusingTo.delete(address.toLowerCase());
 }
 
 // one call of the app to delete an address from a list of the account: the address as the path

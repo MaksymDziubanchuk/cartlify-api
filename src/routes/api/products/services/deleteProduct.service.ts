@@ -5,6 +5,7 @@ import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
 import { ConflictError, InternalError, NotFoundError, isAppError } from '@utils/errors.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import { normalizeFindProductByIdInput } from './helpers/index.js';
+import { waitingOrderIdsOf } from './helpers/waitingOrders.helper.js';
 
 import type { DeleteProductByIdDto, DeleteProductByIdResponseDto } from 'types/dto/products.dto.js';
 
@@ -18,7 +19,7 @@ export async function deleteProductById(
   const { actorId, actorRole } = dto;
 
   try {
-    await tx(async (tx) => {
+    const waitingOrderIds = await tx(async (tx) => {
       // set db session context for rls policies
       await setUserContext(tx, { userId: actorId, role: actorRole });
 
@@ -54,9 +55,11 @@ export async function deleteProductById(
         event: 'product.delete',
         changes: [{ field: 'deletedAt', old: null, new: afterIso }],
       });
+
+      return waitingOrderIdsOf(tx, { productId });
     });
 
-    return { message: 'PRODUCT_DELETED' };
+    return { message: 'PRODUCT_DELETED', waitingOrderIds };
   } catch (err) {
     // preserve known app errors and map everything else to a generic 500
     if (isAppError(err)) throw err;

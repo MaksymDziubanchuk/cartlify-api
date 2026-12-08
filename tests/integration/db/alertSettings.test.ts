@@ -220,3 +220,105 @@ describe('admin_alert_settings', () => {
     expect(changedRows(otherGone)).toBe(false);
   });
 });
+
+// decision 20 of the check of the logic: the mails of a kind and the digest of the person
+describe('the mails of the alerts', () => {
+  it('lets an admin choose the mails of their kind, and keeps none unless chosen', async () => {
+    const { changed, rows } = await inRolledBackTx(async (db) => {
+      await db.as(as(admin));
+      await keep(db, admin.id);
+      const before = await db.rows<{ mail: string; mailedCount: number }>(
+        'select mail, "mailedCount" from cartlify.admin_alert_settings where "userId" = $1',
+        admin.id,
+      );
+      const changed = await update(db, `mail = 'digest', "mailedCount" = 3`, admin.id);
+      const rows = await db.rows<{ mail: string; mailedCount: number }>(
+        'select mail, "mailedCount" from cartlify.admin_alert_settings where "userId" = $1',
+        admin.id,
+      );
+      return { changed, rows: [...before, ...rows] };
+    });
+
+    expect(changedRows(changed)).toBe(true);
+    expect(rows).toEqual([
+      { mail: 'none', mailedCount: 0 },
+      { mail: 'digest', mailedCount: 3 },
+    ]);
+  });
+
+  it.each([[`mail = 'weekly'`], [`"mailedCount" = -1`]])('refuses %s', async (set) => {
+    const outcome = await inRolledBackTx(async (db) => {
+      await db.as(as(admin));
+      await keep(db, admin.id);
+      return update(db, set, admin.id);
+    });
+
+    expect(outcome).toMatchObject({ ok: false, code: '23514' });
+  });
+
+  it.each([
+    [0, false],
+    [1, true],
+    [168, true],
+    [169, false],
+  ])('keeps the hours of the digest %s: %s', async (hours, ok) => {
+    const outcome = await inRolledBackTx(async (db) => {
+      await db.as(as(admin));
+      return db.attempt(
+        'update cartlify.users set "alertDigestHours" = $2 where id = $1 returning id',
+        admin.id,
+        hours,
+      );
+    });
+
+    expect(outcome.ok).toBe(ok);
+    if (!ok) expect(outcome).toMatchObject({ code: '23514' });
+  });
+
+  it('names the people of the mails to the system only', async () => {
+    const { bySystem, byAdmin } = await inRolledBackTx(async (db) => {
+      await db.as(as(admin));
+      await keep(db, admin.id);
+      await update(db, `mail = 'now'`, admin.id);
+      const byAdmin = await db.attempt('select user_id from cartlify.alert_mail_people()');
+      await db.as({ role: 'ADMIN', userId: null });
+      const bySystem = await db.rows<{ user_id: number }>(
+        'select user_id from cartlify.alert_mail_people()',
+      );
+      return { bySystem: bySystem.map((row) => row.user_id), byAdmin };
+    });
+
+    expect(bySystem).toContain(admin.id);
+    expect(bySystem).not.toContain(otherAdmin.id);
+    expect(byAdmin).toMatchObject({ ok: false, message: 'ALERT_MAIL_FORBIDDEN' });
+  });
+});
+
+// a root asks whether some root follows a kind: the rows of the other roots count too
+describe('alert_kind_followed', () => {
+  it('says yes when another root follows the kind with its numbers', async () => {
+    const [first, second] = [
+      await createUser({ role: 'ROOT' }),
+      await createUser({ role: 'ROOT' }),
+    ];
+    try {
+      const followed = await inRolledBackTx(async (db) => {
+        await db.as(as(first));
+        await keep(db, first.id, {
+          kind: 'tax_parcel_limit_refusals',
+          subscribed: true,
+          threshold: 3,
+          window: 7,
+        });
+        await db.as(as(second));
+        return db.rows<{ followed: boolean }>(
+          `select cartlify.alert_kind_followed('tax_parcel_limit_refusals') as followed`,
+        );
+      });
+
+      expect(followed).toEqual([{ followed: true }]);
+    } finally {
+      await closeSessions([first.id, second.id]);
+    }
+  });
+});

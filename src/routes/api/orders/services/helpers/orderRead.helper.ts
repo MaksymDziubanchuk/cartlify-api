@@ -27,6 +27,12 @@ export const orderResponseSelect = {
   // sent, for the view of an admin
   holds: true,
   fraudWarnedAt: true,
+  // a pickup the buyer was reminded to collect: the system refuses it as many days later
+  pickupRemindedAt: true,
+  // the labels the provider made that the shop could not keep, for the view of an admin
+  unkeptParcels: true,
+  // the mails of the buyer about the order that did not arrive, for the view of an admin
+  bouncedMails: true,
   invoiceRequested: true,
   createdAt: true,
   updatedAt: true,
@@ -89,11 +95,12 @@ export const orderShipmentSelect = {
   carrier: true,
   trackingNumber: true,
   trackingUrl: true,
-  expense: true,
   shippedAt: true,
-  rolledBackAt: true,
   deliveredAt: true,
+  stateByHand: true,
   revivedAt: true,
+  problemAt: true,
+  problemCode: true,
   state: true,
   labelUrl: true,
   customsInvoice: true,

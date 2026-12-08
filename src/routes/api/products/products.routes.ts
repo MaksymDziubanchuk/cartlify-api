@@ -1,5 +1,9 @@
 import { FastifyInstance } from 'fastify';
 import authGuard from '@middlewares/auth.js';
+import requireMoneyManager, {
+  namesAnyOf,
+  requireMoneyManagerWhen,
+} from '@middlewares/requireMoneyManager.js';
 import requireRole from '@middlewares/requireRole.js';
 import validateId from '@middlewares/validateId.js';
 import { requestLimits } from '../../../plugins/requestLimits.js';
@@ -7,6 +11,16 @@ import { productController } from './product.controllers.js';
 import { productSchemas } from './product.schemas.js';
 import { variantController } from './variant.controllers.js';
 import { variantSchemas } from './variant.schemas.js';
+
+// the fields of a product or a variant that are money of the shop: a request that carries one is
+// for root and an admin with the right of the money (decision 1 of the fourth check)
+// (the sale 'keep' of a change of many variants leaves it as it is)
+const moneyFields = requireMoneyManagerWhen(
+  namesAnyOf(
+    ['price', 'sale', 'taxGroupId', 'taxExceptions'],
+    (key, value) => !(key === 'sale' && value === 'keep'),
+  ),
+);
 
 export default async function productsRouter(app: FastifyInstance) {
   app.get(
@@ -66,7 +80,7 @@ export default async function productsRouter(app: FastifyInstance) {
   app.post(
     '/',
     {
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), requireMoneyManager],
       // a form only, with no json body to check: the controller reads and checks its parts
       schema: productSchemas.postProductRouterSchema,
       config: { formBodySchema: 'productCreateFormSchema' },
@@ -91,7 +105,7 @@ export default async function productsRouter(app: FastifyInstance) {
   app.patch(
     '/:productId',
     {
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('productId')],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('productId'), moneyFields],
       // a form leaves the body empty for the json schema, the controller reads its parts
       preValidation: async (req) => {
         if (req.isMultipart()) (req as any).body = {};
@@ -107,7 +121,7 @@ export default async function productsRouter(app: FastifyInstance) {
   app.patch(
     '/batch',
     {
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), moneyFields],
       schema: productSchemas.patchProductsBatchRouterSchema,
     },
     productController.updateProductsBatch,
@@ -116,7 +130,12 @@ export default async function productsRouter(app: FastifyInstance) {
   app.patch(
     '/:productId/sale',
     {
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('productId')],
+      preHandler: [
+        authGuard,
+        requireRole(['ADMIN', 'ROOT']),
+        validateId('productId'),
+        requireMoneyManager,
+      ],
       schema: productSchemas.patchProductSaleRouterSchema,
     },
     productController.patchProductSale,
@@ -125,7 +144,7 @@ export default async function productsRouter(app: FastifyInstance) {
   app.post(
     '/sales',
     {
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), requireMoneyManager],
       schema: productSchemas.postProductSalesRouterSchema,
     },
     productController.postProductSales,
@@ -134,7 +153,7 @@ export default async function productsRouter(app: FastifyInstance) {
   app.patch(
     '/',
     {
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), requireMoneyManager],
       schema: productSchemas.patchProductsBulkPriceRouterSchema,
     },
     productController.updateProductsBulkPrice,
@@ -145,7 +164,7 @@ export default async function productsRouter(app: FastifyInstance) {
   app.patch(
     '/tax',
     {
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), requireMoneyManager],
       schema: productSchemas.patchProductsTaxRouterSchema,
     },
     productController.updateProductsTax,
@@ -154,7 +173,7 @@ export default async function productsRouter(app: FastifyInstance) {
   app.post(
     '/stock/deliveries',
     {
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), requireMoneyManager],
       schema: productSchemas.postStockDeliveryRouterSchema,
     },
     productController.postStockDelivery,
@@ -219,7 +238,12 @@ export default async function productsRouter(app: FastifyInstance) {
   app.post(
     '/:productId/variants',
     {
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('productId')],
+      preHandler: [
+        authGuard,
+        requireRole(['ADMIN', 'ROOT']),
+        validateId('productId'),
+        requireMoneyManager,
+      ],
       schema: variantSchemas.postVariantsRouterSchema,
     },
     variantController.postVariants,
@@ -233,6 +257,7 @@ export default async function productsRouter(app: FastifyInstance) {
         requireRole(['ADMIN', 'ROOT']),
         validateId('productId'),
         validateId('variantId'),
+        moneyFields,
       ],
       schema: variantSchemas.patchVariantRouterSchema,
     },
@@ -243,7 +268,7 @@ export default async function productsRouter(app: FastifyInstance) {
   app.patch(
     '/:productId/variants',
     {
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('productId')],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('productId'), moneyFields],
       schema: variantSchemas.patchVariantsRouterSchema,
     },
     variantController.patchVariants,
@@ -254,7 +279,7 @@ export default async function productsRouter(app: FastifyInstance) {
   app.patch(
     '/variants/batch',
     {
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT'])],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), moneyFields],
       schema: variantSchemas.patchVariantsBatchRouterSchema,
     },
     variantController.patchVariantsBatch,

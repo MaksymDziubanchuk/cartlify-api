@@ -301,7 +301,7 @@ describe('the rule an item of an order keeps', () => {
       const before = await keptOf(db, orderId);
       await db.as({ role: 'USER', userId: buyer.id });
       await db.rows(
-        `select 1 as done from cartlify.confirm_order($1::int, '15 minutes'::interval, null, null, null)`,
+        `select 1 as done from cartlify.confirm_order($1::int, '15 minutes'::interval, 0, null, null)`,
         orderId,
       );
       return { before, after: await keptOf(db, orderId) };

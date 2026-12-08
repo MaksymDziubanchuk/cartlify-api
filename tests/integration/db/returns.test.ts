@@ -4,7 +4,15 @@ import { prisma } from '@db/client.js';
 
 import { inCommittedTx, inRolledBackTx, type DbSession } from '../../helpers/db.js';
 import { stepOf } from '../../helpers/dbMoney.js';
-import { cartOf, paidOrderOf, stockOf, waitingOrderOf } from '../../helpers/dbOrders.js';
+import {
+  PICKUP,
+  cartOf,
+  deliverIn,
+  paidOrderOf,
+  shipIn,
+  stockOf,
+  waitingOrderOf,
+} from '../../helpers/dbOrders.js';
 import {
   closeSessions,
   createProduct,
@@ -127,10 +135,7 @@ const createReturn = (db: DbSession, orderId: number, opts: Opts) =>
 async function made(db: DbSession, orderId: number, opts: Opts): Promise<Made> {
   await asAdmin(db);
   if ((opts.source ?? 'admin') === 'admin' && opts.reason !== 'shop_cancel' && !opts.keepPaid) {
-    await db.rows(
-      `update cartlify.orders set status = 'shipped' where id = $1 and status = 'paid' returning id`,
-      orderId,
-    );
+    await shipIn(db, orderId);
   }
   const outcome = await createReturn(db, orderId, opts);
   if (!outcome.ok) throw new Error(`create_return refused: ${outcome.message}`);
@@ -427,10 +432,7 @@ describe('create_return', () => {
       const shipped = await createReturn(db, orderId, {
         items: [{ orderItemId: items[0]!.id, quantity: 1 }],
       });
-      await db.rows(
-        `update cartlify.orders set status = 'delivered' where id = $1 returning id`,
-        orderId,
-      );
+      await deliverIn(db, orderId);
       const delivered = await createReturn(db, orderId, {
         items: [{ orderItemId: items[0]!.id, quantity: 1 }],
       });
@@ -546,10 +548,7 @@ describe('create_return', () => {
       const outcomes = await inRolledBackTx(async (db) => {
         const { orderId, items } = await soldOrder(db, [[plain, 2]], true);
         await asAdmin(db);
-        await db.rows(
-          `update cartlify.orders set status = 'delivered' where id = $1 returning id`,
-          orderId,
-        );
+        await deliverIn(db, orderId);
         const item = items[0]!.id;
         const within = await createReturn(db, orderId, {
           items: [{ orderItemId: item, quantity: 1 }],
@@ -1110,10 +1109,7 @@ describe('the reasons that cancel an order', () => {
   // an admin ships the order: the step after paid
   const ship = async (db: DbSession, orderId: number) => {
     await asAdmin(db);
-    await db.rows(
-      `update cartlify.orders set status = 'shipped' where id = $1 and status = 'paid' returning id`,
-      orderId,
-    );
+    await shipIn(db, orderId);
   };
 
   const paidAtOf = async (db: DbSession, orderId: number) => {
@@ -1677,16 +1673,18 @@ describe('the reasons that cancel an order', () => {
     const outcomes = await inRolledBackTx(async (db) => {
       const { orderId } = await soldOrder(db, [[plain, 1]]);
       await ship(db, orderId);
-      const delivered = () =>
-        db.attempt(
-          `update cartlify.orders set status = 'delivered' where id = $1 returning id`,
-          orderId,
-        );
+      // the admin marks its parcel delivered, and the order follows it (follow_order_parcels)
+      const delivered = async () => {
+        await asAdmin(db);
+        await deliverIn(db, orderId);
+        return (await orderOf(db, orderId)).status;
+      };
       const free = await delivered();
-      // back to shipped: the step back of an admin
+      // back to shipped: the admin takes the delivery of the parcel back
       await asAdmin(db);
       await db.rows(
-        `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
+        `update cartlify.order_shipments set state = 'sent'
+         where "orderId" = $1 and "stateByHand" returning id`,
         orderId,
       );
       const [item] = await db.rows<{ id: number }>(
@@ -1699,15 +1697,12 @@ describe('the reasons that cancel an order', () => {
         reason: 'refused',
         statedAt: await paidAtOf(db, orderId),
       });
-      await asAdmin(db);
       return { free, blocked: await delivered() };
     });
 
-    expect(outcomes.free.ok).toBe(true);
-    expect(outcomes.blocked).toMatchObject({
-      ok: false,
-      message: expect.stringContaining('ORDER_HAS_OPEN_REFUSAL'),
-    });
+    expect(outcomes.free).toBe('delivered');
+    // the parcel is delivered again, the order stays shipped while the refusal is open
+    expect(outcomes.blocked).toBe('shipped');
   });
 
   it('cancels a shipped order that came back by any statement with all its money, not only by refused', async () => {
@@ -1739,10 +1734,7 @@ describe('the reasons that cancel an order', () => {
     const order = await inRolledBackTx(async (db) => {
       const { orderId, items } = await soldOrder(db, [[plain, 1]]);
       await ship(db, orderId);
-      await db.rows(
-        `update cartlify.orders set status = 'delivered' where id = $1 returning id`,
-        orderId,
-      );
+      await deliverIn(db, orderId);
       const { returnId } = await made(db, orderId, {
         items: [{ orderItemId: items[0]!.id, quantity: 1 }],
       });
@@ -1771,10 +1763,7 @@ describe('a statement of the buyer from their account', () => {
 
   const ship = async (db: DbSession, orderId: number) => {
     await asAdmin(db);
-    await db.rows(
-      `update cartlify.orders set status = 'shipped' where id = $1 and status = 'paid' returning id`,
-      orderId,
-    );
+    await shipIn(db, orderId);
   };
 
   const proofOf = async (db: DbSession, returnId: number) => {
@@ -2021,10 +2010,7 @@ describe('a statement of the public form', () => {
 
   const ship = async (db: DbSession, orderId: number) => {
     await asAdmin(db);
-    await db.rows(
-      `update cartlify.orders set status = 'shipped' where id = $1 and status = 'paid' returning id`,
-      orderId,
-    );
+    await shipIn(db, orderId);
   };
 
   it('with the code brings the goods of a paid order back at once, in the name of the buyer of the order, and cancels it', async () => {
@@ -2592,23 +2578,32 @@ describe('the state of the order', () => {
   });
 });
 
-// the step back of a sent order to paid puts its goods on the shelf again (decision 3 of the check
-// of the logic): the rows its open statements wait for are taken in at once, for an admin only
+// the step back of a pickup to paid puts its goods on the shelf again (decision 3 of the check of the
+// logic; an order sent by parcels never goes back to paid): the rows its open statements wait for
+// are taken in at once, for an admin only. A pickup collected by mistake and stated meanwhile goes
+// back to ready, then to paid
 describe('return_goods_back_on_step_back', () => {
   const STEP_BACK = `select cartlify.return_goods_back_on_step_back($1::int) as ids`;
 
   it('takes in the goods the open statements wait for once the order is paid again', async () => {
     const out = await inRolledBackTx(async (db) => {
-      const { orderId, items } = await soldOrder(db, [[plain, 2]]);
+      const orderId = await paidOrderOf(db, buyer.id, admin.id, [[plain.variantId, 2]], {}, PICKUP);
+      await asAdmin(db);
+      const items = await db.rows<{ id: number }>(
+        `select id from cartlify.order_items where "orderId" = $1 order by id`,
+        orderId,
+      );
+      await shipIn(db, orderId);
+      await deliverIn(db, orderId);
+      const { returnId } = await made(db, orderId, {
+        items: [{ orderItemId: items[0]!.id, quantity: 1 }],
+      });
+      const waiting = await rowsOf(db, returnId);
       await asAdmin(db);
       await db.rows(
         `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
         orderId,
       );
-      const { returnId } = await made(db, orderId, {
-        items: [{ orderItemId: items[0]!.id, quantity: 1 }],
-      });
-      const waiting = await rowsOf(db, returnId);
       await db.as({ role: 'USER', userId: buyer.id });
       const byBuyer = await db.attempt(STEP_BACK, orderId);
       await asAdmin(db);

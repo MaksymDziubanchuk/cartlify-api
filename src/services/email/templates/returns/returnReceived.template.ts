@@ -3,6 +3,7 @@ import { shopSettings } from '@config/shopSettings.js';
 import { greetingOf } from '@services/email/greeting.js';
 import { renderTemplate } from '@services/email/renderTemplate.js';
 import { sellerLineOf } from '@services/email/seller.js';
+import { mailZoneOf } from '../mailTime.js';
 
 export type ReturnReceivedItem = { name: string; quantity: number };
 
@@ -66,7 +67,7 @@ export function buildReturnReceivedTemplate(args: ReturnReceivedTemplateArgs): {
     new Intl.DateTimeFormat(dateLocale, { dateStyle: 'long', timeZone: zone }).format(date);
 
   // the time in the time zone of the shop, which the mail names
-  const zone = args.timeZone || 'UTC';
+  const zone = mailZoneOf(args.timeZone);
   const statedAt = `${new Intl.DateTimeFormat(dateLocale, {
     dateStyle: 'long',
     timeStyle: 'short',
@@ -82,10 +83,13 @@ export function buildReturnReceivedTemplate(args: ReturnReceivedTemplateArgs): {
     orderId,
     code,
     statedAt,
-    hasItems: manual ? '' : 'yes',
-    items: manual
-      ? []
-      : args.items.map((item) => ({ name: item.name.trim(), quantity: String(item.quantity) })),
+    // what was stated, a statement checked by hand too (Directive 2011/83/EU, art. 11a): the units
+    // the form showed the person once they gave the facts of the recipient
+    hasItems: args.items?.length ? 'yes' : '',
+    items: (args.items ?? []).map((item) => ({
+      name: item.name.trim(),
+      quantity: String(item.quantity),
+    })),
     outcomeLine: manual
       ? t('returnReceived.manualOutcome', locale)
       : args.beforeShipment

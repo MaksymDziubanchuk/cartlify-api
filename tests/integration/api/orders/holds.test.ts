@@ -48,9 +48,9 @@ const products: TestProduct[] = [];
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
-  admin = await createUser({ role: 'ADMIN' });
+  admin = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
-  manager = await createUser({ role: 'ADMIN' });
+  manager = await createUser({ role: 'ADMIN', money: false });
   userIds.push(admin.id, root.id, manager.id);
   await giveMoneyRight(root.id, manager.id);
 });

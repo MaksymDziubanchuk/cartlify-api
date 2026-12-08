@@ -78,6 +78,7 @@ const getAllProductsQuerySchema = {
         'category too, false only the products of each category itself.',
     },
     minPrice: {
+      'x-money': 'buyer',
       type: 'number',
       minimum: 0,
       maximum: moneyField.maximum,
@@ -87,6 +88,7 @@ const getAllProductsQuerySchema = {
         'usual price, the one the field price shows.',
     },
     maxPrice: {
+      'x-money': 'buyer',
       type: 'number',
       minimum: 0,
       maximum: moneyField.maximum,
@@ -673,12 +675,13 @@ const warningsBodyField = {
 // the tax group of a product and the countries that class it in another one (docs/taxes.md)
 const taxGroupIdResponseField = {
   type: ['integer', 'null'],
+  'x-money': 'none',
   description: 'An admin only: the tax group (GET /api/root/tax-groups); null: the main rate.',
 } as const;
 
 const taxExceptionsResponseField = {
   type: 'object',
-  additionalProperties: { type: ['integer', 'null'] },
+  additionalProperties: { type: ['integer', 'null'], 'x-money': 'none' },
   description:
     'An admin only: the countries that class the product in another group, ' +
     '{ country: group id, or null for the main rate }.',
@@ -686,6 +689,7 @@ const taxExceptionsResponseField = {
 
 const taxGroupIdBodyField = {
   type: ['integer', 'null'],
+  'x-money': 'shop',
   minimum: 1,
   maximum: MAX_ID,
   description:
@@ -697,7 +701,12 @@ const taxExceptionsBodyField = {
   type: 'object',
   maxProperties: 300,
   propertyNames: { pattern: '^[A-Z]{2}$' },
-  additionalProperties: { type: ['integer', 'null'], minimum: 1, maximum: MAX_ID },
+  additionalProperties: {
+    type: ['integer', 'null'],
+    'x-money': 'shop',
+    minimum: 1,
+    maximum: MAX_ID,
+  },
   description:
     'The countries that class the product in another group than its own, { country: group id, ' +
     'or null for the main rate }, written whole ({} takes them away); TAX_GROUP_NOT_FOUND for a ' +
@@ -899,11 +908,13 @@ const productListRowSchema = {
         'A product row: its main variant, the first by its place that has free units (the first of all when none has), or the variant a search by an article number named; a row of variants: the first variant by its place of the group the row is (a group of one is that variant). A buyer gets the short form, admin and root the full one.',
     },
     minPrice: {
+      'x-money': 'buyer',
       type: 'number',
       description:
         'A product row and a group: the lowest price the variants of the row sell at now (the sale price while a sale lasts). The same as maxPrice when they sell at one price (one variant: show it as the price). A row of a single variant (group=false) has none.',
     },
     maxPrice: {
+      'x-money': 'buyer',
       type: 'number',
       description:
         'A product row and a group: the highest price the variants of the row sell at now.',
@@ -929,6 +940,7 @@ const productsListResponseSchema = {
     },
     limit: { type: 'integer', minimum: 1, maximum: 100 },
     total: {
+      'x-money': 'none',
       type: 'integer',
       minimum: 0,
       description: 'The number of the rows the filters find, whatever the page the cursor is on.',
@@ -1032,7 +1044,7 @@ const reviewsResponseSchema = {
       items: { $ref: 'reviewResponseSchema#' },
     },
     limit: { type: 'integer' },
-    total: { type: 'integer' },
+    total: { 'x-money': 'none', type: 'integer' },
     nextCursor: { type: 'string', pattern: '^[A-Za-z0-9_-]+$', minLength: 1 },
   },
   required: ['items', 'limit', 'total'],
@@ -1078,13 +1090,15 @@ const productCreateFormSchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    name: { type: 'string', minLength: 1 },
+    name: { type: 'string', minLength: 1, maxLength: 200 },
     description: {
       type: 'string',
+      maxLength: 5000,
       description:
         'The text of the description in the language of the shop; a field description[<code>] ' +
         '(description[uk], description[pt-BR]) is the text of another language; the language of the ' +
-        'shop is required (`TEXT_SHOP_LOCALE_REQUIRED`, docs/languages.md).',
+        'shop is required (`TEXT_SHOP_LOCALE_REQUIRED`, docs/languages.md); at most 5000 ' +
+        'characters a language (`PRODUCT_DESCRIPTION_TOO_LONG`).',
     },
     ...partyIdFormFields,
     ...newPartyFormFields,
@@ -1143,6 +1157,7 @@ export const saleDiscountShapes = [
     type: 'object',
     properties: {
       amount: {
+        'x-money': 'shop',
         type: 'number',
         exclusiveMinimum: 0,
         maximum: moneyField.maximum,
@@ -1160,10 +1175,14 @@ const updateProductBodySchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    name: { type: 'string', minLength: 1 },
+    name: { type: 'string', minLength: 1, maxLength: 200 },
     description: {
       anyOf: [
-        textsInputSchema({ description: 'The description.', patch: true }),
+        textsInputSchema({
+          maxLength: 5000,
+          description: 'The description, at most 5000 characters a language.',
+          patch: true,
+        }),
         { type: 'null' },
         { const: '' },
       ],
@@ -1256,13 +1275,15 @@ const productUpdateFormSchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    name: { type: 'string', minLength: 1 },
+    name: { type: 'string', minLength: 1, maxLength: 200 },
     description: {
       type: 'string',
       description:
         'The text of the description in the language of the shop; description[<code>] another ' +
         'language. The languages given are put in or replaced, the others stay; the language of ' +
-        'the shop is required (`TEXT_SHOP_LOCALE_REQUIRED`).',
+        'the shop is required (`TEXT_SHOP_LOCALE_REQUIRED`); at most 5000 characters a language ' +
+        '(`PRODUCT_DESCRIPTION_TOO_LONG`).',
+      maxLength: 5000,
     },
     ...partyIdFormFields,
     documentIds: documentIdsFormField,
@@ -1394,13 +1415,15 @@ const productSalesResponseSchema = {
           id: { type: 'integer' },
           productId: { type: 'integer' },
           name: { type: 'string' },
-          price: { type: 'number', description: 'The usual price.' },
+          price: { 'x-money': 'buyer', type: 'number', description: 'The usual price.' },
           salePrice: {
+            'x-money': 'buyer',
             anyOf: [{ type: 'number' }, { type: 'null' }],
             description: 'The sale price while the sale lasts, null without a sale.',
           },
           saleEndsAt: { anyOf: [{ type: 'string', format: 'date-time' }, { type: 'null' }] },
           salePriorPrice: {
+            'x-money': 'buyer',
             anyOf: [{ type: 'number' }, { type: 'null' }],
             description: 'The lowest price of the 30 days before the sale.',
           },
@@ -1435,7 +1458,12 @@ const bulkUpdateProductsPriceBodySchema = {
   properties: {
     mode: { type: 'string', enum: ['percent', 'fixed'] },
     // a change of more than the highest price is no change a price can take
-    value: { type: 'number', minimum: -moneyField.maximum, maximum: moneyField.maximum },
+    value: {
+      'x-money': 'shop',
+      type: 'number',
+      minimum: -moneyField.maximum,
+      maximum: moneyField.maximum,
+    },
 
     scope: {
       type: 'object',
@@ -1458,12 +1486,14 @@ const bulkUpdateProductsPriceBodySchema = {
         },
 
         minPrice: {
+          'x-money': 'shop',
           type: 'number',
           minimum: 0,
           maximum: moneyField.maximum,
           description: 'The usual price of the variant at least, not the sale price.',
         },
         maxPrice: {
+          'x-money': 'shop',
           type: 'number',
           minimum: 0,
           maximum: moneyField.maximum,
@@ -1518,8 +1548,8 @@ const bulkUpdateProductsPriceResponseSchema = {
           id: { type: 'integer' },
           productId: { type: 'integer' },
           name: { type: 'string' },
-          oldPrice: { type: 'number' },
-          newPrice: { type: 'number' },
+          oldPrice: { 'x-money': 'buyer', type: 'number' },
+          newPrice: { 'x-money': 'buyer', type: 'number' },
         },
         required: ['id', 'productId', 'name', 'oldPrice', 'newPrice'],
       },
@@ -1609,6 +1639,7 @@ const stockDeliveryBodySchema = {
     document: { type: 'string', maxLength: 100, description: 'The number of the invoice.' },
     note: { type: 'string', maxLength: 500 },
     unitCost: {
+      'x-money': 'shop',
       type: 'number',
       minimum: 0,
       maximum: 99_999_999.99,
@@ -1636,6 +1667,7 @@ const stockDeliveryBodySchema = {
           barcode: stockBarcodeField,
           quantity: stockQuantityField,
           unitCost: {
+            'x-money': 'shop',
             type: 'number',
             minimum: 0,
             maximum: 99_999_999.99,
@@ -1703,7 +1735,7 @@ const stockVariantSummarySchema = {
       description:
         'Free units: the stock the waiting orders do not hold, without the units that are over.',
     },
-    totalStock: { type: 'integer', description: 'The whole stock.' },
+    totalStock: { 'x-money': 'none', type: 'integer', description: 'The whole stock.' },
     reservedStock: { type: 'integer', description: 'The units the waiting orders hold.' },
     expiredStock: {
       type: 'integer',
@@ -1735,7 +1767,7 @@ const stockDeliveryResponseSchema = {
           ...stockLineRefProperties,
           source: { type: 'string', enum: STOCK_SOURCES },
           supplierBatchNumber: { type: ['string', 'null'] },
-          unitCost: { type: 'number' },
+          unitCost: { 'x-money': 'shop', type: 'number' },
           quantity: { type: 'integer' },
           remaining: { type: 'integer' },
           expiresAt: { type: ['string', 'null'], format: 'date' },
@@ -1837,7 +1869,12 @@ const stockWriteOffResponseSchema = {
               properties: {
                 batchId: { type: 'integer' },
                 quantity: { type: 'integer' },
-                unitCost: { type: 'number' },
+                unitCost: {
+                  'x-money': 'shop',
+                  type: ['number', 'null'],
+                  description:
+                    'What a unit of the batch cost; null for an admin without the right of the money.',
+                },
               },
               required: ['batchId', 'quantity', 'unitCost'],
             },

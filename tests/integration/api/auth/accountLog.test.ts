@@ -168,9 +168,10 @@ describe('the account log', () => {
   });
 
   // a line of root: an admin sees its role, not its browser and not what changed on it
-  it('hides what changed on a line of root from an admin', async () => {
+  // decision 2 of the fourth check: an admin sees no line of root at all, root sees what changed
+  it('gives an admin no line of root, and root the line with what changed', async () => {
     const root = await createUser({ role: 'ROOT' });
-    const admin = await createUser({ role: 'ADMIN' });
+    const admin = await createUser({ role: 'ADMIN', money: false });
     userIds.push(root.id, admin.id);
     const [line] = await inOwnerTx(
       async (db) => {
@@ -199,7 +200,7 @@ describe('the account log', () => {
         ).json().items as { id: number; meta: unknown }[]
       ).find((item) => item.id === line!.id);
 
-    expect((await seen(admin))!.meta).toEqual([]);
+    expect(await seen(admin)).toBeUndefined();
     expect((await seen(root))!.meta).toEqual([
       { field: 'trustedDevice', old: 'Laptop', new: null },
     ]);

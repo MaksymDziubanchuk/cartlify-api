@@ -18,7 +18,7 @@ describe('toOrigin', () => {
     ['HTTPS://Shop.Example.Com', 'https://shop.example.com'],
     ['http://localhost:5173', 'http://localhost:5173'],
   ])('turns %s into %s', async (value, expected) => {
-    const { toOrigin } = await load({ NODE_ENV: 'production', WEB_ORIGIN: '' });
+    const { toOrigin } = await load({ NODE_ENV: 'production' });
 
     expect(toOrigin(value)).toBe(expected);
   });
@@ -33,7 +33,7 @@ describe('toOrigin', () => {
     '',
     '   ',
   ])('rejects %j', async (value) => {
-    const { toOrigin } = await load({ NODE_ENV: 'production', WEB_ORIGIN: '' });
+    const { toOrigin } = await load({ NODE_ENV: 'production' });
 
     expect(toOrigin(value)).toBeNull();
   });
@@ -49,17 +49,14 @@ describe('allowedWebOrigins', () => {
     expect(allowedWebOrigins).toEqual(['https://shop.example.com']);
   });
 
-  // the dev server is a copy of production
+  // the dev server is a copy of production: neither starts without WEB_ORIGIN, so localhost is never
+  // let in by a missing setting
   it.each(['development', 'production'])(
-    'lets nobody in in %s when WEB_ORIGIN is not set',
+    'stops the start in %s when WEB_ORIGIN is only spaces',
     async (mode) => {
-      const { allowedWebOrigins, isAllowedWebOrigin } = await load({
-        NODE_ENV: mode,
-        WEB_ORIGIN: ' ',
-      });
-
-      expect(allowedWebOrigins).toEqual([]);
-      expect(isAllowedWebOrigin('http://localhost:3000')).toBe(false);
+      await expect(load({ NODE_ENV: mode, WEB_ORIGIN: ' ' })).rejects.toThrow(
+        'Missing required env variable: WEB_ORIGIN',
+      );
     },
   );
 
@@ -163,12 +160,11 @@ describe('webUrl', () => {
     expect(webUrl('/auth/callback')).toBe('http://localhost:3000/auth/callback');
   });
 
-  it('refuses to build an address in production without WEB_ORIGIN', async () => {
-    const { webUrl, webOrigin } = await load({ NODE_ENV: 'production', WEB_ORIGIN: '' });
-
-    expect(webOrigin).toBeNull();
-    expect(() => webUrl('/auth/callback')).toThrow(
-      expect.objectContaining({ statusCode: 500, details: { reason: 'WEB_ORIGIN_REQUIRED' } }),
+  // outside the tests the start stops without WEB_ORIGIN (tests/unit/config/env.test.ts): no server
+  // runs that could build an address on nothing
+  it('stops the start in production without WEB_ORIGIN', async () => {
+    await expect(load({ NODE_ENV: 'production', WEB_ORIGIN: '' })).rejects.toThrow(
+      'Missing required env variable: WEB_ORIGIN',
     );
   });
 });

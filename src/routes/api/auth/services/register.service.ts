@@ -10,6 +10,7 @@ import { canManageMoneyOf } from '@helpers/moneyManager.js';
 import { canManageNewslettersOf } from '@helpers/newsletterManager.js';
 import { enabledLocaleOf, mailLocaleOf } from '@helpers/locale.js';
 
+import { isEmailHeld } from './helpers/emailHeld.helper.js';
 import { sendVerifyEmail } from './helpers/sendVerifyEmail.helper.js';
 
 import { setAdminContext, setGuestContext, setUserContext } from '@db/dbContext.service.js';
@@ -42,18 +43,28 @@ async function writeAccount(
   // an account of the address already there: the system reads it, a guest sees no users
   await setAdminContext(tx);
   const [existing] = await tx.$queryRaw<
-    { id: number; isVerified: boolean; authProvider: string; role: Role }[]
+    { id: number; isVerified: boolean; authProvider: string; role: Role; blocked: boolean }[]
   >`
-    select id, "isVerified", "authProvider", role
+    select id, "isVerified", "authProvider", role, "blockedAt" is not null as blocked
     from cartlify.users
     where email = ${email}
   `;
+
+  // an address kept for someone: the one before a change of the email of another account while its
+  // link "this is not me" is open, or the mailbox of a blocked account, written any way
+  if (await isEmailHeld(tx, email)) throw new ConflictError('EMAIL_ALREADY_IN_USE');
 
   let id: number;
 
   if (existing) {
     // a verified account, one of a provider or of an admin belongs to someone
-    if (existing.isVerified || existing.authProvider !== 'LOCAL' || existing.role !== 'USER') {
+    // a blocked one too: no new registration with its address (decision 17 of the check of the logic)
+    if (
+      existing.isVerified ||
+      existing.authProvider !== 'LOCAL' ||
+      existing.role !== 'USER' ||
+      existing.blocked
+    ) {
       throw new ConflictError('EMAIL_ALREADY_IN_USE');
     }
 

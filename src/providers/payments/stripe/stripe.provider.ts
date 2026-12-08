@@ -1,3 +1,4 @@
+import env from '@config/env.js';
 import stripe from './stripeClient.js';
 import { stripeDtoSchemas } from './stripe.dtoSchemas.js';
 import { ServiceUnavailableError } from '@utils/errors.js';
@@ -11,9 +12,11 @@ import {
   mapCreatedCheckoutSession,
   readCheckoutSessionStatus,
   readStripePaidPage,
+  STRIPE_PAYMENT_METHODS,
 } from './stripeCheckout.helper.js';
 import { getStripeDispute, putStripeDisputeEvidence } from './stripeDispute.helper.js';
 import { getStripeReview, openStripeReviewOf } from './stripeReview.helper.js';
+import { stripeFeeOf } from './stripeFees.helper.js';
 import {
   findStripeRefund,
   getStripeRefund,
@@ -27,7 +30,35 @@ import type { PaymentPageCloseResult, PaymentProvider } from '../types.js';
 
 // the smallest total stripe takes: it refuses a card payment below 0.50 in EUR and USD (another
 // currency of the shop may have another minimum)
-const STRIPE_MINIMUM_TOTAL = 0.5;
+// the smallest charge of stripe by currency (the minimum and maximum charge amounts of its docs);
+// a currency it does not list takes the 0.50 of the euro and the dollar
+const STRIPE_MINIMUM_TOTALS: Readonly<Record<string, number>> = {
+  aed: 2,
+  aud: 0.5,
+  bgn: 1,
+  brl: 0.5,
+  cad: 0.5,
+  chf: 0.5,
+  czk: 15,
+  dkk: 2.5,
+  eur: 0.5,
+  gbp: 0.3,
+  hkd: 4,
+  huf: 175,
+  inr: 0.5,
+  jpy: 50,
+  mxn: 10,
+  myr: 2,
+  nok: 3,
+  nzd: 0.5,
+  pln: 2,
+  ron: 2,
+  sek: 3,
+  sgd: 0.5,
+  thb: 10,
+  usd: 0.5,
+};
+const STRIPE_MINIMUM_TOTAL = STRIPE_MINIMUM_TOTALS[env.SHOP_CURRENCY] ?? 0.5;
 
 // where stripe delivers its events: the stripe router is registered under /api/payments/stripe
 export const STRIPE_WEBHOOK_PATH = '/api/payments/stripe/webhook';
@@ -36,6 +67,7 @@ export const stripeProvider: PaymentProvider = {
   name: 'stripe',
   label: 'Stripe',
   minimumTotal: STRIPE_MINIMUM_TOTAL,
+  methods: STRIPE_PAYMENT_METHODS,
   // stripe closes a checkout session no sooner than 30 minutes after it was opened and keeps it
   // no longer than a day
   pageMinutes: { least: 30, mostWithReservation: 24 * 60 },
@@ -122,7 +154,7 @@ export const stripeProvider: PaymentProvider = {
         throw new ServiceUnavailableError('PAYMENT_PROVIDER_UNAVAILABLE', undefined, readErr);
       }
 
-      // closed already, by stripe or by the reservation timer
+      // closed already, by stripe or by the reservation timer, or a page stripe has no record of
       if (status === 'expired') return { state: 'closed' };
 
       // the money is taken
@@ -173,5 +205,9 @@ export const stripeProvider: PaymentProvider = {
   // the page of a stripe order is its checkout session
   readPaidPage(sessionId) {
     return readStripePaidPage(sessionId);
+  },
+
+  feeOf(line) {
+    return stripeFeeOf(line);
   },
 };

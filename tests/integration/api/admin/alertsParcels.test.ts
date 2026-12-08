@@ -15,13 +15,14 @@ import {
 } from '../../../helpers/carrierOrders.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { asAdmin } from '../../../helpers/db.js';
+import { inRoleTx } from '../../../helpers/ownerDb.js';
 import {
   closeSessions,
   createProduct,
   createUser,
   type TestUser,
 } from '../../../helpers/factories.js';
-import { holdForReview } from '../../../helpers/orders.js';
+import { holdForReview, shipOrder } from '../../../helpers/orders.js';
 import { moveClock } from '../../../helpers/payments.js';
 import { deliveryHarness } from '../../../helpers/providers.js';
 import { resetShopSettings, setShopSettings } from '../../../helpers/shopSettings.js';
@@ -218,16 +219,25 @@ describe('parcels_void_pending', () => {
 });
 
 describe('parcels_coming_back', () => {
-  it('counts a parcel going back with units no statement holds, until the admin tells the refusal', async () => {
+  // a parcel going back, or back at the shop with no event of its way back, opens the statement of
+  // the system at once (decision 13 of the check of the logic, decision 10 of its second check): the
+  // case is a parcel back whose statement was not made (the step failed, which is logged)
+  it('counts a parcel back at the shop with units no statement holds, until the admin tells the refusal', async () => {
     const { orderId, parcel, itemId } = await orderWithParcel();
     const paidAt = await paidAtOf(orderId);
     await event('collected', parcel, paidAt);
 
     await expectCase('parcels_coming_back', orderId, false);
-    await event('returning', parcel);
-    await expectCase('parcels_coming_back', orderId, true);
-    // back at the shop: still a case
-    await event('returned', parcel);
+    // back, and the statement of the system was not made
+    await inRoleTx(
+      'postgres',
+      (db) =>
+        db.rows(
+          `update cartlify.order_shipments set state = 'returned' where "orderId" = $1`,
+          orderId,
+        ),
+      { commit: true },
+    );
     await expectCase('parcels_coming_back', orderId, true);
 
     const refusal = await send('POST', '/api/returns', {
@@ -240,6 +250,18 @@ describe('parcels_coming_back', () => {
     expect(refusal.statusCode).toBe(201);
     await expectCase('parcels_coming_back', orderId, false);
   });
+
+  it.each(['returning', 'returned'] as const)(
+    'counts no parcel the carrier tells is %s: the statement of the system holds its units at once',
+    async (kind) => {
+      const { orderId, parcel } = await orderWithParcel();
+      await event('collected', parcel, await paidAtOf(orderId));
+
+      await event(kind, parcel);
+
+      await expectCase('parcels_coming_back', orderId, false);
+    },
+  );
 });
 
 describe('parcels_lost', () => {
@@ -292,6 +314,39 @@ describe('parcels_ahead_of_order', () => {
   it('counts a cancelled order whose parcel the carrier took anyway (scenario 29)', async () => {
     const { orderId, parcel } = await orderWithParcel('Generic');
     await cancelPaidOrder(admin.id, orderId);
+
+    await expectCase('parcels_ahead_of_order', orderId, false);
+    await event('collected', parcel);
+    await expectCase('parcels_ahead_of_order', orderId, true);
+  });
+
+  // the carrier took the parcel before the cancel; a problem it tells later changes the row of the
+  // parcel, not the moment it went (fable-final-1, N1)
+  it('leaves a cancelled order whose parcel went before the cancel, though the carrier tells of a problem later', async () => {
+    const { orderId, parcel } = await orderWithParcel();
+    await event('collected', parcel, await paidAtOf(orderId));
+    await inRoleTx(
+      'postgres',
+      (db) =>
+        db.rows(
+          `update cartlify.orders set status = 'cancelled', "cancelledAt" = now() at time zone 'UTC' where id = $1`,
+          orderId,
+        ),
+      { commit: true },
+    );
+
+    await event('problem', parcel);
+
+    await expectCase('parcels_ahead_of_order', orderId, false);
+  });
+
+  // the void at the carrier may not have happened, or the box with its label went to the courier
+  // anyway: the parcel stays voided (its cost went back in the journal), the mark of it holds the
+  // order before the admin, who sorts it out with the carrier (the decision on revivedAt, 12)
+  it('counts an order whose voided parcel the carrier took after all', async () => {
+    const { orderId, parcel } = await orderWithParcel();
+    const voided = await send('POST', `/api/orders/${orderId}/parcels/void`, {});
+    expect(voided.statusCode).toBe(200);
 
     await expectCase('parcels_ahead_of_order', orderId, false);
     await event('collected', parcel);
@@ -353,7 +408,8 @@ describe('parcels_ahead_of_order', () => {
   it('counts a sent order whose parcel the carrier took from its void, the parcels holding just what was bought', async () => {
     const { orderId, parcel } = await orderWithParcel('Generic');
     expect((await send('POST', `/api/orders/${orderId}/parcels/void`, {})).statusCode).toBe(200);
-    await asAdmin((tx) => tx.order.update({ where: { id: orderId }, data: { status: 'shipped' } }));
+    // sent another way: the order follows that send (follow_order_parcels)
+    await shipOrder(orderId);
 
     await expectCase('parcels_ahead_of_order', orderId, false);
     await event('collected', parcel);
@@ -361,8 +417,9 @@ describe('parcels_ahead_of_order', () => {
   });
 
   // one parcel delivered, the other lost and its goods in a statement of the buyer: no event will
-  // deliver the order, the admin does
-  it('counts a sent order whose parcels are all over, one delivered, nothing left to wait for', async () => {
+  // come, the statement lets the parcels deliver the order (decision 6 of the final check of the
+  // logic), and nothing is left for the admin
+  it('delivers a sent order whose parcels are all over once a statement of the buyer holds the units lost', async () => {
     setShopSettings(CARRIER_SHOP);
     const mug = await createProduct({ price: 10, stock: 5, ...SIZED });
     const lamp = await createProduct({ price: 30, stock: 5, ...SIZED });
@@ -414,9 +471,9 @@ describe('parcels_ahead_of_order', () => {
           tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } }),
         )
       ).status,
-    ).toBe('shipped');
+    ).toBe('delivered');
 
-    await expectCase('parcels_ahead_of_order', orderId, true);
+    await expectCase('parcels_ahead_of_order', orderId, false);
   });
 });
 

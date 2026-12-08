@@ -1,5 +1,7 @@
 import { Prisma } from '@prisma/client';
 
+import env from '@config/env.js';
+
 import { prisma, tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeAdminAuditLog } from '@db/adminAudit.helper.js';
@@ -45,6 +47,8 @@ type KindFields = Pick<
   | 'retentionNewsletterConsentDays'
   | 'retentionNewsletterRecipientsDays'
   | 'retentionTaxDocumentsDays'
+  | 'retentionUnverifiedAccountsDays'
+  | 'retentionBlockedEmailsDays'
 >;
 
 // the columns a kind keeps beside its text (db/06): a contract the three of the contract, a privacy
@@ -69,6 +73,14 @@ export function kindFieldsOf(args: {
   if (unexpected.length) {
     throw new BadRequestError('LEGAL_DOCUMENT_FIELDS_UNEXPECTED', { kind, fields: unexpected });
   }
+  // a term with a bound of the law below which no policy keeps the data (the env of the server)
+  const minimum = env.RETENTION_TAX_DOCUMENTS_MIN_DAYS;
+  if (retention && retention.taxDocumentsDays < minimum) {
+    throw new BadRequestError('LEGAL_RETENTION_BELOW_MINIMUM', {
+      field: 'taxDocumentsDays',
+      minimum,
+    });
+  }
 
   if (contract) {
     const returnAddress = contract.returnAddress.trim();
@@ -92,6 +104,8 @@ export function kindFieldsOf(args: {
       retentionNewsletterConsentDays: retention.newsletterConsentDays,
       retentionNewsletterRecipientsDays: retention.newsletterRecipientsDays,
       retentionTaxDocumentsDays: retention.taxDocumentsDays,
+      retentionUnverifiedAccountsDays: retention.unverifiedAccountsDays,
+      retentionBlockedEmailsDays: retention.blockedEmailsDays,
     };
   }
 

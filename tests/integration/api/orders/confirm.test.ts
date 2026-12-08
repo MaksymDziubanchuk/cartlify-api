@@ -31,7 +31,7 @@ import {
   placeOrder,
   seenItemsTotal,
   shippingData,
-  seenStatusOf,
+  recordSend,
 } from '../../../helpers/orders.js';
 import { markVariantDeleted, stripVariantImages } from '../../../helpers/variants.js';
 
@@ -1143,17 +1143,12 @@ describe('the order answers after the confirmation', () => {
     ]);
   });
 
-  it('PATCH /api/orders/:orderId/status gives the admin where to ship the order', async () => {
+  it('POST /api/orders/:orderId/shipments gives the admin where to ship the order', async () => {
     const user = await newUser();
     const admin = await newUser({ role: 'ADMIN' });
     const orderId = await placeOrder(app, csrf, user, await newProduct(), 'paid');
 
-    const res = await app.inject({
-      method: 'PATCH',
-      url: `/api/orders/${orderId}/status`,
-      headers: withCsrf(csrf, accessCookie(admin)),
-      payload: { from: await seenStatusOf(orderId), status: 'shipped' },
-    });
+    const res = await recordSend(app, csrf, admin, orderId);
 
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ status: 'shipped', delivery: deliveryAnswer });

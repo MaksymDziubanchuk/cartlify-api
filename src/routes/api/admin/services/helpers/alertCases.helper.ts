@@ -14,7 +14,9 @@ import {
   parcelCaseSql,
   type ParcelAlertCase,
 } from '../../../orders/services/helpers/parcelCases.helper.js';
+import { PICKUP_REFUSAL_DUE } from '../../../orders/services/helpers/pickupRefusal.helper.js';
 import { andOf, returnConditions } from '../../../returns/services/helpers/returnFilters.helper.js';
+import { BOUNCED_MAILS } from '../../../orders/services/bouncedMails.service.js';
 import {
   MONEY_REFUNDS,
   moneyRefundConditions,
@@ -39,18 +41,26 @@ type Db = Prisma.TransactionClient;
 export type CaseKind = Exclude<
   AdminAlertKind,
   | 'worker_stalled'
+  | 'automation_failed'
+  | 'payment_fees_foreign'
   | 'delivery_provider_down'
   | 'shop_settings_incomplete'
   | 'shop_locale_missing'
   | 'newsletter_sending_halted'
+  | 'tax_vat_change_pending'
+  | 'shop_mails_bouncing'
 >;
 
 const SINGLE_STATE_KINDS = new Set<AdminAlertKind>([
   'worker_stalled',
+  'automation_failed',
+  'payment_fees_foreign',
   'delivery_provider_down',
   'shop_settings_incomplete',
   'shop_locale_missing',
   'newsletter_sending_halted',
+  'tax_vat_change_pending',
+  'shop_mails_bouncing',
 ]);
 
 export const isCaseKind = (kind: AdminAlertKind): kind is CaseKind => !SINGLE_STATE_KINDS.has(kind);
@@ -248,6 +258,23 @@ const periodsEnded = (at: Date) => {
   ) as t`;
 };
 
+// the sales the thresholds stopped (note_sales_stopped): a case is a threshold (t.id the first of its
+// countries) whose stop is of its period now: of the year in force, or of the last 12 months
+const salesStopped = (at: Date) => {
+  const cycles = cyclesNow(at);
+  return Prisma.sql`from (
+    select min(c.country) as id,
+           max(c."salesStoppedAt") filter (where
+             case when c."thresholdPeriod" = 'rolling_12'::cartlify."ThresholdPeriod"
+                  then c."salesStoppedAt" >= ${cycles.rolling}::timestamp
+                  else c."salesStoppedFrom" = (${cycles.years}::timestamp[])[coalesce(c."thresholdStartMonth", 1)]
+             end) as at
+    from cartlify.shop_countries as c
+    where c."thresholdAmount" is not null
+    group by coalesce('group:' || c."thresholdGroup", 'country:' || c.country)
+  ) as t`;
+};
+
 // the cases kept in redis (taxAlerts.helper.ts), read before the snapshot: their ids and times
 const casesOfRedis = (window: AlertWindow): Cases => ({
   from: Prisma.sql`from unnest(${window.ids ?? []}::text[], ${window.times ?? []}::timestamp[]) as t(id, at)`,
@@ -279,20 +306,25 @@ const CASES: Record<CaseKind, (window: AlertWindow) => Cases> = {
       and t."updatedAt" < ${utcTime(window.before ?? new Date(0))}
       and ${deliveryMethodIs('pickup')}`,
   }),
-  // orders with a send the shop owes something for, sent long ago, whose cost is not written: no
-  // line of the money journal of what the shop pays the carrier names the send (the filters
-  // shippingCostMissing and shippedTo of the list of orders)
-  shipped_without_cost: (window) => ({
+  // a pickup whose buyer was reminded to collect it: the system refuses it as many days later
+  // (pickups.service.ts), whatever the shop did with it; told at once, no threshold (a pickup
+  // handed over and not marked collected would go back by itself, fable-final-3, V1)
+  pickup_refusal_soon: () => ({ from: ORDERS, where: PICKUP_REFUSAL_DUE }),
+  // orders with a send whose cost is not written: no line of the money journal of what the shop
+  // pays the carrier names the send (the filter shippingCostMissing of the list of orders); a voided
+  // parcel of the delivery provider is owed nothing. The cost waits for a person with the right of
+  // the money: a case at once
+  shipped_without_cost: () => ({
     from: ORDERS,
     where: Prisma.sql`exists (
       select 1 from cartlify.order_shipments s
-      where s."orderId" = t.id and s."returnId" is null and s.expense
+      where s."orderId" = t.id and s."returnId" is null
+        and s.state <> 'voided'::cartlify."ParcelState"
         and not exists (
           select 1 from cartlify.money_log l
           where l."orderShipmentId" = s.id and l.purpose = 'shipping'::cartlify."MoneyPurpose"
             and l.method is null
         )
-        and s."shippedAt" < ${utcTime(window.before ?? new Date(0))}
     )`,
   }),
   // shipped by hand, the send on its way has no tracking number and was sent so many days ago
@@ -302,7 +334,7 @@ const CASES: Record<CaseKind, (window: AlertWindow) => Cases> = {
     where: Prisma.sql`t.status = 'shipped'::cartlify."OrderStatus"
       and exists (
         select 1 from cartlify.order_shipments s
-        where s."orderId" = t.id and s."returnId" is null and s."rolledBackAt" is null
+        where s."orderId" = t.id and s."returnId" is null
           and s."trackingNumber" is null
           and s."shippedAt" < ${utcTime(window.before ?? new Date(0))}
       )`,
@@ -313,6 +345,7 @@ const CASES: Record<CaseKind, (window: AlertWindow) => Cases> = {
   parcels_not_collected: parcelCases('not_collected'),
   parcels_void_pending: parcelCases('void_pending'),
   parcels_coming_back: parcelCases('coming_back'),
+  parcels_problem: parcelCases('problem'),
   parcels_lost: parcelCases('lost'),
   parcels_ahead_of_order: parcelCases('ahead'),
   // the refunds of the late payments the shop gave back, that came to their state since the time:
@@ -341,6 +374,9 @@ const CASES: Record<CaseKind, (window: AlertWindow) => Cases> = {
   // root: the statements whose money does not fit in what is left of the payment, and the ones of an
   // order whose money already with the buyer gave more than its statements took
   returns_money_short: () => returnCases({ state: 'open', moneyShort: true }),
+  // the money of a row on the shelf waits for root or an admin with the right: an admin without it
+  // put the goods there (return_items."moneyAwaitsManager")
+  returns_money_to_send: () => returnCases({ state: 'open', moneyAwaitsManager: true }),
   // statements of return: the same conditions as the filters of the list of the statements
   returns_manual_check: () =>
     returnCases({ state: 'open', source: 'form_manual', accepted: false }),
@@ -394,6 +430,12 @@ const CASES: Record<CaseKind, (window: AlertWindow) => Cases> = {
   expired_batches: () => ({
     from: BATCHES,
     where: Prisma.sql`t.remaining > 0 and t."expiresAt" < cartlify.shop_today()`,
+  }),
+  // the mails of the buyers that did not arrive: a case is a mail (t.id order-<id>-<kind>,
+  // return-<id>-<kind>), the list of them counts them all
+  buyer_mails_bounced: () => ({
+    from: Prisma.sql`from ${BOUNCED_MAILS} as t`,
+    where: Prisma.sql`true`,
   }),
   // chats with a message no admin has read
   chats_waiting: () => ({
@@ -472,7 +514,10 @@ const CASES: Record<CaseKind, (window: AlertWindow) => Cases> = {
     where: Prisma.sql`t.period = 'rolling_12' and t.held and t.sales <= t.amount`,
   }),
   // root: an order refused for the threshold where the shop is not registered, in the period
-  tax_sales_stopped: casesOfRedis,
+  tax_sales_stopped: () => ({
+    from: salesStopped(new Date()),
+    where: Prisma.sql`t.at is not null`,
+  }),
   // root, informs: so many refusals within the limit of a parcel in the last days
   tax_parcel_limit_refusals: casesOfRedis,
   // root, informs: a rate that starts before the time (it became one when it was so many days ahead)

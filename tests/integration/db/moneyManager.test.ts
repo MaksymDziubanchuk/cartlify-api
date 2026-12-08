@@ -39,8 +39,8 @@ const SET = 'select cartlify.money_set_manager($1::int, $2::boolean) as changed'
 
 beforeAll(async () => {
   root = await newUser({ role: 'ROOT' });
-  plainAdmin = await newUser({ role: 'ADMIN' });
-  manager = await newUser({ role: 'ADMIN' });
+  plainAdmin = await newUser({ role: 'ADMIN', money: false });
+  manager = await newUser({ role: 'ADMIN', money: false });
   stranger = await newUser();
   await giveMoneyRight(root.id, manager.id);
 });
@@ -94,7 +94,7 @@ describe('cartlify.money_manager', () => {
   });
 
   it('is its own right: the right to run the newsletters does not give it', async () => {
-    const admin = await newUser({ role: 'ADMIN' });
+    const admin = await newUser({ role: 'ADMIN', money: false });
     await giveNewsletterRight(root.id, admin.id);
 
     const [row] = await inRolledBackTx(async (db) => {
@@ -110,7 +110,7 @@ describe('cartlify.money_manager', () => {
 
 describe('cartlify.money_set_manager', () => {
   it('allows an admin and takes the right away again; a repeated step changes nothing', async () => {
-    const admin = await newUser({ role: 'ADMIN' });
+    const admin = await newUser({ role: 'ADMIN', money: false });
 
     const steps = await inRolledBackTx(async (db) => {
       await db.as(ROOT());
@@ -134,7 +134,7 @@ describe('cartlify.money_set_manager', () => {
   });
 
   it('works at once for the admin: the right is read from the database on every call', async () => {
-    const admin = await newUser({ role: 'ADMIN' });
+    const admin = await newUser({ role: 'ADMIN', money: false });
 
     const answers = await inRolledBackTx(async (db) => {
       await db.as({ role: 'ADMIN', userId: admin.id });
@@ -150,7 +150,7 @@ describe('cartlify.money_set_manager', () => {
   });
 
   it('changes the right of the money of that admin only, and nothing else of the account', async () => {
-    const admin = await newUser({ role: 'ADMIN' });
+    const admin = await newUser({ role: 'ADMIN', money: false });
 
     const rows = await inRolledBackTx(async (db) => {
       await db.as(ROOT());
@@ -203,7 +203,7 @@ describe('cartlify.money_set_manager', () => {
   );
 
   it('is done by root without an account too: root is root', async () => {
-    const admin = await newUser({ role: 'ADMIN' });
+    const admin = await newUser({ role: 'ADMIN', money: false });
 
     const changed = await inRolledBackTx(async (db) => {
       await db.as({ role: 'ROOT' });
@@ -267,7 +267,7 @@ describe('cartlify.money_set_manager', () => {
 
 describe('the right of the money, on the account', () => {
   it('goes off by itself when root takes the role of admin away, together with the right of the newsletters', async () => {
-    const admin = await newUser({ role: 'ADMIN' });
+    const admin = await newUser({ role: 'ADMIN', money: false });
     await giveMoneyRight(root.id, admin.id);
     await giveNewsletterRight(root.id, admin.id);
 

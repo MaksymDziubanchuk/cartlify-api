@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 // releases each with cartlify.expire_order_reservation. The database is replaced here: the
 // integration tests share one database, and a sweep there would release the reservations other
 // files keep over on purpose (a late payment, an expired page)
-const findMany = jest.fn<(args: unknown) => Promise<Array<{ id: number }>>>();
+const findMany =
+  jest.fn<(args: unknown) => Promise<Array<{ id: number; reservationExpiresAt?: Date }>>>();
 const queryRaw =
   jest.fn<(strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>>();
 const setAdminContext = jest.fn<(db: unknown) => Promise<void>>();
@@ -16,9 +17,28 @@ jest.unstable_mockModule('@db/client.js', () => ({
   tx: (fn: (tx: typeof db) => Promise<unknown>) => fn(db),
 }));
 jest.unstable_mockModule('@db/dbContext.service.js', () => ({ setAdminContext }));
-jest.unstable_mockModule('@redis/client.js', () => ({ getRedis: jest.fn() }));
+jest.unstable_mockModule('@redis/client.js', () => ({
+  getRedis: jest.fn(),
+  isRedisReady: () => false,
+}));
+const closePaymentPage = jest.fn<(pageId: string) => Promise<unknown>>();
 jest.unstable_mockModule('@providers/payments/index.js', () => ({
-  getPaymentProvider: jest.fn(),
+  getPaymentProvider: () => ({ closePaymentPage }),
+}));
+// the lines of the journal of the system the sweep writes (asAutomation gives them their source)
+const writeSystemLog = jest.fn<(...args: unknown[]) => Promise<void>>();
+const writeSystemFailure = jest.fn<(...args: unknown[]) => Promise<void>>();
+jest.unstable_mockModule('@db/systemLog.helper.js', () => ({
+  writeSystemLog,
+  writeSystemFailure,
+}));
+// the link of the page the order keeps: the sweep closes a page first (none here: the page itself
+// is the integration tests', worker/orderTimeout.test.ts)
+const getOrderPaymentPageLink = jest.fn<(orderId: number) => Promise<unknown>>();
+jest.unstable_mockModule('@routes/api/orders/services/helpers/orderTimeoutQueue.helper.js', () => ({
+  attemptsKeyOf: (key: string) => `${key}:attempts`,
+  deleteOrderPaymentPageLink: jest.fn(),
+  getOrderPaymentPageLink,
 }));
 // the step of a paid page the timer shares with the payment webhook: none of this sweep
 jest.unstable_mockModule('@routes/api/payments/services/helpers/settlePaidPage.helper.js', () => ({
@@ -49,6 +69,10 @@ beforeEach(() => {
   findMany.mockReset();
   queryRaw.mockReset();
   setAdminContext.mockReset().mockResolvedValue(undefined);
+  getOrderPaymentPageLink.mockReset().mockResolvedValue(null);
+  closePaymentPage.mockReset();
+  writeSystemLog.mockReset().mockResolvedValue(undefined);
+  writeSystemFailure.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -67,7 +91,7 @@ describe('processMissedOrderReservationExpiries', () => {
         status: 'waiting',
         reservationExpiresAt: { lt: new Date(NOW.getTime() - 300_000) },
       },
-      select: { id: true },
+      select: { id: true, reservationExpiresAt: true },
       orderBy: { reservationExpiresAt: 'asc' },
       take: 25,
     });
@@ -123,6 +147,54 @@ describe('processMissedOrderReservationExpiries', () => {
     await processMissedOrderReservationExpiries(log, 100);
 
     expect(JSON.stringify(log.error.mock.calls)).not.toContain('10.0.0.5');
+  });
+
+  it('looks for the page of each order before it releases it', async () => {
+    findMany.mockResolvedValue([{ id: 51 }, { id: 52 }]);
+    releasing({ 51: true, 52: true });
+
+    await processMissedOrderReservationExpiries(workerLog(), 100);
+
+    expect(getOrderPaymentPageLink.mock.calls.map((call) => call[0])).toEqual([51, 52]);
+  });
+
+  // the provider cannot close the page (it answers with an error each time): a reservation that
+  // ended long ago is released the way its timer releases it, so the units do not stay held for
+  // ever, and the journal of the system says the page was not closed (the alert automation_failed);
+  // a payment that still comes is one the order can no longer take (pay_order)
+  it('releases a reservation over for half an hour whose page cannot be closed, and writes the failure', async () => {
+    const expiredAt = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000);
+    findMany.mockResolvedValue([
+      { id: 61, reservationExpiresAt: expiredAt(31) },
+      { id: 62, reservationExpiresAt: expiredAt(10) },
+    ]);
+    getOrderPaymentPageLink.mockResolvedValue({ provider: 'stripe', pageId: 'cs_test_kept' });
+    closePaymentPage.mockRejectedValue(
+      Object.assign(new Error('provider unavailable'), {
+        errorCode: 'PAYMENT_PROVIDER_UNAVAILABLE',
+      }),
+    );
+    releasing({ 61: true, 62: true });
+    const log = workerLog();
+
+    expect(await processMissedOrderReservationExpiries(log, 100)).toBe(1);
+
+    // the younger one waits for the provider, its page is tried again on the next run
+    expect(queryRaw.mock.calls.map((call) => call[1])).toEqual([61]);
+    expect(writeSystemFailure).toHaveBeenCalledTimes(1);
+    expect(writeSystemFailure).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entityType: 'order',
+        entityId: 61,
+        event: 'worker.failed',
+        changes: [{ field: 'job', old: null, new: 'payment page close' }],
+      }),
+      expect.any(String),
+    );
+    expect(log.error).toHaveBeenCalledWith(
+      expect.objectContaining({ orderId: 62 }),
+      'missed order reservation expiry failed',
+    );
   });
 
   it('releases nothing when nothing is overdue', async () => {

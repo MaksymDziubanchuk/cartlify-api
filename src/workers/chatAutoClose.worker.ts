@@ -1,4 +1,5 @@
 import { failureCodeOf, failureOf } from '@helpers/failureOf.js';
+import { markWorkerBeat, markWorkerStarted, markWorkerStopped } from '@redis/workerBeats.js';
 import { asAutomation, writeSystemFailure } from '@db/systemLog.helper.js';
 
 import { autoCloseSupportChats } from '../routes/api/chat/services/autoCloseChats.service.js';
@@ -23,6 +24,7 @@ async function sweep(log: WorkerLogger): Promise<void> {
   try {
     const done = await asAutomation('worker.chat_auto_close', () => autoCloseSupportChats(log));
     if (done.warned > 0 || done.closed > 0) log.info(done, 'chat auto close worker ran');
+    await markWorkerBeat('chat_auto_close');
   } catch (err: unknown) {
     // a failure of the pass is logged and the next run tries again; the chats stay open
     log.error(failureOf(err), 'chat auto close worker failed');
@@ -44,6 +46,7 @@ async function sweep(log: WorkerLogger): Promise<void> {
 
 export function startChatAutoCloseWorker(log: WorkerLogger): void {
   if (timer) return;
+  markWorkerStarted('chat_auto_close');
 
   timer = setInterval(() => {
     if (currentRun) return;
@@ -58,6 +61,7 @@ export function startChatAutoCloseWorker(log: WorkerLogger): void {
 }
 
 export async function stopChatAutoCloseWorker(): Promise<void> {
+  markWorkerStopped('chat_auto_close');
   if (timer) {
     clearInterval(timer);
     timer = null;

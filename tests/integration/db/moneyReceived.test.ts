@@ -4,6 +4,7 @@ import { prisma } from '@db/client.js';
 
 import { inRolledBackTx, type Actor, type DbSession } from '../../helpers/db.js';
 import { paidOrderOf, type DeliveryRule, type Items } from '../../helpers/dbOrders.js';
+import { asDbSession, inSuperuserTx } from '../../helpers/ownerDb.js';
 import {
   SYSTEM,
   begun,
@@ -50,18 +51,21 @@ import {
 let buyer: TestUser;
 let admin: TestUser;
 let root: TestUser;
+// an admin without the right to handle the money (the helpers of the statements give it to admin)
+let clerk: TestUser;
 let product: TestProduct;
 
 beforeAll(async () => {
   buyer = await createUser();
-  admin = await createUser({ role: 'ADMIN' });
+  admin = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
+  clerk = await createUser({ role: 'ADMIN', money: false });
   product = await createProduct({ price: 10, stock: 400 });
 });
 
 afterAll(async () => {
   try {
-    await closeSessions([buyer.id, admin.id, root.id]);
+    await closeSessions([buyer.id, admin.id, root.id, clerk.id]);
   } finally {
     await prisma.$disconnect();
   }
@@ -75,16 +79,19 @@ const asAdmin = (db: DbSession) => db.as({ role: 'ADMIN', userId: admin.id });
 // two units at 10 and a delivery of 5: an order of 25, sent
 const DELIVERY: DeliveryRule = { flat: 5, freeFrom: null, expected: 5 };
 
-async function sentOrder(db: DbSession) {
-  const items: Items = [[product.variantId, 2]];
+async function sentOrder(db: DbSession, units = 2) {
+  const items: Items = [[product.variantId, units]];
   const orderId = await paidOrderOf(db, buyer.id, admin.id, items, DELIVERY);
+  // the admin records the send: the paid order follows it to shipped (follow_order_parcels)
   await asAdmin(db);
-  await db.rows(
-    `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-    orderId,
-  );
   const [send] = await db.rows<{ id: number }>(
     `insert into cartlify.order_shipments ("orderId", carrier) values ($1::int, 'DHL') returning id`,
+    orderId,
+  );
+  // the route sends the mail of the move the send made (orderMoveMails.helper.ts)
+  await db.rows(
+    `update cartlify.orders set "statusMails" = '[]'::jsonb
+     where id = $1 and "statusMails" <> '[]'::jsonb returning id`,
     orderId,
   );
   return { orderId, sendId: send!.id, itemIds: await itemIdsOf(db, admin.id, orderId) };
@@ -114,6 +121,81 @@ async function refundedStatement(db: DbSession, orderId: number, itemId: number)
   const transfer = await begun(db, admin.id, made!.id);
   await settledOf(db, transfer.key as string, `re_${made!.id}`, 'succeeded');
   return { returnId: made!.id, rowId: row!.id };
+}
+
+// a statement of an admin for both units of a sent order whose money went ahead of the goods (the
+// proof of the parcel confirmed), and the goods never came: the row is not arrived with its money
+// back (20, with the delivery of 5), and the order is cancelled, all of it went back
+// (units and a row lowered to a sum of its own, when given: the transfer sends that much)
+async function paidAheadNeverCame(
+  db: DbSession,
+  orderId: number,
+  itemId: number,
+  { units = 2, lowered = null }: { units?: number; lowered?: number | null } = {},
+) {
+  await asAdmin(db);
+  const [made] = await db.rows<{ id: number }>(
+    `select cartlify.create_return(
+       $1::int, jsonb_build_array(jsonb_build_object('orderItemId', $2::int, 'quantity', $3::int)),
+       'admin'::cartlify."ReturnSource", 'other'::cartlify."ReturnBasis",
+       'defect'::cartlify."ReturnReason", null, 'Test Buyer', 'buyer@example.com', null, null, 4,
+       'Europe/Madrid'
+     ) as id`,
+    orderId,
+    itemId,
+    units,
+  );
+  await asAdmin(db);
+  await db.rows(
+    'select 1 as done from cartlify.confirm_return_proof($1::int, 0::numeric)',
+    made!.id,
+  );
+  const [row] = await rowsOf(db, admin.id, made!.id);
+  let key: string;
+  if (lowered === null) {
+    key = (await begun(db, admin.id, made!.id)).key as string;
+  } else {
+    // a sum of its own is money of the shop: root lowers it
+    const out = await call<{ result: Record<string, unknown> }>(
+      db,
+      asRoot(),
+      'select cartlify.begin_return_refund($1::int, null::int[], $2::jsonb) as result',
+      made!.id,
+      JSON.stringify([{ itemId: row!.id, amount: lowered, note: 'A part of the price off.' }]),
+    );
+    if (!out.ok) throw new Error(`begin_return_refund refused: ${out.message}`);
+    key = out.rows[0]!.result.key as string;
+  }
+  await settledOf(db, key, `re_ahead_${made!.id}`, 'succeeded');
+  await asAdmin(db);
+  await db.rows(
+    `select 1 as done from cartlify.receive_return_items($1::int, $2::jsonb, '{"buyerPaid": 0}'::jsonb)`,
+    made!.id,
+    JSON.stringify([{ itemId: row!.id, quantity: units, goods: 'not_arrived' }]),
+  );
+  return { returnId: made!.id, rowId: row!.id, key };
+}
+
+// where the order stands, as an admin reads it
+async function orderStateOf(db: DbSession, orderId: number) {
+  await asAdmin(db);
+  const [row] = await db.rows<{ status: string; returnStatus: string; cancelled: boolean }>(
+    `select status::text as status, "returnStatus"::text as "returnStatus",
+            "cancelledAt" is not null as cancelled
+     from cartlify.orders where id = $1`,
+    orderId,
+  );
+  return row!;
+}
+
+// the mails the moves of the order owe its buyer (orders.statusMails), as an admin reads them
+async function moveMailsOf(db: DbSession, orderId: number) {
+  await asAdmin(db);
+  const [row] = await db.rows<{ mails: unknown }>(
+    'select "statusMails" as mails from cartlify.orders where id = $1',
+    orderId,
+  );
+  return row!.mails;
 }
 
 const RECEIVED = `select cartlify.record_money_received($1::int, $2::jsonb, $3::cartlify."OutsideMethod", $4, $5::timestamp) as result`;
@@ -238,7 +320,8 @@ describe('record_money_received', () => {
       ['delivery', '5.00', out.sent[0]!.id],
     ]);
     expect(out.after).toMatchObject({ refundedTotal: '18.00', closed: true });
-    expect(out.order!.returnStatus).toBe('full');
+    // what the buyer gave back is no return any more: the delivery is not back with the units
+    expect(out.order!.returnStatus).toBe('partial');
   });
 
   it('writes the money the buyer gave back on the rows, and the statement has that much less back', async () => {
@@ -374,13 +457,85 @@ describe('record_money_received', () => {
       const { orderId, itemIds } = await sentOrder(db);
       const { returnId, rowId } = await refundedStatement(db, orderId, itemIds[0]!);
       const items = [{ itemId: rowId, amount: 5 }];
-      const byAdmin = await receivedAs(db, { role: 'ADMIN', userId: admin.id }, returnId, items);
+      const byAdmin = await receivedAs(db, { role: 'ADMIN', userId: clerk.id }, returnId, items);
       const bySystem = await receivedAs(db, SYSTEM, returnId, items);
       return { admin: byAdmin, system: bySystem };
     });
 
     expect(out.admin).toMatchObject(refused('MONEY_RECEIVED_FORBIDDEN'));
     expect(out.system).toMatchObject(refused('MONEY_RECEIVED_FORBIDDEN'));
+  });
+});
+
+// decision 7 of the final check of the logic: what the buyer gave back outside the app is no return
+// any more. The state of the order is counted again: an order whose returns no longer give all of it
+// back is not cancelled, it stands by its parcels (follow_order_parcels); the statement stays over
+describe('the state of the order after money the buyer gave back', () => {
+  it('takes a cancelled order back to its parcels once the buyer gave back all of it', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, itemIds } = await sentOrder(db);
+      const { returnId, rowId } = await paidAheadNeverCame(db, orderId, itemIds[0]!);
+      const before = await orderStateOf(db, orderId);
+      const received = await partsAs(db, returnId, [{ itemId: rowId, amount: 20 }], 5, null);
+      await asAdmin(db);
+      const steps = await db.rows<{ meta: unknown }>(
+        `select meta from cartlify.return_log
+         where "returnId" = $1 and event = 'return.order_status' order by id`,
+        returnId,
+      );
+      return {
+        before,
+        received,
+        after: await orderStateOf(db, orderId),
+        mails: await moveMailsOf(db, orderId),
+        statement: await statementOf(db, admin.id, returnId),
+        steps,
+      };
+    });
+
+    expect(out.before).toEqual({ status: 'cancelled', returnStatus: 'full', cancelled: true });
+    expect(out.received.ok).toBe(true);
+    expect(out.after).toEqual({ status: 'shipped', returnStatus: 'declined', cancelled: false });
+    // the goods are with the buyer, who gave the money back: the move owes the buyer no mail
+    expect(out.mails).toEqual([]);
+    expect(out.statement).toMatchObject({ refundedTotal: '0.00', closed: true });
+    expect(out.steps.at(-1)!.meta).toEqual([{ field: 'status', old: 'cancelled', new: 'shipped' }]);
+  });
+
+  // the units are back with the buyer and some of the money too: the order is no full return
+  it('takes a cancelled order back when the buyer gave back only the money of the goods', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, itemIds } = await sentOrder(db);
+      const { returnId, rowId } = await paidAheadNeverCame(db, orderId, itemIds[0]!);
+      await partsAs(db, returnId, [{ itemId: rowId, amount: 20 }], null, null);
+      return orderStateOf(db, orderId);
+    });
+
+    expect(out).toEqual({ status: 'shipped', returnStatus: 'partial', cancelled: false });
+  });
+
+  // a part of the money of the row: the units still count as given back with their money
+  it('leaves the order cancelled while the buyer gave back only a part of a row', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, itemIds } = await sentOrder(db);
+      const { returnId, rowId } = await paidAheadNeverCame(db, orderId, itemIds[0]!);
+      await partsAs(db, returnId, [{ itemId: rowId, amount: 5 }], null, null);
+      return orderStateOf(db, orderId);
+    });
+
+    expect(out).toEqual({ status: 'cancelled', returnStatus: 'full', cancelled: true });
+  });
+
+  // the goods are back on the shelf: the order stays cancelled whatever money came back
+  it('leaves cancelled an order whose units are all back with the shop', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, itemIds } = await sentOrder(db);
+      const { returnId, rowId } = await refundedStatement(db, orderId, itemIds[0]!);
+      await partsAs(db, returnId, [{ itemId: rowId, amount: 20 }], 5, null);
+      return orderStateOf(db, orderId);
+    });
+
+    expect(out).toEqual({ status: 'cancelled', returnStatus: 'declined', cancelled: true });
   });
 });
 
@@ -432,6 +587,29 @@ describe('record_carrier_money', () => {
     expect(out.future).toMatchObject(refused('MONEY_RECEIVED_AT_INVALID'));
     expect(out.admin).toMatchObject(refused('MONEY_RECEIVED_FORBIDDEN'));
   });
+
+  // a parcel of the delivery provider the carrier never had (made, waiting for its void, voided)
+  // carried nothing it could lose or damage. Only the functions of the provider make such a
+  // parcel: the superuser puts it in by hand, the step itself runs as the owner it always runs as
+  it.each(['created', 'void_pending', 'voided'])(
+    'refuses a parcel the carrier never had (%s)',
+    async (state) => {
+      const out = await inSuperuserTx(async (owner) => {
+        const db = asDbSession(owner);
+        const { orderId } = await sentOrder(db);
+        const [parcel] = await db.rows<{ id: number }>(
+          `insert into cartlify.order_shipments ("orderId", carrier, "providerParcelId", state, "shippedAt")
+           values ($1::int, 'DHL', $2, $3::cartlify."ParcelState", null) returning id`,
+          orderId,
+          `pp_${state}_${orderId}`,
+          state,
+        );
+        return carrierAs(db, asRoot(), parcel!.id, 5);
+      });
+
+      expect(out).toMatchObject(refused('MONEY_RECEIVED_NOT_SENT'));
+    },
+  );
 });
 
 // a sum of money the shop got back outside the app written wrong (decision 18 of the check of the
@@ -500,6 +678,184 @@ describe('correct_money_received', () => {
       }),
     ]);
     expect(out.still.amount).toBe(out.line.amount);
+  });
+
+  // the sum written too low kept the order cancelled; its correction gives the row back whole, and
+  // the order stands by its parcel again, with no mail of the move: the goods are with the buyer
+  it('takes a cancelled order back to its parcel by a correction, owing the buyer no mail', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, itemIds } = await sentOrder(db);
+      const { returnId, rowId } = await paidAheadNeverCame(db, orderId, itemIds[0]!);
+      await receivedAs(db, asRoot(), returnId, [{ itemId: rowId, amount: 5 }]);
+      const before = await orderStateOf(db, orderId);
+      const line = await receivedLineOf(db, returnId);
+      const corrected = await correctAs(
+        db,
+        asRoot(),
+        line.id,
+        [{ itemId: rowId, amount: 20 }],
+        null,
+        'The statement of the bank says 20.',
+      );
+      return {
+        before,
+        corrected,
+        after: await orderStateOf(db, orderId),
+        mails: await moveMailsOf(db, orderId),
+      };
+    });
+
+    expect(out.before).toEqual({ status: 'cancelled', returnStatus: 'full', cancelled: true });
+    expect(out.corrected.ok).toBe(true);
+    expect(out.after).toMatchObject({ status: 'shipped', cancelled: false });
+    expect(out.mails).toEqual([]);
+  });
+
+  // what the buyer gave back is no return any more (item 2 of the last round of the logic): the
+  // units of a row whose goods never came are free for a new statement as far as the money given
+  // back covers them; a correction that lowers it holds the units it no longer covers again (the
+  // unit the money still covers is the buyer's: the order is no full return, it stands by its
+  // parcel; item 1 after the last round of the logic)
+  it('frees the units of a row for a new statement as far as the money the buyer gave back covers them', async () => {
+    const CREATE = `select cartlify.create_return(
+        $1::int, jsonb_build_array(jsonb_build_object('orderItemId', $2::int, 'quantity', $3::int)),
+        'admin'::cartlify."ReturnSource", 'other'::cartlify."ReturnBasis",
+        'defect'::cartlify."ReturnReason", null, 'Test Buyer', 'buyer@example.com', null, null, 4,
+        'Europe/Madrid'
+      ) as id`;
+    const statement = (db: DbSession, orderId: number, itemId: number, quantity: number) =>
+      call(db, { role: 'ADMIN', userId: admin.id }, CREATE, orderId, itemId, quantity);
+    const setUp = async (db: DbSession) => {
+      const { orderId, itemIds } = await sentOrder(db);
+      const { returnId, rowId } = await paidAheadNeverCame(db, orderId, itemIds[0]!);
+      await receivedAs(db, asRoot(), returnId, [{ itemId: rowId, amount: 20 }]);
+      return { orderId, itemId: itemIds[0]!, returnId, rowId };
+    };
+
+    const heldOf = async (db: DbSession, itemId: number) => {
+      await asAdmin(db);
+      return (
+        await db.rows<{ held: number }>('select cartlify.item_units_stated($1) as held', itemId)
+      )[0]!.held;
+    };
+    const whole = await inRolledBackTx(async (db) => {
+      const { orderId, itemId } = await setUp(db);
+      const held = await heldOf(db, itemId);
+      return { held, made: await statement(db, orderId, itemId, 2) };
+    });
+    const lowered = await inRolledBackTx(async (db) => {
+      const { orderId, itemId, returnId, rowId } = await setUp(db);
+      const corrected = await correctAs(
+        db,
+        asRoot(),
+        (await receivedLineOf(db, returnId)).id,
+        [{ itemId: rowId, amount: 10 }],
+        null,
+        'The statement of the bank says 10.',
+      );
+      return { corrected, held: await heldOf(db, itemId), order: await orderStateOf(db, orderId) };
+    });
+
+    // the units a later statement took are not held twice: the lower sum is refused (the review of
+    // the last round of the logic)
+    const taken = await inRolledBackTx(async (db) => {
+      const { orderId, itemId, returnId, rowId } = await setUp(db);
+      const made = await statement(db, orderId, itemId, 2);
+      const corrected = await correctAs(
+        db,
+        asRoot(),
+        (await receivedLineOf(db, returnId)).id,
+        [{ itemId: rowId, amount: 10 }],
+        null,
+        'The statement of the bank says 10.',
+      );
+      return { made, corrected, held: await heldOf(db, itemId) };
+    });
+
+    expect(whole).toMatchObject({ held: 0, made: { ok: true } });
+    expect(taken.made.ok).toBe(true);
+    expect(taken.corrected).toMatchObject(refused('MONEY_RECEIVED_UNITS_TAKEN'));
+    expect(taken.held).toBe(2);
+    expect(lowered.corrected.ok).toBe(true);
+    expect(lowered.held).toBe(1);
+    expect(lowered.order).toMatchObject({ status: 'shipped', cancelled: false });
+  });
+
+  // the units money covers go by the shares of the units the rows of the statements take
+  // (return_row_shares_of): 10.00 for three units is 3.33, 3.33 and 3.34, so 6.66 pays two of them
+  // (item 1 after the last round of the logic)
+  it('frees as many units as the money given back pays by the shares of the units', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, itemIds } = await sentOrder(db, 3);
+      const { returnId, rowId } = await paidAheadNeverCame(db, orderId, itemIds[0]!, {
+        units: 3,
+        lowered: 10,
+      });
+      const held: number[] = [];
+      for (const amount of [3.32, 0.01, 3.33, 3.34]) {
+        const got = await receivedAs(db, asRoot(), returnId, [{ itemId: rowId, amount }]);
+        if (!got.ok) throw new Error(String(got.message));
+        await asAdmin(db);
+        held.push(
+          (
+            await db.rows<{ held: number }>(
+              'select cartlify.item_units_stated($1) as held',
+              itemIds[0]!,
+            )
+          )[0]!.held,
+        );
+      }
+      return held;
+    });
+
+    // 3.32, 3.33, 6.66, 10.00 given back
+    expect(out).toEqual([3, 2, 1, 0]);
+  });
+
+  // a refund that failed after the buyer gave its money back and a later statement took the units
+  // freed: goods that never came with money that never left are refused (settle_money_refund), so
+  // the row holds none of its units and the later statement keeps its own; a correction of the line
+  // still goes, it refuses only an excess it makes larger (item 4 after the last round of the logic)
+  it('corrects a line whose refund failed after a later statement took its units', async () => {
+    const out = await inRolledBackTx(async (db) => {
+      const { orderId, itemIds } = await sentOrder(db);
+      const { returnId, rowId, key } = await paidAheadNeverCame(db, orderId, itemIds[0]!);
+      await receivedAs(db, asRoot(), returnId, [{ itemId: rowId, amount: 20 }]);
+      await asAdmin(db);
+      const made = await call(
+        db,
+        { role: 'ADMIN', userId: admin.id },
+        `select cartlify.create_return(
+          $1::int, jsonb_build_array(jsonb_build_object('orderItemId', $2::int, 'quantity', 2)),
+          'admin'::cartlify."ReturnSource", 'other'::cartlify."ReturnBasis",
+          'defect'::cartlify."ReturnReason", null, 'Test Buyer', 'buyer@example.com', null, null, 4,
+          'Europe/Madrid'
+        ) as id`,
+        orderId,
+        itemIds[0]!,
+      );
+      await settledOf(db, key, `re_ahead_${returnId}`, 'failed');
+      await asAdmin(db);
+      const [over] = await db.rows<{ held: number }>(
+        'select cartlify.item_units_stated($1) as held',
+        itemIds[0]!,
+      );
+      const [row] = await rowsOf(db, admin.id, returnId);
+      const corrected = await correctAs(
+        db,
+        asRoot(),
+        (await receivedLineOf(db, returnId)).id,
+        [{ itemId: rowId, amount: 15 }],
+        null,
+        'The statement of the bank says 15.',
+      );
+      return { made, held: over!.held, money: row!.money, corrected };
+    });
+
+    expect(out.made.ok).toBe(true);
+    expect(out.money).toBe('refused');
+    expect(out.held).toBe(2);
+    expect(out.corrected.ok).toBe(true);
   });
 
   // the delivery the buyer gave back, written wrong (decision 18 with decision 5): its own sum, at
@@ -602,7 +958,7 @@ describe('correct_money_received', () => {
       return {
         admin: await correctAs(
           db,
-          { role: 'ADMIN', userId: admin.id },
+          { role: 'ADMIN', userId: clerk.id },
           line.id,
           [{ itemId: rowId, amount: 5 }],
           null,

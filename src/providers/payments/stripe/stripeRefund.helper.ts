@@ -147,6 +147,20 @@ export async function listStripeRefunds(paymentIntentId: string): Promise<Paymen
 // gives back part or all of a stripe payment. Stripe refusing the request is a failure with its
 // words; stripe not answering (the network, a server error, a rate limit) is no failure: the refund
 // may have been made, so it stays pending and the same key asks again
+// the key of the shop refused by stripe (revoked, or without the right to the refunds): the
+// errors of the authentication and of the permissions, whichever call met them
+const keyRefusedBy = (err: unknown): boolean => {
+  const type = (err as { type?: unknown } | null)?.type;
+  return type === 'StripeAuthenticationError' || type === 'StripePermissionError';
+};
+
+const KEY_REFUSED: RefundAnswer = {
+  refundId: null,
+  status: 'pending',
+  bankReference: null,
+  keyRefused: true,
+};
+
 export async function refundStripePayment({
   orderId,
   paymentIntentId,
@@ -197,13 +211,17 @@ export async function refundStripePayment({
       };
     }
 
+    // the key of the shop is refused: nothing was made, the same key asks again once it is fixed
+    if (keyRefusedBy(err)) return KEY_REFUSED;
+
     return { refundId: null, status: 'pending', bankReference: null };
   }
 }
 
 // the refund stripe made for the key of a transfer: the key rides in the metadata of the refund,
 // among all the refunds of the payment. None when stripe made none; stripe out of reach is
-// PAYMENT_PROVIDER_UNAVAILABLE
+// PAYMENT_PROVIDER_UNAVAILABLE; the key of the shop refused is the answer that says so (as when a
+// refund is made), so the run that looks tells the admins
 export async function findStripeRefund({
   paymentIntentId,
   key,
@@ -211,9 +229,14 @@ export async function findStripeRefund({
   paymentIntentId: string;
   key: string;
 }): Promise<RefundAnswer | null> {
-  const found = (await stripeRefundsOf(paymentIntentId)).find(
-    (refund) => refund.metadata?.transfer === key,
-  );
+  let refunds: Stripe.Refund[];
+  try {
+    refunds = await stripeRefundsOf(paymentIntentId);
+  } catch (err) {
+    if (keyRefusedBy(err)) return KEY_REFUSED;
+    throw err;
+  }
+  const found = refunds.find((refund) => refund.metadata?.transfer === key);
 
   return found ? refundAnswerOf(found) : null;
 }
@@ -224,6 +247,9 @@ export async function getStripeRefund(refundId: string): Promise<RefundAnswer> {
   try {
     return refundAnswerOf(await stripe.refunds.retrieve(refundId));
   } catch (err) {
+    // the key of the shop refused: the refund stays where it was, the answer says why
+    if (keyRefusedBy(err)) return { ...KEY_REFUSED, refundId };
+
     if (isStripeUnavailable(err)) {
       throw new ServiceUnavailableError('PAYMENT_PROVIDER_UNAVAILABLE', undefined, err);
     }

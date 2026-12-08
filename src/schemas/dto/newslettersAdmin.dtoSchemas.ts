@@ -183,6 +183,7 @@ const newslettersSubscriberItemSchema = {
       type: ['string', 'null'],
       enum: [
         'unsubscribed',
+        'email_changed',
         'account_deleted',
         'removed_by_admin',
         'expired',
@@ -191,7 +192,8 @@ const newslettersSubscriberItemSchema = {
         null,
       ],
       description:
-        'Why it ended or was stopped: the person unsubscribed, the account was deleted, an admin ' +
+        'Why it ended or was stopped: the person unsubscribed, a change of the email of the account ' +
+        'moved it to the new address, the account was deleted, an admin ' +
         'removed it, the request was not confirmed in time, "this is not me", the address bounced. ' +
         'null while it lives.',
     },
@@ -222,6 +224,7 @@ const newslettersSubscribersResponseSchema = {
       description: 'The cursor of the next page, null on the last one.',
     },
     total: {
+      'x-money': 'none',
       type: 'integer',
       description: 'How many subscriptions the filters find, on all pages.',
     },

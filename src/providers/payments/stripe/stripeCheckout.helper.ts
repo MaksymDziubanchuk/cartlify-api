@@ -1,4 +1,5 @@
 import env from '@config/env.js';
+import { ENVIRONMENT_NAME } from '@config/environment.js';
 import { CURRENCIES_WITHOUT_CENTS } from '@config/currency.js';
 import { shopSettings } from '@config/shopSettings.js';
 import { InternalError, isAppError, ServiceUnavailableError } from '@utils/errors.js';
@@ -127,6 +128,18 @@ const PAYMENT_METHOD_TYPES: Stripe.Checkout.SessionCreateParams.AllowedPaymentMe
   'bizum',
 ];
 
+// the same ways as a buyer reads them
+const METHOD_WORDS: Partial<
+  Record<Stripe.Checkout.SessionCreateParams.AllowedPaymentMethodType, string>
+> = {
+  card: 'a card (Google Pay and Apple Pay too)',
+  paypal: 'PayPal',
+  bizum: 'Bizum',
+};
+export const STRIPE_PAYMENT_METHODS: readonly string[] = PAYMENT_METHOD_TYPES.map(
+  (type) => METHOD_WORDS[type] ?? type,
+);
+
 // how long after the reservation stripe closes the page itself (paymentPageMinutes, 30 unless
 // root set one, the least stripe takes). The timer closes it at the end of the reservation; when
 // it cannot (stripe out of reach), this keeps a late payment within these minutes instead of a day
@@ -150,6 +163,18 @@ function buildCheckoutIdempotencyKey(
 }
 
 // build stripe checkout session payload
+// the longest name of a line of the page: the name of an item is the name of its product (at most
+// 200) with the name of its variant (its values, no bound of their own); stripe takes a shorter
+// name than the longest it refuses, so a longer one is cut there, an ellipsis at its end
+export const STRIPE_LINE_NAME_MAX = 250;
+
+export const lineNameOf = (name: string): string => {
+  const chars = [...name];
+  return chars.length > STRIPE_LINE_NAME_MAX
+    ? `${chars.slice(0, STRIPE_LINE_NAME_MAX - 1).join('')}…`
+    : name;
+};
+
 function buildCheckoutSessionPayload({
   orderId,
   userId,
@@ -172,7 +197,7 @@ function buildCheckoutSessionPayload({
       price_data: {
         currency: env.SHOP_CURRENCY,
         unit_amount: centsOf(item.unitPrice),
-        product_data: { name: item.name },
+        product_data: { name: lineNameOf(item.name) },
       },
     })),
     ...(deliveryPrice > 0
@@ -213,6 +238,9 @@ function buildCheckoutSessionPayload({
     mode: 'payment',
     // stripe 23 renamed payment_method_types to allowed_payment_method_types
     allowed_payment_method_types: [...PAYMENT_METHOD_TYPES],
+    // the page charges in the currency of the shop: with Adaptive Pricing stripe would charge the
+    // buyer in another one and give the page in it (the order and its money are in the shop's)
+    adaptive_pricing: { enabled: false },
     client_reference_id: String(orderId),
     // keep order owner in metadata: webhook needs it when the order row is already deleted
     metadata: {
@@ -221,6 +249,9 @@ function buildCheckoutSessionPayload({
       userId: String(userId),
       // the items the page is opened for: its payment is compared with the order when it comes
       items: itemsMark,
+      // the environment of the server: another server of the app on the same account of stripe
+      // (a stand, dev and prod in one account) numbers its orders from 1 too
+      environment: ENVIRONMENT_NAME,
     },
     line_items: lines,
     // the payment names the shop and the order, the bank statement and the dashboard show it
@@ -292,12 +323,15 @@ function stripeWordsOf(err: unknown): string {
 }
 
 // whether the page is one the app opened for an order: the same stripe account may hold pages of
-// other tools (a dev server, the stripe cli), the app leaves those and their money alone
+// other tools (the stripe cli) and of another server of the app (another environment), the app
+// leaves those and their money alone. A page opened before the environment was carried has none
 function isOrderCheckoutSession(session: Stripe.Checkout.Session): boolean {
   const entityId = session.metadata?.entityId;
+  const environment = session.metadata?.environment;
 
   return (
     session.metadata?.entityType === 'order' &&
+    (environment === undefined || environment === ENVIRONMENT_NAME) &&
     typeof entityId === 'string' &&
     /^[1-9][0-9]*$/.test(entityId) &&
     Number(entityId) <= MAX_ID
@@ -552,7 +586,9 @@ async function expireCheckoutSession({ sessionId }: ExpireCheckoutSessionArgs): 
 
 // the state of a checkout session at stripe: open (can still be paid), complete or expired, and
 // whether the money is taken; a session that could not be expired tells this way what happened.
-// A complete session of a delayed payment method is not paid yet, the bank may still refuse it
+// A complete session of a delayed payment method is not paid yet, the bank may still refuse it.
+// A session stripe has no record of (made under another key or account, the test mode of the
+// shop left for the live one) can take no payment: it is as expired
 async function readCheckoutSessionStatus(
   sessionId: string,
 ): Promise<{ status: 'open' | 'complete' | 'expired'; paid: boolean }> {
@@ -568,6 +604,7 @@ async function readCheckoutSessionStatus(
     throw new InternalError({ reason: 'STRIPE_CHECKOUT_SESSION_STATUS_UNKNOWN', sessionId });
   } catch (err) {
     if (isAppError(err)) throw err;
+    if (isStripeResourceMissing(err)) return { status: 'expired', paid: false };
 
     throw new InternalError({ reason: 'STRIPE_CHECKOUT_SESSION_READ_UNEXPECTED', sessionId }, err);
   }

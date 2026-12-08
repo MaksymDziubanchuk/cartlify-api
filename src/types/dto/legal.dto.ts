@@ -39,6 +39,10 @@ export interface PrivacyRetentionDto {
   newsletterRecipientsDays: number;
   // the copy of the buyer in the tax documents, counted from the document
   taxDocumentsDays: number;
+  // an account never confirmed, counted from its registration
+  unverifiedAccountsDays: number;
+  // the hash of the address of a blocked account that was deleted, counted from the deletion
+  blockedEmailsDays: number;
 }
 
 // a version with its text; contract is the terms of a contract and retention the terms of a privacy

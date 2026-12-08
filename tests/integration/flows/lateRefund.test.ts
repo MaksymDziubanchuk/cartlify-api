@@ -59,7 +59,7 @@ const mockOnly = realStripe ? it.skip : it;
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
-  admin = await createUser({ role: 'ADMIN' });
+  admin = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
   userIds.push(admin.id, root.id);
 });
@@ -103,6 +103,7 @@ async function refundsListed(actor: TestUser, query: string): Promise<Refund[]> 
 }
 
 // the lines of the money journal of the admins for an order, the oldest first
+// the money journal of an order, as root reads it (an admin reads it only with the right of the money)
 async function moneyLogOf(actor: TestUser, orderId: number) {
   const res = await get(actor, `/api/admin/money-log?orderId=${orderId}&sortOrder=asc&limit=100`);
   expect(res.statusCode).toBe(200);
@@ -172,8 +173,9 @@ describe('a late payment whose refund fails', () => {
       expect(told[0]!.text).toContain('We will contact you about another way to send it.');
       const orderId = Number(/order #(\d+)/.exec(told[0]!.subject)![1]);
 
-      // the admin sees the refund among the failed ones: the alert counts it and names the list
-      const seen = await failedRefundsOf(admin, orderId);
+      // root sees the refund among the failed ones (the refunds of the shop are for root and an
+      // admin with the right of the money): the alert counts it and names the list
+      const seen = await failedRefundsOf(root, orderId);
       expect(seen.alert.count).toBeGreaterThanOrEqual(1);
       expect(seen.rows).toEqual([
         expect.objectContaining({
@@ -211,7 +213,7 @@ describe('a late payment whose refund fails', () => {
       expect(marked.json()).toMatchObject({ id: refundId, orderId, state: 'outside' });
 
       // the refund has left the alert and the list, and the journal has the line of root
-      const after = await failedRefundsOf(admin, orderId);
+      const after = await failedRefundsOf(root, orderId);
       expect(after.rows).toEqual([]);
       const lines = await get(
         admin,
@@ -241,8 +243,8 @@ describe('a late payment whose refund Stripe did not answer', () => {
     expect(delivered.statusCode).toBe(200);
     expect(mailsTo(mails, late.user.email)).toEqual([]);
 
-    // the admin sees the refund on its way, without a number of Stripe yet
-    expect(await refundsListed(admin, `state=in_transit&orderId=${late.orderId}`)).toEqual([
+    // root sees the refund on its way, without a number of Stripe yet
+    expect(await refundsListed(root, `state=in_transit&orderId=${late.orderId}`)).toEqual([
       expect.objectContaining({
         purpose: 'late_payment',
         state: 'in_transit',
@@ -251,14 +253,14 @@ describe('a late payment whose refund Stripe did not answer', () => {
       }),
     ]);
 
-    // the admin watches the late refunds in transit for three days; three days on, the admin sees
-    // it among the late refunds in transit too long
+    // root watches the late refunds in transit for three days; three days on, root sees it among
+    // the late refunds in transit too long
     const alerts = alertsOf({ app: () => app, csrf: () => csrf });
-    await alerts.writeNumbers(admin, ['late_refunds_in_transit']);
+    await alerts.writeNumbers(root, ['late_refunds_in_transit']);
     const inTransit = async () => {
       const clock = moveClock(3 * 86_400_000 + 3_600_000);
       try {
-        return (await alerts.listOf(admin, 'late_refunds_in_transit', { orderId: late.orderId }))
+        return (await alerts.listOf(root, 'late_refunds_in_transit', { orderId: late.orderId }))
           .items;
       } finally {
         clock.restore();
@@ -279,14 +281,14 @@ describe('a late payment whose refund Stripe did not answer', () => {
     expect(told[0]!.subject).toContain(`${SENT_SUBJECT}${late.orderId} back`);
     expect(told[0]!.text).toContain('We sent your payment of €51.00');
 
-    // the admin sees it sent, with the number Stripe gave it
-    const [sent] = await refundsListed(admin, `orderId=${late.orderId}`);
+    // root sees it sent, with the number Stripe gave it
+    const [sent] = await refundsListed(root, `orderId=${late.orderId}`);
     expect(sent).toMatchObject({
       purpose: 'late_payment',
       state: 'sent',
       refundId: expect.stringMatching(/^re_/),
     });
-    expect(await refundsListed(admin, `state=in_transit&orderId=${late.orderId}`)).toEqual([]);
+    expect(await refundsListed(root, `state=in_transit&orderId=${late.orderId}`)).toEqual([]);
     expect(await inTransit()).toEqual([]);
 
     // the events Stripe sends of that refund, and a next run of the worker: nothing more
@@ -300,7 +302,7 @@ describe('a late payment whose refund Stripe did not answer', () => {
     expect(await refundsOf(late.paymentId)).toHaveLength(1);
 
     // the money journal: the payment came, the same sum went back, the work of the system
-    expect(await moneyLogOf(admin, late.orderId)).toEqual([
+    expect(await moneyLogOf(root, late.orderId)).toEqual([
       expect.objectContaining({
         event: 'money.late_payment',
         purpose: 'late_payment',
@@ -349,8 +351,8 @@ describe('a late payment whose refund Stripe did not answer', () => {
     expect(mailsTo(mails, late.user.email)).toHaveLength(1);
     expect(await refundsOf(late.paymentId)).toHaveLength(1);
 
-    // the admin sees one refund, sent, made in the dashboard, and nothing that waits for root
-    expect(await refundsListed(admin, `orderId=${late.orderId}`)).toEqual([
+    // root sees one refund, sent, made in the dashboard, and nothing that waits for a decision
+    expect(await refundsListed(root, `orderId=${late.orderId}`)).toEqual([
       expect.objectContaining({
         purpose: 'late_payment',
         state: 'sent',
@@ -362,7 +364,7 @@ describe('a late payment whose refund Stripe did not answer', () => {
     expect(await refundsListed(root, `state=unassigned&orderId=${late.orderId}`)).toEqual([]);
 
     // the money journal: one movement in, one out
-    const lines = await moneyLogOf(admin, late.orderId);
+    const lines = await moneyLogOf(root, late.orderId);
     expect(lines).toEqual([
       expect.objectContaining({ event: 'money.late_payment', amount: 51 }),
       expect.objectContaining({

@@ -80,3 +80,34 @@ export function normalizePostalCode(country: string, raw: string): string | null
 
   return code.replace(rule.pattern, rule.format);
 }
+
+// Territories with another tax and other customs within the code of their country (docs/delivery.md,
+// "Territories not served"): the tax of the country would be wrong there and the parcel would cross
+// customs without its papers, so their addresses are refused, by the beginnings of their postal codes
+// in the form they are kept in. Spain: the Canary Islands (35, 38: IGIC), Ceuta (51), Melilla (52).
+// France: the overseas departments and collectivities (97, 984, 986, 987, 988). The United Kingdom:
+// Jersey, Guernsey, the Isle of Man (outside its customs or VAT for goods sent from the EU) and
+// Northern Ireland (BT: the VAT of the EU for goods). Germany: Heligoland (27498), Büsingen (78266).
+// Italy: Campione d'Italia (22061), Livigno (23041). Greece: Mount Athos (630 86). Finland: Åland (22).
+// Regions inside the customs and the VAT of the EU with rates of their own, which the tax of the
+// country (one rate for a country) would get wrong: Portugal, Madeira (90 to 94) and the Azores (95
+// to 99), every code that begins with 9; France, Corsica (20).
+const SPECIAL_TERRITORIES: Readonly<Record<string, readonly RegExp[]>> = {
+  ES: [/^35/, /^38/, /^51/, /^52/],
+  FR: [/^97/, /^98[4678]/, /^20/],
+  PT: [/^9/],
+  GB: [/^JE\d/, /^GY\d/, /^IM\d/, /^BT\d/],
+  DE: [/^27498$/, /^78266$/],
+  IT: [/^22061$/, /^23041$/],
+  GR: [/^630 86$/],
+  FI: [/^22/],
+};
+
+// whether an address is in such a territory: the code is read in the form it is kept in; a code
+// that is no code of the country is none (its own refusal says so)
+export function inSpecialTerritory(country: string, postalCode: string | null): boolean {
+  if (!postalCode) return false;
+  const code = normalizePostalCode(country, postalCode);
+  if (code === null) return false;
+  return (SPECIAL_TERRITORIES[country] ?? []).some((prefix) => prefix.test(code));
+}

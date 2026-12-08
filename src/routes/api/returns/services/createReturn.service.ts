@@ -1,3 +1,4 @@
+import { seesShopMoney } from '@db/moneyManager.helper.js';
 import { Prisma } from '@prisma/client';
 
 import env from '@config/env.js';
@@ -7,13 +8,13 @@ import { setUserContext } from '@db/dbContext.service.js';
 import { writeReturnAuditLog } from '@db/returnLog.helper.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
 import { failureOf } from '@helpers/failureOf.js';
-import { BadRequestError, InternalError, NotFoundError } from '@utils/errors.js';
+import { ConflictError, BadRequestError, InternalError, NotFoundError } from '@utils/errors.js';
 
 import { readReturnCard } from './helpers/returnCard.helper.js';
-import { returnErrorOf } from './helpers/returnErrors.helper.js';
+import { nothingToSendNow, returnErrorOf } from './helpers/returnErrors.helper.js';
 import { sendReturnByShopEmail } from './helpers/sendReturnByShopEmail.helper.js';
 import { settleOrderByParcels } from '../../delivery/services/deliveryEvents.service.js';
-import { sendOrderStatusEmail } from '../../orders/services/helpers/sendOrderStatusEmail.helper.js';
+import { sendOrderMoveMails } from '../../orders/services/helpers/orderMoveMails.helper.js';
 import { refundReturn } from './refundReturn.service.js';
 
 import type { CreateReturnDto, ReturnDto } from 'types/dto/returns.dto.js';
@@ -41,6 +42,8 @@ export async function createReturn({
   description,
   statedAt,
   extendsId,
+  contactEmail,
+  contactName,
   log,
 }: CreateReturnDto): Promise<ReturnDto> {
   assertAdminActor(actorId, actorRole);
@@ -68,8 +71,15 @@ export async function createReturn({
       if (!order) throw new NotFoundError('RETURN_ORDER_NOT_FOUND');
       const buyer = await db.user.findUniqueOrThrow({
         where: { id: order.userId },
-        select: { name: true, email: true },
+        select: { name: true, email: true, deletedAt: true },
       });
+      // the mails of a statement go to the account of the order while it lives: another address
+      // would send the goods and the sums of the order to somebody else and leave the owner knowing
+      // nothing; another name would greet them as somebody else. The contact is for a buyer whose
+      // account is gone
+      if ((contactEmail?.trim() || contactName?.trim()) && !buyer.deletedAt) {
+        throw new ConflictError('RETURN_CONTACT_NOT_ALLOWED');
+      }
 
       const [made] = await db.$queryRaw<{ id: number }[]>(Prisma.sql`
         select cartlify.create_return(
@@ -79,8 +89,8 @@ export async function createReturn({
           ${basis}::cartlify."ReturnBasis",
           ${reason ?? null}::cartlify."ReturnReason",
           ${description ?? null}::text,
-          ${(buyer.name?.trim() || buyer.email).slice(0, 200)}::text,
-          ${buyer.email}::text,
+          ${(contactName?.trim() || buyer.name?.trim() || buyer.email).slice(0, 200)}::text,
+          ${contactEmail?.trim().toLowerCase() || buyer.email}::text,
           (${stated ? stated.toISOString() : null}::timestamptz AT TIME ZONE 'UTC'),
           ${extendsId ?? null}::int,
           ${shopSettings().withdrawalGraceDays}::int,
@@ -129,16 +139,22 @@ export async function createReturn({
   await sendReturnByShopEmail(card.id, log);
 
   // the order the statement sent on or delivered by its parcels: the buyer is told, as by an event
-  // of the carrier
-  if (settled?.shipped) await sendOrderStatusEmail(orderId, 'shipped', log);
-  if (settled?.delivered) await sendOrderStatusEmail(orderId, 'delivered', log);
+  // of the carrier (orderMoveMails.helper.ts)
+  await sendOrderMoveMails(orderId, log);
 
-  // the goods came back at once: their money goes back at once
-  if (atOnce) {
+  // the goods came back at once: their money goes back at once. An admin without the right of the
+  // money makes the statement and takes the goods in, the money waits for root or an admin with the
+  // right: its rows are marked so in the database (POST /api/returns/:returnId/refund takes the mark
+  // off; the alert returns_money_to_send), CLAUDE.md, the right of the money, 3
+  if (atOnce && (await seesShopMoney({ actorId: Number(actorId), actorRole }))) {
     try {
       return await refundReturn({ actorId, actorRole, returnId: card.id, log });
     } catch (err) {
-      log.error({ ...failureOf(err), returnId: card.id }, 'return refund was not started');
+      // nothing to send now (a dispute, money that waits for root) is no failure
+      log[nothingToSendNow(err) ? 'info' : 'error'](
+        { ...failureOf(err), returnId: card.id },
+        'return refund was not started',
+      );
     }
   }
 

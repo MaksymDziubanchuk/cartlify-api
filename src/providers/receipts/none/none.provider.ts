@@ -9,6 +9,7 @@ export const noneReceiptProvider: ReceiptProvider = {
   isConfigured: () => true,
   sellerCountries: () => null,
   fixedMoment: () => null,
+  simplifiedLimit: () => null,
   issue() {
     throw new Error('the provider none makes no receipts');
   },

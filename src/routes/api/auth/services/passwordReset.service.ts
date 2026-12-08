@@ -73,11 +73,8 @@ export async function passwordForgot(
 
       const u = rows[0];
 
-      // skip non-local accounts
-      if (u.authProvider !== 'LOCAL') {
-        return genericOk;
-      }
-
+      // an account of a provider of accounts gets the link too: it sets its first password by it
+      // (decision 16 of the check of the logic), the link proves the mailbox
       // the newest link is the one the person waits for: the links mailed before are closed, an
       // old one lying in a mailbox would be a way in
       await tx.userToken.updateMany({

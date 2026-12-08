@@ -278,6 +278,20 @@ export async function updateAttribute(
             : b.maxValue,
       });
 
+      // the values the variants have stay within the settings: bounds or digits that would leave
+      // one outside are refused (the next write of the values of such a variant would be)
+      if (type === 'number' && wasNumber) {
+        const outside = await characteristicUsage(
+          tx,
+          before.id,
+          Prisma.sql`x."numberValue" IS NOT NULL AND (
+            (${settings.minValue}::numeric IS NOT NULL AND x."numberValue" < ${settings.minValue}::numeric)
+            OR (${settings.maxValue}::numeric IS NOT NULL AND x."numberValue" > ${settings.maxValue}::numeric)
+            OR x."numberValue" <> round(x."numberValue", ${settings.decimals ?? 3}::int))`,
+        );
+        if (outside.variantsCount > 0) throw new ConflictError('ATTRIBUTE_VALUES_OUTSIDE', outside);
+      }
+
       const groupId = (b.groupId as number | undefined) ?? before.groupId;
       if (groupId !== before.groupId) await assertGroupExists(tx, groupId);
 

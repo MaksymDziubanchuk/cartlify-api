@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { sendReturnMoveMails } from '@routes/api/orders/services/helpers/orderMoveMails.helper.js';
 
 import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
@@ -8,7 +9,10 @@ import { setWorksFor } from '@db/returnLog.helper.js';
 import { failureOf } from '@helpers/failureOf.js';
 import { isWithdrawalCode } from '@helpers/withdrawalCode.js';
 import { withdrawalItemsOf } from '@routes/api/orders/services/helpers/withdrawalItems.helper.js';
-import { returnErrorOf } from '@routes/api/returns/services/helpers/returnErrors.helper.js';
+import {
+  nothingToSendNow,
+  returnErrorOf,
+} from '@routes/api/returns/services/helpers/returnErrors.helper.js';
 import {
   manualStatementsTakenOf,
   sendReturnChangedEmail,
@@ -136,6 +140,8 @@ export async function submitWithdrawalForm({
   // money of an order that was not sent; a failure of either is logged, the statement stands
   await sendReturnReceivedEmail(made.returnId, log);
   for (const returnId of made.changed) await sendReturnChangedEmail(returnId, log);
+  // a statement that holds the units of a parcel lost or back lets the parcels deliver the order
+  await sendReturnMoveMails(made.returnId, log);
 
   if (made.goodsBack) {
     try {
@@ -147,7 +153,9 @@ export async function submitWithdrawalForm({
         log,
       });
     } catch (err) {
-      log.error({ ...failureOf(err), returnId: made.returnId }, 'return refund was not started');
+      // a transfer that cannot go now waits for its time, a failure is an error
+      const level = nothingToSendNow(err) ? 'info' : 'error';
+      log[level]({ ...failureOf(err), returnId: made.returnId }, 'return refund was not started');
     }
   }
 

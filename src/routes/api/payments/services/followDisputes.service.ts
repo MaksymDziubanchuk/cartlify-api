@@ -6,6 +6,7 @@ import { failureOf } from '@helpers/failureOf.js';
 import { sendReturnMoneyEmail } from '@routes/api/returns/services/helpers/returnMoneyMail.helper.js';
 
 import { getPaymentProvider } from '@providers/payments/index.js';
+import { DisputeStateUnknownError } from '@providers/payments/types.js';
 import { disputeEvidenceOf, disputeFactsOf } from './helpers/disputeEvidence.helper.js';
 import { readLatePayment } from './helpers/latePayments.helper.js';
 import { sendWhatIsLeft } from './helpers/orderPaymentRefund.helper.js';
@@ -21,7 +22,7 @@ import { cancelBySystem } from './helpers/systemCancel.helper.js';
 
 import type { PaymentDispute, PaymentProviderName } from '@providers/payments/types.js';
 import type { PaymentRefundMailLogger } from './helpers/paymentRefundMails.helper.js';
-import { writeSystemLog } from '@db/systemLog.helper.js';
+import { writeAutomationSignal, writeSystemLog } from '@db/systemLog.helper.js';
 
 // The disputes of a payment at the bank, an inquiry of the bank included.
 // Every event of a dispute (and the
@@ -48,7 +49,7 @@ import { writeSystemLog } from '@db/systemLog.helper.js';
 type WorkerLogger = PaymentRefundMailLogger & { info?: (obj: unknown, msg?: string) => void };
 
 // NOT_AN_ORDER - the payment of the dispute is none of the shop's: no order has it, no late payment
-export type DisputeSkip = 'NOT_AN_ORDER';
+export type DisputeSkip = 'NOT_AN_ORDER' | 'DISPUTE_STATE_UNKNOWN';
 
 // what sync_payment_dispute answers
 type Synced =
@@ -125,7 +126,33 @@ export async function followDispute(
   disputeId: string,
   log: WorkerLogger,
 ): Promise<{ skipped?: DisputeSkip }> {
-  const dispute = await getPaymentProvider(provider).getDispute(disputeId);
+  let dispute: Awaited<ReturnType<ReturnType<typeof getPaymentProvider>['getDispute']>>;
+  try {
+    dispute = await getPaymentProvider(provider).getDispute(disputeId);
+  } catch (err) {
+    // a state the app does not know never passes: an error would bring the event back for days
+    if (!(err instanceof DisputeStateUnknownError)) throw err;
+    log.error(
+      { disputeId: err.disputeId, status: err.status },
+      'a dispute is in a state the app does not know',
+    );
+    // the admins are told where they look: the dispute needs a person at the provider
+    await writeAutomationSignal(
+      {
+        entityType: 'payment',
+        entityId: null,
+        action: 'PAYMENT_CHANGE',
+        changes: [
+          { field: 'disputeId', old: null, new: err.disputeId },
+          { field: 'status', old: null, new: err.status },
+        ],
+      },
+      'DISPUTE_STATE_UNKNOWN',
+    ).catch((logErr: unknown) =>
+      log.error(failureOf(logErr), 'the failure was not written to the system log'),
+    );
+    return { skipped: 'DISPUTE_STATE_UNKNOWN' };
+  }
   if (!dispute.paymentId) return { skipped: 'NOT_AN_ORDER' };
 
   const synced = await tx(async (db) => {
@@ -341,17 +368,14 @@ export async function followDisputes(
             d.status = 'lost' and o.status = 'paid'::cartlify."OrderStatus"
             and not exists (
               select 1 from cartlify.order_shipments as s
-              where s."orderId" = o.id and s."returnId" is null and s."rolledBackAt" is null
+              where s."orderId" = o.id and s."returnId" is null
                 and s.state not in ('created', 'void_pending', 'voided')
             )
             -- the cancel of the system takes the units in no statement: with none it waits for them
             and exists (
               select 1 from cartlify.order_items as oi
               where oi."orderId" = o.id
-                and oi.quantity > coalesce((
-                  select sum(i.quantity) from cartlify.return_items as i
-                  where i."orderItemId" = oi.id and i.money <> 'refused'::cartlify."ReturnMoney"
-                ), 0)
+                and oi.quantity > cartlify.item_units_stated(oi.id)
             )
           )
           or (

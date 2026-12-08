@@ -1,10 +1,21 @@
 import { FastifyInstance } from 'fastify';
 import authGuard from '@middlewares/auth.js';
-import requireMoneyManager from '@middlewares/requireMoneyManager.js';
+import requireMoneyManager, {
+  namesAnyOf,
+  requireMoneyManagerWhen,
+} from '@middlewares/requireMoneyManager.js';
 import requireRole from '@middlewares/requireRole.js';
 import validateId from '@middlewares/validateId.js';
 import { returnsSchema } from './returns.schemas.js';
 import { returnsController } from './returns.controllers.js';
+
+// what a parcel of a statement cost is money of the shop: a request that writes it is for root and an
+// admin with the right of the money (decision 1 of the fourth check), whether it is written with the
+// parcel, when the parcel is confirmed or when its goods are taken in. So is what the buyer paid the
+// carrier, set from the receipt when the parcel is confirmed: the shop that pays the way back gives
+// that sum back (PATCH /:returnId/shipments/:shipmentId has the whole guard already), so a parcel
+// whose way back the shop pays is confirmed by root or an admin with the right
+const parcelCost = requireMoneyManagerWhen(namesAnyOf(['cost', 'buyerPaid']));
 
 // the statements of withdrawal and of return, for an admin or a root: make one, read it, take its
 // goods in, confirm the proof of the buyer, give the money back; a root also records money sent
@@ -39,7 +50,7 @@ export default async function returnsRouter(app: FastifyInstance) {
   app.post(
     '/:returnId/receive',
     {
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('returnId')],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('returnId'), parcelCost],
       schema: returnsSchema.postReceiveItemsSchema,
     },
     returnsController.postReceiveItems,
@@ -47,7 +58,12 @@ export default async function returnsRouter(app: FastifyInstance) {
   app.post(
     '/:returnId/refund',
     {
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('returnId')],
+      preHandler: [
+        authGuard,
+        requireRole(['ADMIN', 'ROOT']),
+        validateId('returnId'),
+        requireMoneyManager,
+      ],
       schema: returnsSchema.postRefundSchema,
     },
     returnsController.postRefund,
@@ -110,7 +126,7 @@ export default async function returnsRouter(app: FastifyInstance) {
   app.post(
     '/:returnId/shipments',
     {
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('returnId')],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('returnId'), parcelCost],
       schema: returnsSchema.postShipmentSchema,
     },
     returnsController.postShipment,
@@ -123,6 +139,7 @@ export default async function returnsRouter(app: FastifyInstance) {
         requireRole(['ADMIN', 'ROOT']),
         validateId('returnId'),
         validateId('shipmentId'),
+        requireMoneyManager,
       ],
       schema: returnsSchema.patchShipmentCostSchema,
     },
@@ -131,7 +148,7 @@ export default async function returnsRouter(app: FastifyInstance) {
   app.post(
     '/:returnId/proof/confirm',
     {
-      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('returnId')],
+      preHandler: [authGuard, requireRole(['ADMIN', 'ROOT']), validateId('returnId'), parcelCost],
       schema: returnsSchema.postConfirmProofSchema,
     },
     returnsController.postConfirmProof,
@@ -151,5 +168,14 @@ export default async function returnsRouter(app: FastifyInstance) {
       schema: returnsSchema.postSplitSchema,
     },
     returnsController.postSplit,
+  );
+  // root takes back a result of the goods of a row set by mistake
+  app.post(
+    '/:returnId/items/:itemId/result-undo',
+    {
+      preHandler: [authGuard, requireRole(['ROOT']), validateId('returnId'), validateId('itemId')],
+      schema: returnsSchema.postResultUndoSchema,
+    },
+    returnsController.postResultUndo,
   );
 }

@@ -168,7 +168,8 @@ export async function confirm(
      )`,
     orderId,
     reserveFor,
-    rule.flat ?? null,
+    // the price of the delivery the server gives: 0 unless the test names one (null: none given)
+    rule.flat === undefined ? 0 : rule.flat,
     rule.freeFrom ?? null,
     rule.expected ?? null,
     rule.tax ? JSON.stringify(rule.tax) : null,
@@ -314,4 +315,124 @@ export async function stockOf(db: DbSession, adminId: number, variantId: number)
     variantId,
   );
   return row;
+}
+
+// the mails of the moves of an order the database wrote with them (orders.statusMails), taken the
+// way the app takes them after the commit of its step (orderMoveMails.helper.ts): an order a test
+// moves by its parcels leaves no mail for a later step or the worker to send. The session acts as an
+// admin or root
+async function takeMoveMails(db: DbSession, orderId: number) {
+  await db.rows(
+    `update cartlify.orders set "statusMails" = '[]'::jsonb
+     where id = $1 and "statusMails" <> '[]'::jsonb returning id`,
+    orderId,
+  );
+}
+
+// the one box of a send by hand with every unit that travels, as the app writes it
+// (recordSend.service.ts): the units of each item less those statements brought back. $1 the send,
+// $2 its order
+export const BOX_EVERY_UNIT = `insert into cartlify.shipment_boxes ("shipmentId", number, items)
+  select $1::int, 1, jsonb_agg(
+    jsonb_build_object('orderItemId', oi.id, 'quantity', oi.quantity - b.back) order by oi.id
+  )
+  from cartlify.order_items as oi
+  cross join lateral (
+    select coalesce(sum(i.quantity), 0)::int as back
+    from cartlify.return_items as i
+    where i."orderItemId" = oi.id and i.goods in ('to_stock', 'written_off', 'lost')
+  ) as b
+  where oi."orderId" = $2::int and oi.quantity > b.back
+  having count(*) > 0
+  returning id`;
+
+// an admin records a send by hand of a paid order, the way POST /api/orders/:orderId/shipments does:
+// one parcel of one box of every unit, nothing known of it, sent at the moment given (utc without a zone) or now. The order
+// follows it to shipped (follow_order_parcels, decision 6 of the final check of the logic) unless
+// something holds it; its status is never stepped by a plain update. The session acts as an admin or
+// root; the id of the order, none when it was not paid
+export async function shipBySend(
+  db: DbSession,
+  orderId: number,
+  shippedAt?: string,
+): Promise<{ id: number }[]> {
+  const rows = await db.rows<{ id: number; sendId: number }>(
+    `insert into cartlify.order_shipments ("orderId", "shippedAt")
+     select o.id, coalesce($2::timestamp(3), date_trunc('milliseconds', now() at time zone 'UTC'))
+     from cartlify.orders as o
+     where o.id = $1 and o.status = 'paid'::cartlify."OrderStatus"
+     returning "orderId" as id, id as "sendId"`,
+    orderId,
+    shippedAt ?? null,
+  );
+  for (const row of rows) await db.rows(BOX_EVERY_UNIT, row.sendId, orderId);
+  await takeMoveMails(db, orderId);
+  return rows.map(({ id }) => ({ id }));
+}
+
+// an admin marks every send by hand of the order on its way delivered, the way POST
+// /api/orders/:orderId/shipments/:shipmentId/state does, at the moment given (utc without a zone, not
+// before the send) or now: the order follows its parcels to delivered. The session acts as an admin
+// or root; the ids of the parcels delivered
+export async function deliverSends(
+  db: DbSession,
+  orderId: number,
+  deliveredAt?: string,
+): Promise<{ id: number }[]> {
+  const rows = await db.rows<{ id: number }>(
+    `update cartlify.order_shipments
+     set state = 'delivered'::cartlify."ParcelState", "stateByHand" = true,
+       "deliveredAt" = $2::timestamp(3)
+     where "orderId" = $1 and "returnId" is null and direction = 'to_buyer'
+       and "providerParcelId" is null and state = 'sent'::cartlify."ParcelState"
+     returning id`,
+    orderId,
+    deliveredAt ?? null,
+  );
+  await takeMoveMails(db, orderId);
+  return rows;
+}
+
+const isPickup = async (db: DbSession, orderId: number) =>
+  (
+    await db.rows<{ pickup: boolean }>(
+      `select exists (
+         select 1 from cartlify.order_deliveries
+         where "orderId" = $1 and method = 'pickup'::cartlify."DeliveryMethod"
+       ) as pickup`,
+      orderId,
+    )
+  )[0]!.pickup;
+
+// an admin ships a paid order the way the app does: a pickup is made ready by its step (the
+// status), any other order is sent by hand (shipBySend) and follows its parcel. The session acts as
+// an admin or root; the id of the order, none when it was not paid
+export async function shipIn(
+  db: DbSession,
+  orderId: number,
+  shippedAt?: string,
+): Promise<{ id: number }[]> {
+  if (!(await isPickup(db, orderId))) return shipBySend(db, orderId, shippedAt);
+  return db.rows<{ id: number }>(
+    `update cartlify.orders set status = 'shipped' where id = $1 and status = 'paid' returning id`,
+    orderId,
+  );
+}
+
+// an admin delivers a shipped order the way the app does: a pickup is collected by its step, any
+// other order by its sends on their way marked delivered (deliverSends), at the moment given (utc
+// without a zone) or now. The session acts as an admin or root; the rows it moved
+export async function deliverIn(
+  db: DbSession,
+  orderId: number,
+  deliveredAt?: string,
+): Promise<{ id: number }[]> {
+  if (!(await isPickup(db, orderId))) return deliverSends(db, orderId, deliveredAt);
+  return db.rows<{ id: number }>(
+    `update cartlify.orders set status = 'delivered',
+       "deliveredAt" = coalesce($2::timestamp(3), "deliveredAt")
+     where id = $1 and status = 'shipped' returning id`,
+    orderId,
+    deliveredAt ?? null,
+  );
 }

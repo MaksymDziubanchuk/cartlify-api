@@ -12,6 +12,7 @@ import {
   withdrawalOfferOf,
   type WithdrawalOfferArgs,
 } from './withdrawalNotice.js';
+import { mailMoment } from '../mailTime.js';
 
 export type OrderPaidItem = {
   name: string;
@@ -75,13 +76,8 @@ export function buildOrderPaidTemplate(args: OrderPaidTemplateArgs): {
   const money = moneyFormat(locale, args.currency);
   const price = (value: number | string) => money.format(Number(value));
 
-  // the time zone of the buyer is unknown, the time is given in utc and says so
-  const dateLocale = locale === 'en' ? 'en-GB' : locale;
-  const paidAt = `${new Intl.DateTimeFormat(dateLocale, {
-    dateStyle: 'long',
-    timeStyle: 'short',
-    timeZone: 'UTC',
-  }).format(args.paidAt)} UTC`;
+  // the time zone of the buyer is unknown: the time of the shop, which the mail names
+  const paidAt = mailMoment(args.paidAt, locale);
 
   const noRight = withdrawalNoticeOf(args.items, 'none', locale);
   const conditional = withdrawalNoticeOf(args.items, 'conditional', locale);

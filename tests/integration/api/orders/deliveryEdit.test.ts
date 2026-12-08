@@ -14,6 +14,12 @@ import {
 import { takeLogs } from '../../../helpers/logs.js';
 import { refuseMail, watchMail } from '../../../helpers/mail.js';
 import { deliveryAnswer, deliveryBody, placeOrder } from '../../../helpers/orders.js';
+import {
+  resetShopCountries,
+  setShopCountries,
+  testCountry,
+} from '../../../helpers/shopCountries.js';
+import { resetShopSettings, setShopSettings } from '../../../helpers/shopSettings.js';
 
 // PATCH /api/orders/:orderId/delivery: a buyer writes to the shop that the apartment is wrong; until
 // the order is sent an admin corrects the person and the address. The method and the price stay: a
@@ -39,6 +45,8 @@ beforeAll(async () => {
 
 afterEach(() => {
   jest.restoreAllMocks();
+  resetShopCountries();
+  resetShopSettings();
 });
 
 afterAll(async () => {
@@ -146,6 +154,48 @@ describe('PATCH /api/orders/:orderId/delivery', () => {
       house: '10',
       apartment: null,
     });
+  });
+
+  // the tax of the order and its documents hold the country of the confirmation (docs/delivery.md):
+  // another country is a clear refusal, not an error of the server
+  it('keeps the country of an order whose tax is fixed: ORDER_DELIVERY_COUNTRY_LOCKED', async () => {
+    // a shop in Ukraine that pays the tax at 20 %: the confirmation fixes the tax of the order
+    setShopSettings({
+      vatPayer: true,
+      sellerCountry: 'UA',
+      sellerTaxId: 'UA1234567890',
+      sellerTaxIdLabel: { en: 'IPN' },
+    });
+    setShopCountries([
+      testCountry('UA', {
+        rule: 'seller',
+        deliveryVat: 'main',
+        rates: [{ group: null, rate: 20, from: null }],
+      }),
+    ]);
+    const orderId = await paidOrder();
+    expect(await deliveryOf(orderId)).toMatchObject({ taxRule: 'seller' });
+
+    const res = await edit(orderId, {
+      address: {
+        country: 'PL',
+        postalCode: '00950',
+        city: 'Warsaw',
+        street: 'Marszalkowska',
+        house: '10',
+      },
+    });
+    const sameCountry = await edit(orderId, {
+      address: { ...deliveryBody.address, apartment: '7' },
+    });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({
+      errorCode: 'ORDER_DELIVERY_COUNTRY_LOCKED',
+      details: { orderId, country: 'UA' },
+    });
+    expect(await deliveryOf(orderId)).toMatchObject({ country: 'UA' });
+    expect(sameCountry.statusCode).toBe(200);
   });
 
   it('removes the note with an empty one', async () => {
@@ -256,6 +306,11 @@ describe('PATCH /api/orders/:orderId/delivery', () => {
       'a country the shop does not deliver to',
       { address: { ...deliveryBody.address, country: 'FR', postalCode: '75001' } },
       'DELIVERY_COUNTRY_NOT_ALLOWED',
+    ],
+    [
+      'an address in a special territory (the Canary Islands)',
+      { address: { ...deliveryBody.address, country: 'ES', postalCode: '35001' } },
+      'DELIVERY_REGION_NOT_SERVED',
     ],
     [
       'a postal code with a typo',

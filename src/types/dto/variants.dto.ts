@@ -290,6 +290,8 @@ export interface DeleteVariantDto extends VariantActorDto {
 export interface DeleteVariantResponseDto {
   id: number;
   deletedAt: string;
+  // the orders that wait for their payment with it, for the admin to cancel their reserve
+  waitingOrderIds: number[];
 }
 
 export interface RestoreVariantDto extends VariantActorDto {

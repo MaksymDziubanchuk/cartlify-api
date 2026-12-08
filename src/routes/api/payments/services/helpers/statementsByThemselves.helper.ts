@@ -4,6 +4,7 @@ import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
 import { failureOf } from '@helpers/failureOf.js';
 import { giveMoneyBack } from '@routes/api/returns/services/refundReturn.service.js';
+import { nothingToSendNow } from '@routes/api/returns/services/helpers/returnErrors.helper.js';
 
 import type { PaymentRefundMailLogger } from './paymentRefundMails.helper.js';
 import type { WorksFor } from '@db/returnLog.helper.js';
@@ -20,22 +21,21 @@ const TX_OPTIONS = {
   timeout: 10_000,
 };
 
-// the refusals of a transfer of a statement that only mean nothing can go now: no row waits that can
-// be paid, another dispute of the payment is open, money given back by hand or taken by a bank waits
-// for root to say what it was for, the statement of the form waits for the check of an admin
-const NOTHING_TO_SEND = new Set([
-  'RETURN_ITEMS_REQUIRED',
-  'RETURN_REFUND_DISPUTED',
-  'RETURN_HAND_REFUND_PENDING',
-  'RETURN_BANK_MONEY_PENDING',
-  'RETURN_NOT_ACCEPTED',
-]);
-
 // made by the buyer from the account or by the public form with the code, a cancel of the shop (the
 // one root decides on with it) or of the system; no parcel to the shop (the order was not handed
 // over) and rows that wait for their money. Goods that came back from the buyer are paid by an admin
-// (r: the statement)
+// (r: the statement). Goods an admin without the right of the money put back on the shelf (a cancel,
+// a step back) wait for root or an admin with the right (CLAUDE.md, the right of the money, 3): the
+// row is marked in the moment of that step (return_items."moneyAwaitsManager", db/05), so a right
+// given or taken later changes nothing, and only the transfer of such a person takes the mark off
 export const goesByItselfSql = Prisma.sql`r."closedAt" is null
+  and not exists (
+    select 1 from cartlify.return_items as hi
+    where hi."returnId" = r.id
+      and hi.money in ('not_refunded'::cartlify."ReturnMoney", 'failed'::cartlify."ReturnMoney")
+      and hi.goods = 'to_stock'::cartlify."ReturnGoods"
+      and hi."moneyAwaitsManager"
+  )
   and (
     r.source in ('account'::cartlify."ReturnSource", 'form_code'::cartlify."ReturnSource", 'system'::cartlify."ReturnSource")
     or r.reason = 'shop_cancel'::cartlify."ReturnReason"
@@ -77,8 +77,8 @@ export async function sendStatementMoney(
     await giveMoneyBack({ returnId, actor: null, ...(startedBy ? { startedBy } : {}), log });
     return true;
   } catch (err) {
-    const code = (err as { errorCode?: string }).errorCode;
-    if (code && NOTHING_TO_SEND.has(code)) return false;
+    // a refusal that only means nothing can go now (nothingToSendNow) is quiet
+    if (nothingToSendNow(err)) return false;
     log.warn(
       { ...failureOf(err), returnId },
       'the money of a statement that goes by itself was not sent',

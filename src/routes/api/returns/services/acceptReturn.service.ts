@@ -1,3 +1,4 @@
+import { seesShopMoney } from '@db/moneyManager.helper.js';
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeReturnAuditLog } from '@db/returnLog.helper.js';
@@ -6,7 +7,7 @@ import { assertAdminActor } from '@helpers/roleGuard.js';
 import { InternalError } from '@utils/errors.js';
 
 import { readReturnCard } from './helpers/returnCard.helper.js';
-import { returnErrorOf } from './helpers/returnErrors.helper.js';
+import { nothingToSendNow, returnErrorOf } from './helpers/returnErrors.helper.js';
 import { sendReturnAcceptedEmail } from './helpers/sendReturnAcceptedEmail.helper.js';
 import { refundReturn } from './refundReturn.service.js';
 
@@ -54,12 +55,17 @@ export async function acceptReturn({
 
   await sendReturnAcceptedEmail(returnId, log);
 
-  // the goods came back at once: their money goes back now
-  if (!accepted.waiting) {
+  // the goods came back at once: their money goes back now; after an admin without the right of the
+  // money it waits for root or an admin with the right (as in createReturn)
+  if (!accepted.waiting && (await seesShopMoney({ actorId: Number(actorId), actorRole }))) {
     try {
       return await refundReturn({ actorId, actorRole, returnId, log });
     } catch (err) {
-      log.error({ ...failureOf(err), returnId }, 'return refund was not started');
+      // nothing to send now (a dispute, money that waits for root) is no failure
+      log[nothingToSendNow(err) ? 'info' : 'error'](
+        { ...failureOf(err), returnId },
+        'return refund was not started',
+      );
     }
   }
 

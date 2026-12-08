@@ -3,6 +3,7 @@ import { shopSettings } from '@config/shopSettings.js';
 import { greetingOf } from '@services/email/greeting.js';
 import { renderTemplate } from '@services/email/renderTemplate.js';
 import { sellerLineOf } from '@services/email/seller.js';
+import { mailZoneOf } from '../mailTime.js';
 
 export type ReturnAcceptedItem = { name: string; quantity: number };
 
@@ -49,7 +50,7 @@ export function buildReturnAcceptedTemplate(args: ReturnAcceptedTemplateArgs): {
 
   if (!args.items?.length) throw new Error('ORDER_ITEMS_REQUIRED');
 
-  const zone = args.timeZone || 'UTC';
+  const zone = mailZoneOf(args.timeZone);
   const day = (date: Date) =>
     new Intl.DateTimeFormat(dateLocale, { dateStyle: 'long', timeZone: zone }).format(date);
   // the time in the time zone of the shop, which the mail names

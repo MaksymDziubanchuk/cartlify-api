@@ -32,6 +32,8 @@ import {
   moneySourcesOf,
   type Statement,
 } from './returnMoneyMailData.helper.js';
+import { queueDutyMail, whileOwed } from '@services/email/mailDuty.js';
+import type { TrackedMail } from '@services/email/mailKinds.js';
 
 // the mails of the money of a statement: the money is back, the statement is closed, the money
 // could not go to the card; the mail of the goods the shop sent back to the buyer, and the mail of
@@ -55,16 +57,42 @@ const common = (statement: Statement) => ({
   ...(statement.userName ? { userName: statement.userName } : {}),
 });
 
-async function send(statement: Statement, mail: { subject: string; text: string; html: string }) {
+// the kinds of these mails: of the statement, and of its order when the statement cancels it
+type StatementMail = Extract<
+  TrackedMail,
+  `return${string}` | 'orderCancelledRefunded' | 'orderCancelledByBank'
+>;
+
+async function send(
+  kind: StatementMail,
+  statement: Statement,
+  mail: { subject: string; text: string; html: string },
+) {
   if (statement.noAddress) return;
 
-  await sendEmail({ to: statement.contactEmail, ...mail });
+  await sendEmail({
+    mail: kind,
+    about: kind.startsWith('order') ? { orderId: statement.orderId } : { returnId: statement.id },
+    to: statement.contactEmail,
+    ...mail,
+  });
 }
 
 // the money of these rows is back: when the statement is over it is the mail that closes it (the
 // units that went back and those that did not, with the money in all), else the mail that tells
 // the money of this transfer
+// a mail owed: it stands in the queue of the mails tried again while it goes (whileOwed)
 export async function sendReturnMoneyEmail(
+  returnId: number,
+  itemIds: number[],
+  log: ReturnMailLogger,
+): Promise<void> {
+  await whileOwed({ kind: 'return.money', args: [returnId, itemIds] }, () =>
+    sendReturnMoneyEmailOnce(returnId, itemIds, log),
+  );
+}
+
+async function sendReturnMoneyEmailOnce(
   returnId: number,
   itemIds: number[],
   log: ReturnMailLogger,
@@ -104,6 +132,7 @@ export async function sendReturnMoneyEmail(
       .map((row) => lineOfRow(statement, row))
       .find((line) => line?.event === 'money.outside' && line.method);
     await send(
+      'returnRefunded',
       statement,
       buildReturnRefundedTemplate({
         ...common(statement),
@@ -124,6 +153,12 @@ export async function sendReturnMoneyEmail(
       }),
     );
   } catch (err) {
+    // tried again later by the worker of the money (src/redis/mailRetries.ts)
+    await queueDutyMail(
+      { kind: 'return.money', args: [returnId, itemIds] },
+      { entityType: 'other', entityId: null, returnId },
+      log,
+    );
     log.error({ ...failureOf(err), returnId }, 'return money mail was not sent');
   }
 }
@@ -154,6 +189,7 @@ async function sendSystemCancel(statement: Statement, itemIds: number[]) {
 
   if (statement.reason === 'provider_refund') {
     await send(
+      'orderCancelledRefunded',
       statement,
       buildOrderCancelledRefundedTemplate({
         ...common(statement),
@@ -162,6 +198,7 @@ async function sendSystemCancel(statement: Statement, itemIds: number[]) {
     );
   } else if (statement.reason === 'dispute_lost') {
     await send(
+      'orderCancelledByBank',
       statement,
       buildOrderCancelledByBankTemplate({
         ...common(statement),
@@ -174,7 +211,18 @@ async function sendSystemCancel(statement: Statement, itemIds: number[]) {
 
 // the statement is over: what went back and what did not. withCode: root closed it just now, the
 // code it gave says why in words; a statement closed by its goods or its money has no such reason
+// a mail owed: it stands in the queue of the mails tried again while it goes (whileOwed)
 export async function sendReturnClosedEmail(
+  returnId: number,
+  log: ReturnMailLogger,
+  opts: { withCode?: boolean } = {},
+): Promise<void> {
+  await whileOwed({ kind: 'return.closed', args: [returnId, opts] }, () =>
+    sendReturnClosedEmailOnce(returnId, log, opts),
+  );
+}
+
+async function sendReturnClosedEmailOnce(
   returnId: number,
   log: ReturnMailLogger,
   opts: { withCode?: boolean } = {},
@@ -189,6 +237,12 @@ export async function sendReturnClosedEmail(
 
     await sendClosed(statement, opts.withCode === true);
   } catch (err) {
+    // tried again later by the worker of the money (src/redis/mailRetries.ts)
+    await queueDutyMail(
+      { kind: 'return.closed', args: [returnId, opts] },
+      { entityType: 'other', entityId: null, returnId },
+      log,
+    );
     log.error({ ...failureOf(err), returnId }, 'return closed mail was not sent');
   }
 }
@@ -199,6 +253,7 @@ async function sendClosed(statement: Statement, withCode: boolean) {
   const locale = mailLocaleOf(statement.locale);
 
   await send(
+    'returnClosed',
     statement,
     buildReturnClosedTemplate({
       ...common(statement),
@@ -222,7 +277,19 @@ async function sendClosed(statement: Statement, withCode: boolean) {
 }
 
 // the card can no longer take the money: the buyer is told the shop will write about another way
+// a mail owed: it stands in the queue of the mails tried again while it goes (whileOwed)
 export async function sendReturnRefundFailedEmail(
+  returnId: number,
+  itemIds: number[],
+  log: ReturnMailLogger,
+  sentBack = false,
+): Promise<void> {
+  await whileOwed({ kind: 'return.refund_failed', args: [returnId, itemIds, sentBack] }, () =>
+    sendReturnRefundFailedEmailOnce(returnId, itemIds, log, sentBack),
+  );
+}
+
+async function sendReturnRefundFailedEmailOnce(
   returnId: number,
   itemIds: number[],
   log: ReturnMailLogger,
@@ -249,6 +316,7 @@ export async function sendReturnRefundFailedEmail(
     // first (a refund made by hand, what a bank gave) did not go to the card and did not fail
     const covered = coveredOfRows(statement, rows);
     await send(
+      'returnRefundFailed',
       statement,
       buildReturnRefundFailedTemplate({
         ...common(statement),
@@ -257,6 +325,12 @@ export async function sendReturnRefundFailedEmail(
       }),
     );
   } catch (err) {
+    // tried again later by the worker of the money (src/redis/mailRetries.ts)
+    await queueDutyMail(
+      { kind: 'return.refund_failed', args: [returnId, itemIds, sentBack] },
+      { entityType: 'other', entityId: null, returnId },
+      log,
+    );
     log.error({ ...failureOf(err), returnId }, 'return refund failed mail was not sent');
   }
 }
@@ -264,7 +338,18 @@ export async function sendReturnRefundFailedEmail(
 // the shop paid the buyer back the cost of sending the goods back with nothing else: by a transfer of
 // its own to the payment (transferKey, once the provider told it sent), or outside the app (a
 // transfer could not hold it). The buyer is told how much, how and when
+// a mail owed: it stands in the queue of the mails tried again while it goes (whileOwed)
 export async function sendReturnReimbursedEmail(
+  returnId: number,
+  log: ReturnMailLogger,
+  transferKey?: string,
+): Promise<void> {
+  await whileOwed({ kind: 'return.reimbursed', args: [returnId, transferKey ?? null] }, () =>
+    sendReturnReimbursedEmailOnce(returnId, log, transferKey),
+  );
+}
+
+async function sendReturnReimbursedEmailOnce(
   returnId: number,
   log: ReturnMailLogger,
   transferKey?: string,
@@ -281,6 +366,7 @@ export async function sendReturnReimbursedEmail(
     if (!sent && !paid?.method) return;
 
     await send(
+      'returnReimbursed',
       statement,
       buildReturnReimbursedTemplate({
         ...common(statement),
@@ -290,13 +376,30 @@ export async function sendReturnReimbursedEmail(
       }),
     );
   } catch (err) {
+    // tried again later by the worker of the money (src/redis/mailRetries.ts)
+    await queueDutyMail(
+      { kind: 'return.reimbursed', args: [returnId, transferKey ?? null] },
+      { entityType: 'other', entityId: null, returnId },
+      log,
+    );
     log.error({ ...failureOf(err), returnId }, 'return reimbursed mail was not sent');
   }
 }
 
 // an admin sent goods the shop did not accept back to the buyer: the units the parcel carries, its
 // carrier and its number
+// a mail owed: it stands in the queue of the mails tried again while it goes (whileOwed)
 export async function sendReturnSentBackEmail(
+  returnId: number,
+  shipmentId: number,
+  log: ReturnMailLogger,
+): Promise<void> {
+  await whileOwed({ kind: 'return.sent_back', args: [returnId, shipmentId] }, () =>
+    sendReturnSentBackEmailOnce(returnId, shipmentId, log),
+  );
+}
+
+async function sendReturnSentBackEmailOnce(
   returnId: number,
   shipmentId: number,
   log: ReturnMailLogger,
@@ -318,6 +421,7 @@ export async function sendReturnSentBackEmail(
     if (!parcel || !rows.length) return;
 
     await send(
+      'returnSentBack',
       statement,
       buildReturnSentBackTemplate({
         ...common(statement),
@@ -328,13 +432,26 @@ export async function sendReturnSentBackEmail(
       }),
     );
   } catch (err) {
+    // tried again later by the worker of the money (services/email/mailDuty.ts)
+    await queueDutyMail(
+      { kind: 'return.sent_back', args: [returnId, shipmentId] },
+      { entityType: 'other', entityId: null, returnId },
+      log,
+    );
     log.error({ ...failureOf(err), returnId }, 'return sent back mail was not sent');
   }
 }
 
 // units of a statement went into a statement of their own, sent back in a parcel of their own: the
 // buyer is told its code, the statement they left and the units
+// a mail owed: it stands in the queue of the mails tried again while it goes (whileOwed)
 export async function sendReturnSplitEmail(returnId: number, log: ReturnMailLogger): Promise<void> {
+  await whileOwed({ kind: 'return.split', args: [returnId] }, () =>
+    sendReturnSplitEmailOnce(returnId, log),
+  );
+}
+
+async function sendReturnSplitEmailOnce(returnId: number, log: ReturnMailLogger): Promise<void> {
   try {
     const statement = await loadStatement(returnId);
     if (!statement || statement.splitFromId === null) {
@@ -348,6 +465,7 @@ export async function sendReturnSplitEmail(returnId: number, log: ReturnMailLogg
     }
 
     await send(
+      'returnSplit',
       statement,
       buildReturnSplitTemplate({
         ...common(statement),
@@ -356,6 +474,12 @@ export async function sendReturnSplitEmail(returnId: number, log: ReturnMailLogg
       }),
     );
   } catch (err) {
+    // tried again later by the worker of the money (services/email/mailDuty.ts)
+    await queueDutyMail(
+      { kind: 'return.split', args: [returnId] },
+      { entityType: 'other', entityId: null, returnId },
+      log,
+    );
     log.error({ ...failureOf(err), returnId }, 'return split mail was not sent');
   }
 }

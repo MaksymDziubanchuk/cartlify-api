@@ -897,3 +897,182 @@ describe('login logs', () => {
     expect(changedRows(removal)).toBe(false);
   });
 });
+
+// decision 17 of the check of the logic: root blocks an account; the person never lets themselves in
+// again, and no session of theirs opens
+describe('users: a blocked account', () => {
+  const blockOwner = async (db: DbSession) => {
+    await db.as(asRoot());
+    return updateUser(db, `"blockedAt" = now(), "blockReason" = 'chat_abuse'`, owner.id);
+  };
+
+  it('lets root block, and not the person unblock themselves', async () => {
+    const { blocked, unblocked } = await inRolledBackTx(async (db) => {
+      const blocked = await blockOwner(db);
+      await db.as(asUser(owner));
+      const unblocked = await updateUser(db, '"blockedAt" = null, "blockReason" = null', owner.id);
+      return { blocked, unblocked };
+    });
+
+    expect(changedRows(blocked)).toBe(true);
+    expect(unblocked).toMatchObject({ ok: false, message: 'USER_UPDATE_FORBIDDEN' });
+  });
+
+  it('does not let an admin block', async () => {
+    const outcome = await inRolledBackTx(async (db) => {
+      await db.as(asAdmin());
+      return updateUser(db, `"blockedAt" = now(), "blockReason" = 'chat_abuse'`, owner.id);
+    });
+
+    expect(changedRows(outcome)).toBe(false);
+  });
+
+  it.each([
+    ['a reason not of the list', `"blockedAt" = now(), "blockReason" = 'rude'`],
+    ['a block without a reason', '"blockedAt" = now()'],
+    ['a note without a block', `"blockNote" = 'x'`],
+  ])('refuses %s', async (_case, set) => {
+    const outcome = await inRolledBackTx(async (db) => {
+      await db.as(asRoot());
+      return updateUser(db, set, owner.id);
+    });
+
+    expect(outcome).toMatchObject({ ok: false, code: '23514' });
+  });
+
+  it('opens no session of a blocked account', async () => {
+    const outcome = await inRolledBackTx(async (db) => {
+      await blockOwner(db);
+      await db.as(asUser(owner));
+      return db.attempt(
+        `insert into cartlify.user_tokens ("userId", type, token, "expiresAt", "sessionId")
+         values ($1, 'REFRESH_TOKEN', $2, now() + interval '1 day', gen_random_uuid()) returning id`,
+        owner.id,
+        `db-token-${uniqueTag()}`,
+      );
+    });
+
+    expect(outcome).toMatchObject({ ok: false, message: 'ACCOUNT_BLOCKED' });
+  });
+});
+
+// decision 16 of the check of the logic and its second check: the addresses of a change of the email
+// live as long as their links, the address before a change is nobody else's while its link "this is
+// not me" is open, and the hash of the address of a blocked account is written by root alone
+describe('users: the addresses of a change of the email', () => {
+  const HELD = 'select cartlify.email_held($1::text, $2::text, null) as held';
+
+  // the owner asked for a change (the address waits) and had one before (the address before is
+  // kept), each with its link, open or over
+  const withAddresses = async (db: DbSession, links: { change: string; undo: string }) => {
+    const pending = uniqueEmail('pending');
+    const previous = uniqueEmail('previous');
+    await db.as(asRoot());
+    await updateUser(db, '"pendingEmail" = $2, "previousEmail" = $3', owner.id, pending, previous);
+    await db.as(asSystem());
+    for (const [type, expiresAt] of [
+      ['EMAIL_CHANGE', links.change],
+      ['EMAIL_CHANGE_UNDO', links.undo],
+    ] as const) {
+      await db.rows(
+        `insert into cartlify.user_tokens ("userId", type, token, "createdAt", "expiresAt")
+         values ($1, '${type}', $2, now() - interval '1 day', ${expiresAt})`,
+        owner.id,
+        `db-token-${uniqueTag()}`,
+      );
+    }
+    return { pending, previous };
+  };
+
+  const addressesOf = async (db: DbSession) => {
+    await db.as(asRoot());
+    const [row] = await db.rows<{ pendingEmail: string | null; previousEmail: string | null }>(
+      'select "pendingEmail", "previousEmail" from cartlify.users where id = $1',
+      owner.id,
+    );
+    return row!;
+  };
+
+  const OPEN = `now() + interval '1 day'`;
+  const OVER = `now() - interval '1 minute'`;
+
+  it.each([
+    ['both links are open: both addresses stay', OPEN, OPEN, true, true],
+    ['the link of the new address is over: the address waiting goes', OVER, OPEN, false, true],
+    ['the link "this is not me" is over: the address before goes', OPEN, OVER, true, false],
+  ])(
+    'cleans the addresses whose link is over (%s)',
+    async (_case, change, undo, pendingKept, previousKept) => {
+      const result = await inRolledBackTx(async (db) => {
+        const made = await withAddresses(db, { change, undo });
+        await db.as(asSystem());
+        await db.rows('select cartlify.cleanup_previous_emails()');
+        return { made, row: await addressesOf(db) };
+      });
+
+      expect(result.row).toEqual({
+        pendingEmail: pendingKept ? result.made.pending : null,
+        previousEmail: previousKept ? result.made.previous : null,
+      });
+    },
+  );
+
+  it('lets only the system run the cleanup', async () => {
+    const outcome = await inRolledBackTx(async (db) => {
+      await db.as(asRoot());
+      return db.attempt('select cartlify.cleanup_previous_emails()');
+    });
+
+    expect(outcome).toMatchObject({ ok: false, message: 'RETENTION_CLEANUP_FORBIDDEN' });
+  });
+
+  it('keeps the address before a change for its account while the link is open, and frees it after', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const open = await withAddresses(db, { change: OPEN, undo: OPEN });
+      await db.as(asSystem());
+      const [held] = await db.rows<{ held: boolean }>(HELD, open.previous, null);
+      // the account itself is not kept from its own address
+      const [own] = await db.rows<{ held: boolean }>(
+        'select cartlify.email_held($1::text, null, $2::int) as held',
+        open.previous,
+        owner.id,
+      );
+      await db.rows(
+        `update cartlify.user_tokens set "usedAt" = now()
+         where "userId" = $1 and type = 'EMAIL_CHANGE_UNDO'`,
+        owner.id,
+      );
+      const [after] = await db.rows<{ held: boolean }>(HELD, open.previous, null);
+      return [held!.held, own!.held, after!.held];
+    });
+
+    expect(result).toEqual([true, false, false]);
+  });
+
+  it('tells nobody but the system whether an address is kept', async () => {
+    const outcome = await inRolledBackTx(async (db) => {
+      await db.as(asUser(other));
+      return db.attempt(HELD, owner.email, null);
+    });
+
+    expect(outcome).toMatchObject({ ok: false, message: 'EMAIL_CHANGE_FORBIDDEN' });
+  });
+
+  it('lets nobody but root write the hash of the address of a blocked account', async () => {
+    const outcome = await inRolledBackTx(async (db) => {
+      await db.as(asUser(owner));
+      return updateUser(db, '"blockedEmailHash" = $2', owner.id, 'a'.repeat(64));
+    });
+
+    expect(outcome).toMatchObject({ ok: false, message: 'USER_UPDATE_FORBIDDEN' });
+  });
+
+  it('refuses a hash on an account that is not a blocked deleted one', async () => {
+    const outcome = await inRolledBackTx(async (db) => {
+      await db.as(asRoot());
+      return updateUser(db, '"blockedEmailHash" = $2', owner.id, 'a'.repeat(64));
+    });
+
+    expect(outcome).toMatchObject({ ok: false, code: '23514' });
+  });
+});

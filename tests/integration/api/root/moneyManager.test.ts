@@ -69,7 +69,7 @@ const listed = async (search: string) => {
 
 describe('PATCH /api/root/admins/:adminId with canManageMoney', () => {
   it('gives the right to an admin and answers with the admin; the right of the newsletters stays', async () => {
-    const admin = await newUser({ role: 'ADMIN', name: 'Money admin' });
+    const admin = await newUser({ role: 'ADMIN', money: false, name: 'Money admin' });
 
     const res = await setRight(admin.id, true);
 
@@ -87,7 +87,7 @@ describe('PATCH /api/root/admins/:adminId with canManageMoney', () => {
   });
 
   it('takes the right away from an admin', async () => {
-    const admin = await newUser({ role: 'ADMIN' });
+    const admin = await newUser({ role: 'ADMIN', money: false });
     await giveMoneyRight(root.id, admin.id);
 
     const res = await setRight(admin.id, false);
@@ -98,7 +98,7 @@ describe('PATCH /api/root/admins/:adminId with canManageMoney', () => {
   });
 
   it('changes both rights in one request, each with its own line of the admin log', async () => {
-    const admin = await newUser({ role: 'ADMIN' });
+    const admin = await newUser({ role: 'ADMIN', money: false });
 
     const res = await patchAdmin(admin.id, { canManageMoney: true, canManageNewsletters: true });
 
@@ -114,7 +114,7 @@ describe('PATCH /api/root/admins/:adminId with canManageMoney', () => {
 
   describe('the line of the admin log', () => {
     it('names root, the admin, the change and the event when the right is given and taken away', async () => {
-      const admin = await newUser({ role: 'ADMIN' });
+      const admin = await newUser({ role: 'ADMIN', money: false });
 
       await setRight(admin.id, true);
       await setRight(admin.id, false);
@@ -142,7 +142,7 @@ describe('PATCH /api/root/admins/:adminId with canManageMoney', () => {
     });
 
     it('is written once however many times the same value is sent', async () => {
-      const admin = await newUser({ role: 'ADMIN' });
+      const admin = await newUser({ role: 'ADMIN', money: false });
 
       expect((await setRight(admin.id, false)).statusCode).toBe(200);
       for (const sent of [true, true, false, false]) {
@@ -194,8 +194,8 @@ describe('PATCH /api/root/admins/:adminId with canManageMoney', () => {
       });
 
     it('cannot be given the right, but loses the one that is taken away', async () => {
-      const fresh = await newUser({ role: 'ADMIN' });
-      const allowed = await newUser({ role: 'ADMIN' });
+      const fresh = await newUser({ role: 'ADMIN', money: false });
+      const allowed = await newUser({ role: 'ADMIN', money: false });
       await giveMoneyRight(root.id, allowed.id);
       expect((await deleteAccount(fresh.id)).statusCode).toBe(200);
       expect((await deleteAccount(allowed.id)).statusCode).toBe(200);
@@ -214,9 +214,9 @@ describe('PATCH /api/root/admins/:adminId with canManageMoney', () => {
 
   describe('who may do it', () => {
     it('refuses an admin, also one who has the right, and a user, and changes nothing', async () => {
-      const target = await newUser({ role: 'ADMIN' });
-      const plain = await newUser({ role: 'ADMIN' });
-      const allowed = await newUser({ role: 'ADMIN' });
+      const target = await newUser({ role: 'ADMIN', money: false });
+      const plain = await newUser({ role: 'ADMIN', money: false });
+      const allowed = await newUser({ role: 'ADMIN', money: false });
       await giveMoneyRight(root.id, allowed.id);
       const user = await newUser();
 
@@ -239,7 +239,7 @@ describe('PATCH /api/root/admins/:adminId with canManageMoney', () => {
       ['a number', { canManageMoney: 1 }],
       ['null', { canManageMoney: null }],
     ])('is refused with %s', async (_label, payload) => {
-      const admin = await newUser({ role: 'ADMIN' });
+      const admin = await newUser({ role: 'ADMIN', money: false });
 
       const res = await patchAdmin(admin.id, payload);
 
@@ -252,7 +252,7 @@ describe('PATCH /api/root/admins/:adminId with canManageMoney', () => {
 
 describe('the right of the money and the other answers about an admin', () => {
   it('is a field of the list of admins and of the answer that makes an admin', async () => {
-    const admin = await newUser({ role: 'ADMIN' });
+    const admin = await newUser({ role: 'ADMIN', money: false });
     expect((await listed(admin.email)).find((a) => a.id === admin.id)).toMatchObject({
       canManageMoney: false,
     });
@@ -274,7 +274,7 @@ describe('the right of the money and the other answers about an admin', () => {
   });
 
   it('is gone when root takes the role of admin away, and stays gone when root gives it again', async () => {
-    const admin = await newUser({ role: 'ADMIN' });
+    const admin = await newUser({ role: 'ADMIN', money: false });
     await setRight(admin.id, true);
 
     const demoted = await app.inject({
@@ -297,7 +297,7 @@ describe('the right of the money and the other answers about an admin', () => {
 
   // the access token holds the role, never the right: the next profile of the open session shows it
   it('shows in the next GET /api/users/me of the admin, with no new login', async () => {
-    const admin = await newUser({ role: 'ADMIN' });
+    const admin = await newUser({ role: 'ADMIN', money: false });
     const cookie = accessCookie(admin);
 
     expect((await getMe(app, cookie)).json()).toMatchObject({ canManageMoney: false });

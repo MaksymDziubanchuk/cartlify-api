@@ -49,9 +49,9 @@ const mockOnly = realStripe ? it.skip : it;
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
-  admin = await createUser({ role: 'ADMIN' });
+  admin = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
-  manager = await createUser({ role: 'ADMIN' });
+  manager = await createUser({ role: 'ADMIN', money: false });
   userIds.push(admin.id, root.id, manager.id);
   await giveMoneyRight(root.id, manager.id);
 });
@@ -136,7 +136,10 @@ describe('a compensation of root', () => {
         ],
       },
     ]);
-    const listed = await get(`/api/payments/refunds?purpose=compensation&orderId=${order.orderId}`);
+    const listed = await get(
+      `/api/payments/refunds?purpose=compensation&orderId=${order.orderId}`,
+      root,
+    );
     expect(listed.json().items).toEqual([
       expect.objectContaining({ id: refund.id, state: 'sent' }),
     ]);
@@ -260,7 +263,10 @@ describe('what becomes of a compensation later', () => {
     expect(res.json()).toMatchObject({ state: 'failed', failure: 'card_unavailable' });
     expect(mailsTo(mails, order.buyer.email)).toEqual([]);
     const failed = (
-      await get(`/api/payments/refunds?purpose=compensation&state=failed&orderId=${order.orderId}`)
+      await get(
+        `/api/payments/refunds?purpose=compensation&state=failed&orderId=${order.orderId}`,
+        root,
+      )
     ).json().items;
     expect(failed).toEqual([expect.objectContaining({ id: res.json().id, state: 'failed' })]);
 

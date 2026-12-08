@@ -69,6 +69,9 @@ export interface ReceiptProvider extends Provider<ReceiptProviderName> {
   // the moment its law fixes for the receipt of a sale (the receipt is the invoice itself, made at
   // the payment); null: root chooses it (receiptMoment)
   fixedMoment(): 'payment' | 'shipment' | null;
+  // the largest total its receipt may have (a simplified invoice, with no data of the buyer), in
+  // the currency of the shop; null: no limit
+  simplifiedLimit(): number | null;
   issue(request: ReceiptRequest): Promise<ReceiptAnswer>;
   // where a receipt the service took stands
   status(request: ReceiptRequest): Promise<ReceiptAnswer>;

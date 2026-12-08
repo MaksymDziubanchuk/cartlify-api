@@ -2,7 +2,7 @@ import env from '@config/env.js';
 import { Prisma } from '@prisma/client';
 
 import { isAvailableLocale } from '@config/locales.js';
-import { shopCountries, thresholdCycleOf } from '@config/shopCountries.js';
+import { shopCountries } from '@config/shopCountries.js';
 import { missingShopSettingsFields, shopSettings } from '@config/shopSettings.js';
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
@@ -13,8 +13,9 @@ import { parseShopTime } from '@helpers/shopTime.js';
 import { readDeliveryProviderDown } from '@providers/delivery/index.js';
 import { receiptProvider } from '@providers/receipts/index.js';
 import { BadRequestError, NotFoundError } from '@utils/errors.js';
-import { taxProvider } from '@providers/tax/index.js';
-import { orderTimeoutWorkerState } from '../../../../workers/orderTimeout.worker.js';
+import { automationFailuresWithin } from '@redis/automationFailures.js';
+import { isRedisReady } from '@redis/client.js';
+import { stalledWorkers } from '@redis/workerBeats.js';
 import { readSendingHalt } from '../../newsletters/services/helpers/sendingHalt.helper.js';
 import {
   dismissalFieldOf,
@@ -27,12 +28,12 @@ import {
 } from './helpers/alertDismissals.helper.js';
 import {
   readParcelRefusals,
-  readSalesStopped,
   readSeen,
   setParcelRefusalsCounted,
   writeSeen,
 } from './helpers/taxAlerts.helper.js';
 import {
+  ALERT_GROUP_OF,
   alertKindsOf,
   INFORMATIONAL_ALERT_KINDS,
   numbersReady,
@@ -40,18 +41,22 @@ import {
   alertWindowOf,
   assertThreshold,
   thresholdOf,
-  workerStalled,
   type AlertWindow,
 } from './helpers/alertKinds.helper.js';
 import { alertListOf } from './helpers/alertLists.helper.js';
+import { utcTime } from './helpers/accountingSql.helper.js';
+import { BOUNCED_MAILS } from '../../orders/services/bouncedMails.service.js';
 
 import type {
   AdminAlertDismissalDto,
   AdminAlertDismissalItemDto,
   AdminAlertDto,
+  AdminAlertDigestDto,
   AdminAlertKind,
+  AdminAlertMail,
   AdminAlertSeenDto,
   AdminAlertSubscriptionDto,
+  AdminAlertSubscriptionsDto,
   GetAdminAlertsResponseDto,
 } from 'types/dto/admin.dto.js';
 import type { UserId } from 'types/ids.js';
@@ -77,20 +82,34 @@ import {
 type Db = Prisma.TransactionClient;
 type Actor = { actorId: UserId; actorRole: Role };
 
-type Setting = { subscribed: boolean; threshold: number | null; window: number | null };
+type Setting = {
+  subscribed: boolean;
+  threshold: number | null;
+  window: number | null;
+  mail: AdminAlertMail;
+};
 
-// a kind without a row is not followed and has no numbers: a person follows the kinds they need
-const DEFAULT_SETTING: Setting = { subscribed: false, threshold: null, window: null };
+// a kind without a row is not followed, has no numbers and no mails: a person follows the kinds
+// they need
+const DEFAULT_SETTING: Setting = { subscribed: false, threshold: null, window: null, mail: 'none' };
+
+// the digest of the alerts goes at most once in these hours while the person has not set theirs
+export const DEFAULT_DIGEST_HOURS = 24;
 
 async function settingsOf(db: Db, userId: number): Promise<Map<string, Setting>> {
   const rows = await db.adminAlertSetting.findMany({
     where: { userId },
-    select: { kind: true, subscribed: true, threshold: true, window: true },
+    select: { kind: true, subscribed: true, threshold: true, window: true, mail: true },
   });
   return new Map(
     rows.map((row) => [
       row.kind,
-      { subscribed: row.subscribed, threshold: row.threshold, window: row.window },
+      {
+        subscribed: row.subscribed,
+        threshold: row.threshold,
+        window: row.window,
+        mail: row.mail as AdminAlertMail,
+      },
     ]),
   );
 }
@@ -109,32 +128,14 @@ const scopeOf = (kind: AdminAlertKind, setting: Setting, now: number, seen: Date
   };
 };
 
-// the cases of the tax kept in redis as the kinds count them: the thresholds that stopped sales in
-// the period in force now, and the countries with so many refusals within the limit of a parcel in
+// the cases of the tax kept in redis as the kind counts them: the countries with so many refusals within the limit of a parcel in
 // the last days of the window (the time of the last day with one)
 async function redisCasesOf(
   kinds: readonly AdminAlertKind[],
   settings: Map<string, Setting>,
   now: number,
-): Promise<{ stopped: AlertWindow; refusals: AlertWindow }> {
-  const stopped: AlertWindow = { ids: [], times: [] };
+): Promise<{ refusals: AlertWindow }> {
   const refusals: AlertWindow = { ids: [], times: [] };
-
-  if (kinds.includes('tax_sales_stopped')) {
-    const marks = await readSalesStopped();
-    const at = new Date(now);
-    for (const country of shopCountries().values()) {
-      const threshold = taxProvider.thresholdOf(country.country);
-      const mark = threshold ? marks.get(threshold.key) : undefined;
-      // a case is a threshold, named by the first of its countries (as the cases of the database)
-      const id = threshold ? [...threshold.countries].sort()[0]! : '';
-      if (!threshold || !mark || !country.threshold || stopped.ids!.includes(id)) continue;
-      const from = thresholdCycleOf(country.threshold, at).from;
-      if (mark.period !== from.toISOString()) continue;
-      stopped.ids!.push(id);
-      stopped.times!.push(mark.at.toISOString());
-    }
-  }
 
   const setting = settings.get('tax_parcel_limit_refusals') ?? DEFAULT_SETTING;
   if (
@@ -161,20 +162,28 @@ async function redisCasesOf(
       );
     }
   }
-  return { stopped, refusals };
+  return { refusals };
 }
+
+// the kinds counted from what Redis keeps (the marks of the workers, the failures of the automation,
+// the refusals of the tax within the limit of a parcel, the halt of the sending, the provider of the
+// delivery down; the stops of the sales are in the database): without Redis their state is not known, and the count is null, never a quiet 0
+// (CLAUDE.md, a missing value is no zero)
+export const REDIS_ALERT_KINDS: ReadonlySet<AdminAlertKind> = new Set<AdminAlertKind>([
+  'worker_stalled',
+  'automation_failed',
+  'tax_parcel_limit_refusals',
+  'newsletter_sending_halted',
+  'delivery_provider_down',
+]);
 
 // the window of a kind with its cases kept in redis
 const withRedisCases = (
   kind: AdminAlertKind,
   window: AlertWindow,
-  fromRedis: { stopped: AlertWindow; refusals: AlertWindow },
+  fromRedis: { refusals: AlertWindow },
 ): AlertWindow =>
-  kind === 'tax_sales_stopped'
-    ? { ...window, ...fromRedis.stopped }
-    : kind === 'tax_parcel_limit_refusals'
-      ? { ...window, ...fromRedis.refusals }
-      : window;
+  kind === 'tax_parcel_limit_refusals' ? { ...window, ...fromRedis.refusals } : window;
 
 const asideOf = (dismissals: Dismissal[] | null, kind: string) =>
   (dismissals ?? [])
@@ -214,17 +223,88 @@ async function rightsNow(actor: Actor): Promise<AlertRights> {
   return { newsletters, money };
 }
 
-// the alerts of the actor: every kind of their zone, or only the ones they follow (subscribed), or
-// only the kinds named (a kind not counted keeps its marks aside, as one not followed)
+// the count of a kind that is a state of the shop, not cases: a worker silent, the failures of the
+// automation, the fees in another currency, the mails of the buyers bouncing, the newsletters halted,
+// the delivery provider down, a change of the tax of the shop waiting, a language not available, the
+// settings missing
+async function stateTallyOf(
+  db: Prisma.TransactionClient,
+  kind: AdminAlertKind,
+  at: {
+    threshold: number | null;
+    window: AlertWindow;
+    now: number;
+    halt: Awaited<ReturnType<typeof readSendingHalt>>;
+    providerDown: Date | null;
+  },
+): Promise<{ count: number | null; dismissed: number }> {
+  const { threshold, window, now, halt, providerDown } = at;
+  if (kind === 'worker_stalled') {
+    // a worker of any kind on any server silent longer than the seconds (marks in Redis)
+    return { count: (await stalledWorkers(threshold ?? 0, now)).length, dismissed: 0 };
+  } else if (kind === 'automation_failed') {
+    // the failures of the tasks, the workers and the webhooks of the last hours
+    return { count: await automationFailuresWithin(threshold ?? 0, now), dismissed: 0 };
+  } else if (kind === 'payment_fees_foreign') {
+    // the fees of the provider that came in another currency than the money of the shop in
+    // the last days: no money of the reports, the accountant counts them by hand
+    return {
+      count: await db.moneyLog.count({
+        where: {
+          feeCurrency: { not: null },
+          feeAt: { gte: window.since ?? new Date(now - (threshold ?? 0) * 86_400_000) },
+        },
+      }),
+      dismissed: 0,
+    };
+  } else if (kind === 'shop_mails_bouncing') {
+    // so many mails of the buyers did not arrive in the last hour: one state
+    const [row] = await db.$queryRaw<{ total: bigint }[]>`
+      select count(*) as total from ${BOUNCED_MAILS} as t
+      where t.at >= ${utcTime(window.since ?? new Date(now - 3_600_000))}`;
+    return { count: Number(row?.total ?? 0) >= (window.units ?? 1) ? 1 : 0, dismissed: 0 };
+  } else if (kind === 'newsletter_sending_halted') {
+    return { count: halt ? 1 : 0, dismissed: 0 };
+  } else if (kind === 'delivery_provider_down') {
+    // down since before the threshold, while the shop sends by its carriers
+    const down =
+      shopSettings().deliveryMethods.includes('carrier') &&
+      providerDown !== null &&
+      providerDown < (window.before ?? new Date(0));
+    return { count: down ? 1 : 0, dismissed: 0 };
+  } else if (kind === 'tax_vat_change_pending') {
+    // a change of the tax of the shop itself waits for the orders waiting for their payment
+    return { count: shopSettings().vatPayerNext === null ? 0 : 1, dismissed: 0 };
+  } else if (kind === 'shop_locale_missing') {
+    // a language root has not set yet is the alert of the missing settings, not this one
+    const shop = shopSettings().shopLocale;
+    return { count: shop === null || isAvailableLocale(shop) ? 0 : 1, dismissed: 0 };
+  } else {
+    return {
+      count: missingShopSettingsFields({ receipts: receiptProvider.makesReceipts() }).length,
+      dismissed: 0,
+    };
+  }
+}
+
+// the alerts of the actor: every kind of their zone, or only the ones they follow (subscribed), only
+// the kinds named, only the kinds of the groups named (a kind not counted keeps its marks aside, as
+// one not followed)
 export async function getAdminAlerts(
   actor: Actor,
-  opts: { subscribed?: boolean | undefined; kinds?: string[] | undefined } = {},
+  opts: {
+    subscribed?: boolean | undefined;
+    kinds?: string[] | undefined;
+    groups?: string[] | undefined;
+  } = {},
 ): Promise<GetAdminAlertsResponseDto> {
   const now = Date.now();
   const userId = Number(actor.actorId);
   const dismissals = await readDismissals(userId);
   // the last stop of the sending worker and the time the delivery provider stopped answering, read
   // before the snapshot of the database (they are in redis)
+  // whether Redis answers, once for the whole count (a kind kept there is not known without it)
+  const redisUp = isRedisReady();
   const halt = await readSendingHalt();
   const providerDown = await readDeliveryProviderDown();
   // what the actor closed of the kinds that only inform (redis)
@@ -242,6 +322,7 @@ export async function getAdminAlerts(
         .map((kind) => ({ kind, setting: settings.get(kind) ?? DEFAULT_SETTING }))
         .filter(({ setting }) => !opts.subscribed || setting.subscribed)
         .filter(({ kind }) => !opts.kinds || opts.kinds.includes(kind))
+        .filter(({ kind }) => !opts.groups || opts.groups.includes(ALERT_GROUP_OF[kind]))
         .map(({ kind, setting }) => ({
           kind,
           setting,
@@ -272,39 +353,24 @@ export async function getAdminAlerts(
       const kept = new Set<string>();
       const countedKinds = new Set<string>();
       for (const { kind, setting, threshold, window, ready } of told) {
-        let tally: { count: number; dismissed: number };
+        let tally: { count: number | null; dismissed: number };
         if (!ready) {
           tally = { count: 0, dismissed: 0 };
+        } else if (REDIS_ALERT_KINDS.has(kind) && !redisUp) {
+          // Redis cannot say: the state is not known
+          tally = { count: null, dismissed: 0 };
         } else if (isCaseKind(kind)) {
           const cases = counted.get(kind)!;
           for (const id of cases.found) kept.add(dismissalFieldOf(kind, id));
           countedKinds.add(kind);
           tally = { count: cases.count, dismissed: cases.dismissed };
-        } else if (kind === 'worker_stalled') {
-          const stalled = workerStalled(orderTimeoutWorkerState(), threshold ?? 0, now);
-          tally = { count: stalled ? 1 : 0, dismissed: 0 };
-        } else if (kind === 'newsletter_sending_halted') {
-          tally = { count: halt ? 1 : 0, dismissed: 0 };
-        } else if (kind === 'delivery_provider_down') {
-          // down since before the threshold, while the shop sends by its carriers
-          const down =
-            shopSettings().deliveryMethods.includes('carrier') &&
-            providerDown !== null &&
-            providerDown < (window.before ?? new Date(0));
-          tally = { count: down ? 1 : 0, dismissed: 0 };
-        } else if (kind === 'shop_locale_missing') {
-          // a language root has not set yet is the alert of the missing settings, not this one
-          const shop = shopSettings().shopLocale;
-          tally = { count: shop === null || isAvailableLocale(shop) ? 0 : 1, dismissed: 0 };
         } else {
-          tally = {
-            count: missingShopSettingsFields({ receipts: receiptProvider.makesReceipts() }).length,
-            dismissed: 0,
-          };
+          tally = await stateTallyOf(db, kind, { threshold, window, now, halt, providerDown });
         }
 
         alerts.push({
           kind,
+          group: ALERT_GROUP_OF[kind],
           subscribed: setting.subscribed,
           ...tally,
           threshold,
@@ -312,7 +378,7 @@ export async function getAdminAlerts(
           occurredAt:
             kind === 'newsletter_sending_halted' && halt
               ? halt.at.toISOString()
-              : kind === 'delivery_provider_down' && tally.count > 0 && providerDown
+              : kind === 'delivery_provider_down' && (tally.count ?? 0) > 0 && providerDown
                 ? providerDown.toISOString()
                 : null,
           window: ready ? setting.window : null,
@@ -337,7 +403,7 @@ export async function getAdminAlerts(
 
   return {
     alerts,
-    total: alerts.reduce((sum, alert) => sum + alert.count, 0),
+    total: alerts.reduce((sum, alert) => sum + (alert.count ?? 0), 0),
     dismissalsAvailable: dismissals !== null,
     generatedAt: new Date(now).toISOString(),
   };
@@ -360,21 +426,24 @@ const subscriptionOf = (kind: AdminAlertKind, setting: Setting): AdminAlertSubsc
   kind,
   subscribed: setting.subscribed,
   threshold: thresholdOf(kind, setting.threshold, setting.window),
+  mail: setting.mail,
 });
 
-export async function getAlertSubscriptions(
-  actor: Actor,
-): Promise<{ items: AdminAlertSubscriptionDto[] }> {
-  const { settings, kinds } = await tx(async (db) => {
+export async function getAlertSubscriptions(actor: Actor): Promise<AdminAlertSubscriptionsDto> {
+  const { settings, kinds, digestHours } = await tx(async (db) => {
     await setUserContext(db, { userId: actor.actorId, role: actor.actorRole });
-    return {
-      settings: await settingsOf(db, Number(actor.actorId)),
-      kinds: alertKindsOf(actor.actorRole, await rightsOf(db, actor)),
-    };
+    const settings = await settingsOf(db, Number(actor.actorId));
+    const kinds = alertKindsOf(actor.actorRole, await rightsOf(db, actor));
+    const own = await db.user.findUnique({
+      where: { id: Number(actor.actorId) },
+      select: { alertDigestHours: true },
+    });
+    return { settings, kinds, digestHours: own?.alertDigestHours ?? DEFAULT_DIGEST_HOURS };
   });
 
   return {
     items: kinds.map((kind) => subscriptionOf(kind, settings.get(kind) ?? DEFAULT_SETTING)),
+    digestHours,
   };
 }
 
@@ -386,7 +455,10 @@ export async function getAlertSubscriptions(
 async function writeSetting(
   actor: Actor,
   kind: AdminAlertKind,
-  change: { subscribed: boolean } | { threshold: number | null; window: number | null },
+  change:
+    | { subscribed: boolean }
+    | { threshold: number | null; window: number | null }
+    | { mail: AdminAlertMail },
 ): Promise<Setting> {
   const userId = Number(actor.actorId);
 
@@ -396,16 +468,20 @@ async function writeSetting(
       insert into cartlify.admin_alert_settings ("userId", kind) values (${userId}, ${kind})
       on conflict ("userId", kind) do nothing`;
     const [row] = await db.$queryRaw<Setting[]>`
-      select subscribed, threshold, "window" from cartlify.admin_alert_settings
+      select subscribed, threshold, "window", mail from cartlify.admin_alert_settings
       where "userId" = ${userId} and kind = ${kind} for update`;
     const next: Setting = { ...(row ?? DEFAULT_SETTING), ...change };
-    if (next.subscribed && !numbersReady(kind, next.threshold, next.window)) {
+    // a kind followed, or mailed, counts only with its numbers written
+    if (
+      (next.subscribed || next.mail !== 'none') &&
+      !numbersReady(kind, next.threshold, next.window)
+    ) {
       throw new BadRequestError('ALERT_THRESHOLD_REQUIRED', { kind });
     }
     await db.$executeRaw`
       update cartlify.admin_alert_settings
       set subscribed = ${next.subscribed}, threshold = ${next.threshold}::int,
-          "window" = ${next.window}::int
+          "window" = ${next.window}::int, mail = ${next.mail}
       where "userId" = ${userId} and kind = ${kind}`;
     // the refusals within the limit of a parcel are counted while a root follows the kind
     const counted =
@@ -432,6 +508,33 @@ export async function setAlertSubscription(args: {
   const kind = await assertKind(args.kind, args);
   const setting = await writeSetting(args, kind, { subscribed: args.subscribed });
   return subscriptionOf(kind, setting);
+}
+
+// the mails of a kind for the actor (decision 20 of the check of the logic): none, now or digest; a
+// kind with numbers is mailed only with them written (ALERT_THRESHOLD_REQUIRED)
+export async function setAlertMail(args: {
+  actorId: UserId;
+  actorRole: Role;
+  kind: string;
+  mail: AdminAlertMail;
+}): Promise<AdminAlertSubscriptionDto> {
+  const kind = await assertKind(args.kind, args);
+  const setting = await writeSetting(args, kind, { mail: args.mail });
+  return subscriptionOf(kind, setting);
+}
+
+// the hours of the digest of the alerts of the actor: at most one digest in them
+export async function setAlertDigest(args: {
+  actorId: UserId;
+  actorRole: Role;
+  hours: number;
+}): Promise<AdminAlertDigestDto> {
+  await tx(async (db) => {
+    await setUserContext(db, { userId: args.actorId, role: args.actorRole });
+    await db.$executeRaw`
+      update cartlify.users set "alertDigestHours" = ${args.hours}::int where id = ${Number(args.actorId)}`;
+  });
+  return { hours: args.hours };
 }
 
 // writes the numbers of a kind (its threshold, and the window of a kind that takes one), or takes

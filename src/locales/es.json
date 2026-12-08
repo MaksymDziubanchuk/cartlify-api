@@ -37,7 +37,7 @@
   "withdrawalReasons": {
     "sealed_hygiene": "productos sellados que no son aptos para devolución por razones de salud o higiene, mientras el sello esté intacto",
     "sealed_media": "grabaciones de audio o vídeo y software sellados, mientras el sello esté intacto",
-    "mixed": "productos que, tras la entrega, se mezclan de forma inseparable con otros artículos, mientras estén mezclados",
+    "mixed": "productos que, tras la entrega, se mezclan de forma inseparable con otros artículos, mientras no se hayan mezclado",
     "perishable": "productos que se deterioran o caducan rápidamente",
     "personalised": "productos hechos según tus especificaciones o personalizados",
     "periodical": "periódicos, publicaciones periódicas y revistas"
@@ -68,6 +68,55 @@
     "body": "Usa el botón de abajo para crear una nueva contraseña.",
     "button": "Restablecer contraseña",
     "leadTxt": "Restablece tu contraseña para {{appName}}."
+  },
+  "emailChange": {
+    "confirm": {
+      "title": "{{appName}} — Confirma tu nuevo correo",
+      "preview": "Confirma {{newEmail}} como correo de tu cuenta de {{appName}}.",
+      "subject": "{{appName}} — Confirma tu nuevo correo",
+      "heading": "Confirma tu nuevo correo",
+      "body": "Has pedido usar esta dirección para tu cuenta. Abre el enlace para confirmarla: hasta entonces tu cuenta conserva la anterior.",
+      "button": "Confirmar el correo",
+      "leadTxt": "Has pedido usar {{newEmail}} para tu cuenta de {{appName}}. Abre el enlace para confirmarla: hasta entonces tu cuenta conserva la anterior."
+    },
+    "changed": {
+      "title": "{{appName}} — El correo de tu cuenta ha cambiado",
+      "preview": "El correo de tu cuenta de {{appName}} es ahora {{newEmail}}.",
+      "subject": "{{appName}} — El correo de tu cuenta ha cambiado",
+      "heading": "El correo de tu cuenta ha cambiado",
+      "body": "El correo de tu cuenta es ahora {{newEmail}} y se han cerrado todas las sesiones de la cuenta. Si no has sido tú, abre el enlace: recupera tu dirección y cierra todas las sesiones.",
+      "button": "No he sido yo",
+      "leadTxt": "El correo de tu cuenta de {{appName}} es ahora {{newEmail}} y se han cerrado todas las sesiones de la cuenta. Si no has sido tú, abre el enlace: recupera tu dirección y cierra todas las sesiones."
+    }
+  },
+  "accountBlocked": {
+    "title": "{{appName}} — Tu cuenta está bloqueada",
+    "preview": "Tu cuenta de {{appName}} está bloqueada.",
+    "subject": "{{appName}} — Tu cuenta está bloqueada",
+    "heading": "Tu cuenta está bloqueada",
+    "body": "Tu cuenta de {{appName}} está bloqueada: no puedes iniciar sesión ni hacer pedidos nuevos.",
+    "reasonLine": "Motivo: {{reason}}.",
+    "rest": "Tus pedidos, devoluciones y reembolsos ya abiertos siguen hasta el final. Si crees que es un error, escríbenos.",
+    "reasons": {
+      "payment_fraud": "fraude en los pagos",
+      "dispute_abuse": "abuso de las disputas de pago",
+      "return_abuse": "abuso de las devoluciones",
+      "chat_abuse": "insultos en el chat",
+      "terms_breach": "incumplimiento de las condiciones de la tienda"
+    }
+  },
+  "alertMail": {
+    "title": "{{appName}} — Alertas",
+    "preview": "Hay casos nuevos en las alertas de {{appName}}.",
+    "subjectNow": "{{appName}} — Alertas nuevas",
+    "subjectDigest": "{{appName}} — Resumen de alertas",
+    "headingNow": "Alertas nuevas",
+    "headingDigest": "Resumen de alertas",
+    "body": "Hay casos nuevos en estos tipos de tus alertas:",
+    "line": "{{kind}}: {{count}}",
+    "lineNew": "{{kind}}: {{count}}, {{fresh}} nuevos",
+    "open": "Abrir las alertas",
+    "settings": "Recibes estos correos según la configuración de tus alertas; puedes cambiarla en la misma página."
   },
   "passwordChanged": {
     "title": "{{appName}} — Contraseña cambiada",
@@ -112,6 +161,9 @@
     "pickupReadyHeading": "Listo para recoger",
     "pickupReadyBody": "Tu pedido #{{orderId}} está listo. Puedes recogerlo en la tienda.",
     "pickupAtLabel": "Recoger en",
+    "pickupReminderSubject": "{{appName}} — El pedido n.º {{orderId}} te espera en la tienda",
+    "pickupReminderHeading": "Tu pedido te espera",
+    "pickupReminderBody": "Tu pedido n.º {{orderId}} sigue esperándote en la tienda. Si no lo recoges en {{days}} días, lo consideraremos un desistimiento y te devolveremos todo el dinero.",
     "shipmentChangedSubject": "{{appName}} — Los datos de envío del pedido #{{orderId}} cambiaron",
     "shipmentChangedHeading": "Datos de envío actualizados",
     "shipmentChangedBody": "Los datos de envío de tu pedido #{{orderId}} se actualizaron. Usa estos a partir de ahora.",
@@ -287,8 +339,8 @@
     "outsideNoDate": "Te enviamos {{amount}} {{way}}.",
     "noMoney": "No se devuelve dinero por esta declaración.",
     "withheldLine": "Retuvimos {{amount}} del precio por la pérdida de valor del producto: {{names}}.",
-    "returnedToYouHeader": "Devuelto a ti",
-    "notReturnedHeader": "No devuelto",
+    "returnedToYouHeader": "Dinero devuelto por",
+    "notReturnedHeader": "Sin dinero devuelto por",
     "goodsNotArrived": "el producto no llegó"
   },
   "closeReasons": {

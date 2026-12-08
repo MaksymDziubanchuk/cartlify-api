@@ -331,6 +331,27 @@ describe('cartlify.confirm_order', () => {
     expect(stock).toEqual({ stock: 10, reserved: 0 });
   });
 
+  // a variant a buyer does not see (no picture) is not for sale: the database holds it as the app
+  // does, so a picture taken after the check of the app does not let the reserve through
+  it('refuses a variant that lost its last picture and reserves nothing', async () => {
+    const { outcome, stock } = await inRolledBackTx(async (db) => {
+      const orderId = await cartOf(db, owner.id, [[product.variantId, 1]]);
+      await db.as(asAdmin());
+      await db.rows(
+        'delete from cartlify.variant_images where "variantId" = $1 returning id',
+        product.variantId,
+      );
+      const outcome = await confirm(db, owner.id, orderId);
+      return { outcome, stock: await stockOf(db, admin.id, product.variantId) };
+    });
+
+    expect(outcome).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('VARIANT_NOT_FOUND'),
+    });
+    expect(stock).toEqual({ stock: 10, reserved: 0 });
+  });
+
   it('refuses an order whose prices changed since the items went in', async () => {
     const outcome = await inRolledBackTx(async (db) => {
       const orderId = await cartOf(db, owner.id, [[product.variantId, 1]]);

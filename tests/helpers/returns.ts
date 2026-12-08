@@ -2,6 +2,8 @@ import { setUserContext } from '@db/dbContext.service.js';
 
 import { cancelPaidOrder, cancelPaidOrderIn } from './cancel.js';
 import { asAdmin, testTx, type DbSession } from './db.js';
+import { shipIn } from './dbOrders.js';
+import { allowMoneyInSession, withMoneyIn } from './moneyManager.js';
 
 // A return whose money went back, for the tests of the reports and the statistics that need one as
 // their data. The cancel of a paid order is a statement of the admin with the reason shop_cancel
@@ -27,9 +29,13 @@ export type RefundedReturn = {
 export async function refundReturn(adminId: number, returnId: number): Promise<RefundedReturn> {
   const begun = await testTx(async (tx) => {
     await setUserContext(tx, { userId: adminId, role: 'ADMIN' });
-    const [row] = await tx.$queryRaw<{ done: Begun }[]>`
-      select cartlify.begin_return_refund(${returnId}::int, null::int[], null::jsonb) as done
-    `;
+    const [row] = await withMoneyIn(
+      tx,
+      adminId,
+      () => tx.$queryRaw<{ done: Begun }[]>`
+        select cartlify.begin_return_refund(${returnId}::int, null::int[], null::jsonb) as done
+      `,
+    );
     return row!.done;
   });
 
@@ -74,9 +80,13 @@ export async function failReturnRefund(
 ): Promise<{ bookedAt: Date; failedAt: Date }> {
   const begun = await testTx(async (tx) => {
     await setUserContext(tx, { userId: adminId, role: 'ADMIN' });
-    const [row] = await tx.$queryRaw<{ done: Begun }[]>`
-      select cartlify.begin_return_refund(${returnId}::int, null::int[], null::jsonb) as done
-    `;
+    const [row] = await withMoneyIn(
+      tx,
+      adminId,
+      () => tx.$queryRaw<{ done: Begun }[]>`
+        select cartlify.begin_return_refund(${returnId}::int, null::int[], null::jsonb) as done
+      `,
+    );
     return row!.done;
   });
 
@@ -109,9 +119,13 @@ export async function failReturnRefund(
 export async function beginReturnRefund(adminId: number, returnId: number): Promise<void> {
   await testTx(async (tx) => {
     await setUserContext(tx, { userId: adminId, role: 'ADMIN' });
-    await tx.$queryRaw`
-      select cartlify.begin_return_refund(${returnId}::int, null::int[], null::jsonb) as done
-    `;
+    await withMoneyIn(
+      tx,
+      adminId,
+      () => tx.$queryRaw`
+        select cartlify.begin_return_refund(${returnId}::int, null::int[], null::jsonb) as done
+      `,
+    );
   });
 }
 
@@ -126,7 +140,7 @@ export async function cancelAndRefund(adminId: number, orderId: number): Promise
 // as one transfer, the provider says `succeeded`. The time the money went back is the time of the
 // transaction
 export async function refundReturnIn(db: DbSession, adminId: number, returnId: number) {
-  await db.as({ role: 'ADMIN', userId: adminId });
+  await allowMoneyInSession(db, adminId);
   const [row] = await db.rows<{ done: Begun }>(
     `select cartlify.begin_return_refund($1::int, null::int[], null::jsonb) as done`,
     returnId,
@@ -189,10 +203,7 @@ export async function withdrawalStatementIn(
   await db.as({ role: 'ADMIN', userId: adminId });
   // the goods are with the buyer: a paid order is sent first, as the goods of an order not sent are on
   // the shelf and come back at once (decision 3 of the check of the logic)
-  await db.rows(
-    `update cartlify.orders set status = 'shipped' where id = $1 and status = 'paid' returning id`,
-    orderId,
-  );
+  await shipIn(db, orderId);
   const [row] = await db.rows<{ id: number }>(
     `select cartlify.create_return(
        $1::int, $2::jsonb, 'admin'::cartlify."ReturnSource", 'withdrawal'::cartlify."ReturnBasis",

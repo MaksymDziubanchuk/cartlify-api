@@ -18,12 +18,7 @@ import {
 import { BadRequestError, ConflictError, NotFoundError } from '@utils/errors.js';
 
 import { contentsOf } from './carrierQuotes.helper.js';
-import {
-  itemsToSendOf,
-  type BoxData,
-  type BoxItem,
-  type ItemToSend,
-} from './parcelItems.helper.js';
+import { itemsLeftToSendOf, type BoxData, type ItemToSend } from './parcelItems.helper.js';
 
 import type { CustomsInvoiceMode, Prisma } from '@prisma/client';
 import type { FastifyBaseLogger } from 'fastify';
@@ -66,29 +61,12 @@ export async function parcelOrderOf(db: Prisma.TransactionClient, orderId: numbe
   const parcels = await db.orderShipment.findMany({
     where: { orderId, returnId: null, direction: 'to_buyer' },
     orderBy: { id: 'asc' },
-    select: { id: true, state: true, rolledBackAt: true, providerParcelId: true },
+    select: { id: true, state: true, providerParcelId: true },
   });
-  const live = parcels.filter(
-    (one) => one.rolledBackAt === null && !['void_pending', 'voided'].includes(one.state),
-  );
+  const live = parcels.filter((one) => !['void_pending', 'voided'].includes(one.state));
 
-  // what the live parcels hold already
-  const boxes = live.length
-    ? await db.shipmentBox.findMany({
-        where: { shipmentId: { in: live.map((one) => one.id) } },
-        select: { items: true },
-      })
-    : [];
-  const packed = new Map<number, number>();
-  for (const box of boxes) {
-    for (const item of box.items as BoxItem[]) {
-      packed.set(item.orderItemId, (packed.get(item.orderItemId) ?? 0) + item.quantity);
-    }
-  }
-
-  const items = (await itemsToSendOf(db, orderId))
-    .map((item) => ({ ...item, units: item.units - (packed.get(item.orderItemId) ?? 0) }))
-    .filter((item) => item.units > 0);
+  // the units no live parcel holds yet
+  const items = await itemsLeftToSendOf(db, orderId);
 
   const lines = await db.orderItem.findMany({
     where: { orderId },
@@ -113,9 +91,27 @@ export async function parcelOrderOf(db: Prisma.TransactionClient, orderId: numbe
     select: { series: true, number: true, createdAt: true },
   });
 
+  // our number of a parcel the provider may hold with what the order had before a change of its
+  // delivery (updateOrderDelivery.service.ts): read apart from the delivery, which is compared whole
+  // when a parcel is kept
+  const stale = await db.orderDelivery.findUnique({
+    where: { orderId },
+    select: { staleParcelRef: true, staleParcelCarrier: true },
+  });
+  // the labels the order keeps as not kept: never taken again
+  const unkept = await db.order.findUnique({
+    where: { id: orderId },
+    select: { unkeptParcels: true },
+  });
+
   return {
     order,
     invoice,
+    staleParcelRef: stale?.staleParcelRef ?? null,
+    staleParcelCarrier: stale?.staleParcelCarrier ?? null,
+    unkeptParcelIds: ((unkept?.unkeptParcels ?? []) as { parcelId?: unknown }[]).map((one) =>
+      String(one.parcelId),
+    ),
     // every parcel of the provider the order ever had, for the number of the next one
     providerParcels: parcels.filter((one) => one.providerParcelId !== null).length,
     live,
@@ -128,11 +124,11 @@ type ParcelOrder = Awaited<ReturnType<typeof parcelOrderOf>>;
 
 // an order the parcels can be made for: paid, of a carrier, nothing holds it, and units are left
 // that no live parcel holds (the rest of an order the carrier took a parcel of already gets its
-// parcels the same way)
+// parcels the same way: the order is shipped with its first parcel, follow_order_parcels in db/05)
 export function assertParcelsCanBeMade(read: ParcelOrder): void {
   const { order } = read;
   if (order.delivery?.method !== 'carrier') throw new ConflictError('ORDER_NOT_BY_CARRIER');
-  if (order.status !== 'paid') {
+  if (order.status !== 'paid' && order.status !== 'shipped') {
     throw new ConflictError('ORDER_STATUS_NOT_ALLOWED', { status: order.status });
   }
   const holds = holdReasonsOf(order.holds);

@@ -37,13 +37,14 @@ describe('siteDomain', () => {
     );
   });
 
-  // the dev server is a copy of production
+  // the dev server is a copy of production: without the domain neither starts (a deletion of an
+  // account could build no address)
   it.each(['development', 'production'])(
-    'is null in %s when SITE_DOMAIN is not set',
+    'stops the start in %s when SITE_DOMAIN is not set',
     async (mode) => {
-      const { siteDomain } = await load({ NODE_ENV: mode, SITE_DOMAIN: ' ' });
-
-      expect(siteDomain).toBeNull();
+      await expect(load({ NODE_ENV: mode, SITE_DOMAIN: ' ' })).rejects.toThrow(
+        'Missing required env variable: SITE_DOMAIN',
+      );
     },
   );
 
@@ -63,13 +64,5 @@ describe('requireSiteDomain', () => {
     });
 
     expect(requireSiteDomain()).toBe('cartlify.shop');
-  });
-
-  it('throws SITE_DOMAIN_REQUIRED in production without the domain', async () => {
-    const { requireSiteDomain } = await load({ NODE_ENV: 'production', SITE_DOMAIN: '' });
-
-    expect(() => requireSiteDomain()).toThrow(
-      expect.objectContaining({ statusCode: 500, details: { reason: 'SITE_DOMAIN_REQUIRED' } }),
-    );
   });
 });

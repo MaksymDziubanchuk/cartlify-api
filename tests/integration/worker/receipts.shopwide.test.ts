@@ -7,6 +7,7 @@ import { issuePendingReceipts } from '@routes/api/orders/services/receipts.servi
 
 import { accessCookie } from '../../helpers/actors.js';
 import { startApp, stopApp } from '../../helpers/app.js';
+import { giveMoneyRight } from '../../helpers/moneyManager.js';
 import { getCsrf, withCsrf, type Csrf } from '../../helpers/csrf.js';
 import { asAdmin, testTx } from '../../helpers/db.js';
 import {
@@ -42,6 +43,8 @@ let app: FastifyInstance;
 let csrf: Csrf;
 let root: TestUser;
 let admin: TestUser;
+// an admin root allowed to handle the money (docs/taxes.md: root or a money admin confirms)
+let cashier: TestUser;
 let buyer: TestUser;
 let product: TestProduct;
 
@@ -79,7 +82,9 @@ beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
   root = await createUser({ role: 'ROOT' });
-  admin = await createUser({ role: 'ADMIN' });
+  admin = await createUser({ role: 'ADMIN', money: false });
+  cashier = await createUser({ role: 'ADMIN', money: false });
+  await giveMoneyRight(root.id, cashier.id);
   buyer = await createUser({ name: 'Ana García' });
   product = await createProduct({ price: 12, stock: 40 });
   await writeSettings(SETTINGS);
@@ -91,7 +96,7 @@ afterAll(async () => {
   try {
     await writeSettings([...SETTINGS].reverse().map(([key]) => [key, null]));
     resetShopSettings();
-    await closeSessions([root.id, admin.id, buyer.id]);
+    await closeSessions([root.id, admin.id, cashier.id, buyer.id]);
   } finally {
     await stopApp();
   }
@@ -318,7 +323,7 @@ describe('a receipt the provider does not take', () => {
     expect(byAdmin.receipt).toMatchObject({ state: 'refused', error: refused!.receiptError });
     expect(byBuyer.receipt).toMatchObject({ state: 'refused', error: null });
 
-    const confirmed = await confirmByHand(admin, orderId, refused!.id, {
+    const confirmed = await confirmByHand(cashier, orderId, refused!.id, {
       number: 'A-HAND-1',
       url: 'https://check.example/hand',
     });
@@ -338,10 +343,10 @@ describe('a receipt the provider does not take', () => {
         select: { actorId: true, action: true },
       }),
     );
-    expect(audit).toEqual({ actorId: admin.id, action: 'OTHER' });
+    expect(audit).toEqual({ actorId: cashier.id, action: 'OTHER' });
     // a receipt made by hand is not sent again
     expect(await sweep([orderId], true)).toBe(0);
-    const again = await confirmByHand(admin, orderId, refused!.id, { number: 'A-HAND-2' });
+    const again = await confirmByHand(cashier, orderId, refused!.id, { number: 'A-HAND-2' });
     expect(again.statusCode).toBe(409);
     expect(again.json()).toMatchObject({
       errorCode: 'RECEIPT_STATE_INVALID',
@@ -353,14 +358,17 @@ describe('a receipt the provider does not take', () => {
 });
 
 describe('the confirmation of a receipt by hand', () => {
-  it('is for an admin and root, of a receipt of the order, with a number', async () => {
+  it('is for root and a money admin, of a receipt of the order, with a number', async () => {
     const orderId = await placeOrder(app, csrf, buyer, product, 'paid', 1);
     const [receipt] = await receiptsOf(orderId);
 
     const byBuyer = await confirmByHand(buyer, orderId, receipt!.id, { number: 'A-1' });
-    const invoice = await confirmByHand(admin, orderId, receipt!.documentId!, { number: 'A-1' });
-    const elsewhere = await confirmByHand(admin, orderId + 100000, receipt!.id, { number: 'A-1' });
-    const blank = await confirmByHand(admin, orderId, receipt!.id, { number: '   ' });
+    const byAdmin = await confirmByHand(admin, orderId, receipt!.id, { number: 'A-1' });
+    const invoice = await confirmByHand(cashier, orderId, receipt!.documentId!, { number: 'A-1' });
+    const elsewhere = await confirmByHand(cashier, orderId + 100000, receipt!.id, {
+      number: 'A-1',
+    });
+    const blank = await confirmByHand(cashier, orderId, receipt!.id, { number: '   ' });
     // the link is shown to the buyer: https only
     const script = await confirmByHand(root, orderId, receipt!.id, {
       number: 'A-ROOT-1',
@@ -374,6 +382,8 @@ describe('the confirmation of a receipt by hand', () => {
     });
 
     expect(byBuyer.statusCode).toBe(403);
+    expect(byAdmin.statusCode).toBe(403);
+    expect(byAdmin.json()).toMatchObject({ errorCode: 'MONEY_MANAGER_REQUIRED' });
     expect(invoice.json()).toMatchObject({ errorCode: 'TAX_DOCUMENT_NOT_FOUND' });
     expect(elsewhere.statusCode).toBe(404);
     expect(blank.statusCode).toBe(400);

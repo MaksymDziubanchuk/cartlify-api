@@ -57,7 +57,7 @@ let product: TestProduct;
 
 beforeAll(async () => {
   buyer = await createUser();
-  admin = await createUser({ role: 'ADMIN' });
+  admin = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
   product = await createProduct({ price: 10, stock: 400 });
 });

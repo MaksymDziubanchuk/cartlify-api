@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 
 import { accessCookie } from '../../../helpers/actors.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { shopToday } from '@helpers/shopDay.js';
@@ -137,6 +138,9 @@ beforeAll(async () => {
   csrf = await getCsrf(app);
   admin = await newUser({ role: 'ADMIN' });
   root = await newUser({ role: 'ROOT' });
+  // the answer of a write-off tells what the units cost to an admin with the right of the money
+  // (the one without it: api/admin/financeAccess.test.ts)
+  await giveMoneyRight(root.id, admin.id);
 });
 
 afterAll(async () => {

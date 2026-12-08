@@ -148,8 +148,13 @@ const shortFields = {
     description:
       'The name of the variant: the name of the product, then a dash and the values that tell its variants apart ("Phone X — 256 GB, black"); the plain name of the product when it has one variant. A position of an order that is confirmed keeps the name it was bought under.',
   },
-  price: { type: 'number', description: 'The regular price, in the currency of the shop.' },
+  price: {
+    'x-money': 'buyer',
+    type: 'number',
+    description: 'The regular price, in the currency of the shop.',
+  },
   salePrice: {
+    'x-money': 'buyer',
     anyOf: [{ type: 'number', minimum: 0 }, { type: 'null' }],
     description:
       'The variant sells at it until saleEndsAt. A buyer gets it only while the sale lasts; admin and root always, as the row keeps it (a sale past its end too), null without one.',
@@ -160,6 +165,7 @@ const shortFields = {
       'The end of the sale. A buyer gets it only while the sale lasts; admin and root always, null without a sale.',
   },
   salePriorPrice: {
+    'x-money': 'buyer',
     anyOf: [{ type: 'number', minimum: 0 }, { type: 'null' }],
     description:
       'The lowest price the variant sold at in the 30 days before the sale, the price a reduction is compared with. A buyer gets it with the sale while it lasts; admin and root as the row keeps it, null without a sale or for a sale from before it was written.',
@@ -229,6 +235,7 @@ export const variantFullSchema = {
       description: `${ADMIN_ONLY} The barcode: 8, 12, 13 or 14 digits with a good check digit; null without one.`,
     },
     totalStock: {
+      'x-money': 'none',
       type: 'integer',
       description: `${ADMIN_ONLY} The whole stock, the reserved units with it.`,
     },
@@ -241,8 +248,9 @@ export const variantFullSchema = {
       description: `${ADMIN_ONLY} The units of batches whose last good day is over: not sold, so not in stock; written off by the admin.`,
     },
     lastUnitCost: {
+      'x-money': 'shop',
       anyOf: [{ type: 'number', minimum: 0 }, { type: 'null' }],
-      description: `${ADMIN_ONLY} The cost of a unit in the latest delivery of a supplier, in the currency of the shop: what a price or a sale is set against; null for a variant no supplier delivered.`,
+      description: `${ADMIN_ONLY} The cost of a unit in the latest delivery of a supplier, in the currency of the shop: what a price or a sale is set against; null for a variant no supplier delivered, and for an admin without the right of the money (the cost of the stock is money of the shop).`,
     },
     updatedAt: {
       type: 'string',
@@ -368,6 +376,7 @@ const priceBodyFields = {
   // a type list, not anyOf: with coerceTypes ajv turns a null into 0 in the number shape of an anyOf,
   // and a 0 into null in a null shape put first; a type list leaves a null a null
   price: {
+    'x-money': 'shop',
     type: ['number', 'null'],
     description: `The regular price (PRODUCT_PRICE_INVALID, null too). ${moneyField.description} A new price of a variant with a sale that is on needs a word on the sale (PRODUCT_SALE_DECISION_REQUIRED).`,
   },
@@ -503,6 +512,7 @@ export const productCardQuerySchema = {
 // price and of the article number are the service's (PRODUCT_PRICE_INVALID, PRODUCT_SKU_TOO_LONG)
 const newVariantProperties = {
   price: {
+    'x-money': 'shop',
     type: 'number',
     description: `The regular price (required, PRODUCT_PRICE_INVALID). ${moneyField.description}`,
   },
@@ -699,8 +709,33 @@ export const deleteVariantResponseSchema = {
   properties: {
     id: { type: 'integer' },
     deletedAt: { type: 'string', format: 'date-time' },
+    waitingOrderIds: {
+      type: 'array',
+      items: { type: 'integer' },
+      description:
+        'The orders that wait for their payment with it, the oldest first: an admin cancels the ' +
+        'reserve of one with POST /api/orders/{orderId}/reserve-cancel (the buyer gets no mail).',
+    },
   },
-  required: ['id', 'deletedAt'],
+  required: ['id', 'deletedAt', 'waitingOrderIds'],
+} as const;
+
+// the answer of DELETE /api/products/:productId
+export const deleteProductResponseSchema = {
+  $id: 'deleteProductResponseSchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    message: { type: 'string' },
+    waitingOrderIds: {
+      type: 'array',
+      items: { type: 'integer' },
+      description:
+        'The orders that wait for their payment with it, the oldest first: an admin cancels the ' +
+        'reserve of one with POST /api/orders/{orderId}/reserve-cancel (the buyer gets no mail).',
+    },
+  },
+  required: ['message', 'waitingOrderIds'],
 } as const;
 
 // documentation only: the form of POST /api/products/:productId/images
@@ -770,6 +805,7 @@ export const variantDtoSchemas = [
   updateVariantsBatchResponseSchema,
   variantChangeResponseSchema,
   deleteVariantResponseSchema,
+  deleteProductResponseSchema,
   galleryUploadFormSchema,
   galleryResponseSchema,
   deleteGalleryImageResponseSchema,

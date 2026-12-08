@@ -117,6 +117,25 @@ describe('POST /api/products/:productId/reviews', () => {
     expect(written).toBe(0);
   });
 
+  // a product whose variants all lack a picture is hidden: its card and its reviews are 404 for a
+  // buyer, so is a new review, with a rating or a comment
+  it.each([{ rating: 4 }, { comment: 'Works as described.' }])(
+    'refuses a product with no variant a buyer sees with 404 and writes nothing (%j)',
+    async (payload) => {
+      const product = await createProduct();
+      await asAdmin((tx) =>
+        tx.variantImage.deleteMany({ where: { variantId: product.variantId } }),
+      );
+
+      const res = await writeReview(await newUser(), product.id, payload);
+
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toMatchObject({ errorCode: 'PRODUCT_NOT_FOUND' });
+      const written = await asAdmin((tx) => tx.review.count({ where: { productId: product.id } }));
+      expect(written).toBe(0);
+    },
+  );
+
   // a review that has votes already: the author adds the comment it missed, the answer showed 0
   it('answers with the votes the review has when the author adds the missing part', async () => {
     const product = await createProduct();

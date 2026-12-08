@@ -1,4 +1,5 @@
 import { getPgMessage } from '@db/client.js';
+import { failureCodeOf } from '@helpers/failureOf.js';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '@utils/errors.js';
 
 // what the database functions of the statements of return say (db/05) as the answers of the app: a
@@ -44,6 +45,9 @@ const CONFLICT = new Set([
   'RETURN_SPLIT_INVALID',
   'RETURN_NOTHING_OWED',
   'RETURN_WAY_BACK_PAID',
+  'RETURN_RESULT_NOT_SET',
+  'RETURN_RESULT_FINAL',
+  'RETURN_STOCK_MOVED',
 ]);
 
 const BAD_REQUEST = new Set([
@@ -71,6 +75,21 @@ const BAD_REQUEST = new Set([
   'RETURN_PROOF_INVALID',
   'RETURN_SHIPMENT_TIME_INVALID',
 ]);
+
+// the refusals of a transfer of a statement that only mean nothing can go now: no row waits that can
+// be paid, a dispute of the payment is open, money given back by hand or taken by a bank waits for
+// root to say what it was for, the statement of the form waits for the check of an admin. No failure:
+// the money goes later by itself or by a person, a log line of it is information, not an error
+const NOTHING_TO_SEND_NOW = new Set([
+  'RETURN_ITEMS_REQUIRED',
+  'RETURN_REFUND_DISPUTED',
+  'RETURN_HAND_REFUND_PENDING',
+  'RETURN_BANK_MONEY_PENDING',
+  'RETURN_NOT_ACCEPTED',
+]);
+
+export const nothingToSendNow = (err: unknown): boolean =>
+  NOTHING_TO_SEND_NOW.has(failureCodeOf(err));
 
 // the answer for an error of the database functions of the statements, or the error itself
 export function returnErrorOf(err: unknown): unknown {

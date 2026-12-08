@@ -20,7 +20,7 @@ import { journalsOf, stepOf } from '../../../helpers/returnLog.js';
 // the goods the shop did not accept go back to the buyer: POST /api/returns/:returnId/shipments with
 // the direction to_buyer and the rows and units the parcel carries. The card lists the parcel with
 // its rows, the buyer sees it on the order and is mailed its carrier and number, and the admin log
-// keeps the step. The rules of the rows are the database's (db/returnSendBack.test.ts); here the
+// keeps the step. The rules of the rows are the database's (db/returnSendBack.shopwide.test.ts); here the
 // body, the answers, the mail and the log
 
 let app: FastifyInstance;

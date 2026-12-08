@@ -108,3 +108,23 @@ export interface GetAccessLogResponseDto {
   limit: number;
   nextCursor: string | null;
 }
+
+// THE ERASURE of the data of a person without an account, on their word: one key finds the data
+export interface PersonErasureBodyDto {
+  email?: string;
+  returnId?: number;
+  chatId?: string;
+}
+
+export interface PersonErasureDto extends PersonErasureBodyDto {
+  actorId: UserId;
+  actorRole: Role;
+}
+
+export interface PersonErasureResponseDto {
+  returns: number;
+  openReturns: number;
+  chats: number;
+  favorites: number;
+  openChats: number;
+}

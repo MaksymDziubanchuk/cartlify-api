@@ -25,6 +25,8 @@ import { closeOpenSessions } from '../../../helpers/stripe.js';
 let app: FastifyInstance;
 let csrf: Csrf;
 let admin: TestUser;
+// an admin without the right of the money, for what such an admin may not do
+let clerk: TestUser;
 let root: TestUser;
 let manager: TestUser;
 const userIds: number[] = [];
@@ -36,8 +38,9 @@ beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
   admin = await createUser({ role: 'ADMIN' });
+  clerk = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
-  manager = await createUser({ role: 'ADMIN' });
+  manager = await createUser({ role: 'ADMIN', money: false });
   userIds.push(admin.id, root.id, manager.id);
   await giveMoneyRight(root.id, manager.id);
 });
@@ -137,11 +140,11 @@ describe('money the buyer gave back outside the app', () => {
     const statement = await refundedStatement();
     const items = [{ itemId: statement.rowId, amount: 1 }];
 
-    for (const actor of [admin, statement.buyer]) {
+    for (const actor of [clerk, statement.buyer]) {
       const res = await received(statement.returnId, { items }, actor);
       expect(res.statusCode).toBe(403);
       expect(res.json()).toMatchObject({
-        errorCode: actor === admin ? 'MONEY_MANAGER_REQUIRED' : 'INSUFFICIENT_ROLE',
+        errorCode: actor === clerk ? 'MONEY_MANAGER_REQUIRED' : 'INSUFFICIENT_ROLE',
       });
     }
     expect((await received(statement.returnId, { items }, manager)).statusCode).toBe(200);
@@ -225,7 +228,7 @@ describe('POST /api/returns/:returnId/money-received/:moneyLogId/correction', ()
       statement.returnId,
       line.id,
       { items: [{ itemId: statement.rowId, amount: 5 }], note: 'No right.' },
-      admin,
+      clerk,
     );
 
     expect(res.statusCode).toBe(200);

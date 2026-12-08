@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { prisma } from '@db/client.js';
 
 import { inRolledBackTx, type Actor, type DbSession } from '../../helpers/db.js';
-import { paidOrderOf, type DeliveryRule, type Items } from '../../helpers/dbOrders.js';
+import { paidOrderOf, shipIn, type DeliveryRule, type Items } from '../../helpers/dbOrders.js';
 import { begun, call, handRefundOf, itemIdsOf, rowsOf, settledOf } from '../../helpers/dbMoney.js';
 import {
   closeSessions,
@@ -69,10 +69,7 @@ async function sentOrder(db: DbSession) {
   ];
   const orderId = await paidOrderOf(db, buyer.id, admin.id, items, DELIVERY);
   await asAdmin(db);
-  await db.rows(
-    `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-    orderId,
-  );
+  await shipIn(db, orderId);
   return {
     orderId,
     paymentId: `pi_db_${orderId}`,

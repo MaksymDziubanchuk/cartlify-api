@@ -17,6 +17,7 @@ import { itemNameOf } from './itemName.helper.js';
 import { withdrawalEndsOf, withdrawalPeriodDaysOf } from './withdrawal.helper.js';
 
 export type OrderStatusMailLogger = {
+  info?: (obj: unknown, msg?: string) => void;
   warn: (obj: unknown, msg?: string) => void;
   error: (obj: unknown, msg?: string) => void;
 };
@@ -90,12 +91,11 @@ function loadOrder(orderId: number) {
       select: { email: true, name: true, locale: true, deletedAt: true },
     });
 
-    // the parcels on their way, the first one first: the ones the carrier has, not taken back
+    // the parcels on their way, the first one first: the ones the carrier has
     const sends = await tx.orderShipment.findMany({
       where: {
         orderId,
         returnId: null,
-        rolledBackAt: null,
         state: { in: ['sent', 'delivered'] },
       },
       orderBy: { id: 'asc' },
@@ -119,16 +119,14 @@ function loadOrder(orderId: number) {
       backOf.set(row.orderItemId, (backOf.get(row.orderItemId) ?? 0) + row.quantity);
     }
 
-    // an order the delivery provider carried is delivered by its parcels: what the parcels that
+    // an order is delivered by its parcels, a carrier's or sent by hand: what the parcels that
     // reached the buyer hold is what the buyer got (the others are lost or back at the shop, and a
-    // return holds their units); none for an order sent by hand
+    // return holds their units)
     const parcels = await tx.orderShipment.findMany({
       where: {
         orderId,
         returnId: null,
         direction: 'to_buyer',
-        rolledBackAt: null,
-        providerParcelId: { not: null },
         state: { notIn: ['void_pending', 'voided'] },
       },
       select: { id: true, state: true },
@@ -202,7 +200,7 @@ export async function sendOrderStatusEmail(
 
     // what really travels (7.2): the units of each item less those statements brought back
     // before, the price of the units that stay; an item all of whose units came back is no line.
-    // An order the provider delivered by its parcels is what those that reached the buyer hold
+    // A delivered order is what its parcels that reached the buyer hold
     const delivered = status === 'delivered' && order.reachedOf !== null;
     const sent = order.items
       .map((item) => ({
@@ -270,6 +268,7 @@ export async function sendOrderStatusEmail(
     });
 
     await sendEmail({
+      mail: status === 'delivered' ? 'orderDelivered' : 'orderShipped',
       to: order.user.email,
       subject,
       text,

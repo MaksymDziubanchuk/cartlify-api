@@ -1,4 +1,6 @@
 import env from '@config/env.js';
+import { applyWaitingVatPayer } from '@config/shopSettings.js';
+import { markWorkerBeat, markWorkerStarted, markWorkerStopped } from '@redis/workerBeats.js';
 import { failureCodeOf, failureOf } from '@helpers/failureOf.js';
 import { asAutomation, writeSystemFailure } from '@db/systemLog.helper.js';
 import { isRedisReady } from '@redis/client.js';
@@ -31,8 +33,6 @@ let currentSweep: Promise<void> | null = null;
 
 // the end of the last run of the redis loop, for /health
 let lastRunAt: Date | null = null;
-// when the worker started, null while it is off: the alerts tell a worker that stopped
-let startedAt: Date | null = null;
 
 async function runQueues(log: WorkerLogger): Promise<void> {
   try {
@@ -78,6 +78,7 @@ async function runQueues(log: WorkerLogger): Promise<void> {
     );
   } finally {
     lastRunAt = new Date();
+    await markWorkerBeat('order_timeout');
   }
 }
 
@@ -91,6 +92,12 @@ async function sweepMissed(log: WorkerLogger): Promise<void> {
     // log only when something was actually released
     if (processed > 0) {
       log.info({ processed }, 'order timeout worker released missed reservations');
+    }
+
+    // a change of the tax of the shop itself that waited for the orders waiting for their payment
+    // takes effect once none waits (decision 4 of the final check of the logic)
+    if (await asAutomation('worker.order_timeout', () => applyWaitingVatPayer())) {
+      log.info({}, 'a change of the tax of the shop took effect');
     }
   } catch (err: unknown) {
     // log sweep-level failures without crashing the app
@@ -114,7 +121,7 @@ async function sweepMissed(log: WorkerLogger): Promise<void> {
 export function startOrderTimeoutWorker(log: WorkerLogger): void {
   // do not start the worker twice
   if (timer) return;
-  startedAt = new Date();
+  markWorkerStarted('order_timeout');
 
   timer = setInterval(() => {
     // skip redis jobs entirely while redis is down
@@ -146,6 +153,7 @@ export function startOrderTimeoutWorker(log: WorkerLogger): void {
 // no new runs start, and the one going on ends first: the server closes redis and the database
 // right after this
 export async function stopOrderTimeoutWorker(): Promise<void> {
+  markWorkerStopped('order_timeout');
   if (timer) {
     clearInterval(timer);
     timer = null;
@@ -157,12 +165,6 @@ export async function stopOrderTimeoutWorker(): Promise<void> {
   }
 
   await Promise.all([currentTick, currentSweep]);
-}
-
-// for the alerts of the admins: when the worker started (null while it is off) and when its
-// redis loop last ran
-export function orderTimeoutWorkerState(): { startedAt: Date | null; lastRunAt: Date | null } {
-  return { startedAt, lastRunAt };
 }
 
 // for /health: when the redis loop last ran (null before the first run, or with the worker off)

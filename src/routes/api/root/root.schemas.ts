@@ -294,6 +294,65 @@ const deleteRootAdminTwoFactorSchema = {
   },
 } satisfies FastifySchema;
 
+// Schema for the erasure of the data of a person without an account
+const postRootPersonErasureSchema = {
+  operationId: 'erasePersonData',
+  summary: 'Erase the data of a person without an account on their word',
+  description:
+    'A person without an account (a guest, a person whose account is deleted, a person who wrote ' +
+    'the public form of withdrawal from an address of no account) asks the shop to erase what it ' +
+    'keeps of them before the terms of the privacy policy end. Root names them by one key: the ' +
+    'email of the contact of their statements of return (`email`, the case does not count), the number of one statement ' +
+    '(`returnId`) or a chat of theirs (`chatId`). The closed statements found are made anonymous ' +
+    'the way the cleanup of the terms makes them (docs/returns.md, "What stays where, and for how ' +
+    'long"): the name and the email of the contact made up, the words of the buyer, the link and ' +
+    'the number of the parcel, the notes, the address and the browser of the requests. A statement ' +
+    'still open keeps its data while it is worked (its mails go to the contact): it is counted in ' +
+    '`openReturns`, and root erases it again once it is closed. The chats handed over to the ' +
+    'statements found (open or closed), the chat named, and every other chat of the same guest go with their ' +
+    'messages, with the favorites of the guest; a chat handed over to a statement still open stays ' +
+    'with it (`openChats`) until root asks again once it is closed. What the law keeps stays: the lines of the money ' +
+    'journal (their notes made up) and the tax documents with their buyer. The answer counts what ' +
+    'went; a second request erases nothing more. The admin journal gets `person.erase` with the ' +
+    'kind of the key and the counts, never the email. This operation is restricted to root users.',
+
+  body: {
+    $ref: 'rootPersonErasureBodySchema#',
+    examples: [{ email: 'anna@example.com' }],
+  },
+
+  response: {
+    200: {
+      description: 'What was erased.',
+      $ref: 'rootPersonErasureResponseSchema#',
+      examples: [{ returns: 2, openReturns: 0, chats: 1, favorites: 3, openChats: 0 }],
+    },
+    400: {
+      description:
+        '`PERSON_ERASE_KEY_INVALID`: the body names no key or more than one (the schema says so as `VALIDATION_ERROR` first).',
+      $ref: 'errorResponseSchema#',
+    },
+    403: {
+      description: '`PERSON_ERASE_FORBIDDEN`: the account is no root with an account of its own.',
+      $ref: 'errorResponseSchema#',
+    },
+    404: {
+      description:
+        '`RETURN_NOT_FOUND`: there is no statement with this number. `CHAT_NOT_FOUND`: there is no chat with this id.',
+      $ref: 'errorResponseSchema#',
+    },
+    409: {
+      description:
+        '`PERSON_HAS_ACCOUNT`: the email is of a live account, the contact of the statement is the email of a live account, or the chat is of a live account: the data of a person with an account goes with the deletion of the account (DELETE /api/users/me, or root: DELETE /api/users/{userId}).',
+      $ref: 'errorResponseSchema#',
+    },
+    500: {
+      description: 'Unexpected server error while erasing the data.',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
 // Schema for the access log
 const getRootAccessLogSchema = {
   operationId: 'getRootAccessLog',
@@ -367,6 +426,7 @@ const taggedRootAdminsSchema = withOpenApiTag(
     patchRootAdminSchema,
     deleteRootAdminSchema,
     deleteRootAdminTwoFactorSchema,
+    postRootPersonErasureSchema,
   },
   'root',
 );

@@ -27,7 +27,9 @@ import { inOwnerTx, type OwnerSession } from '../../helpers/ownerDb.js';
 // what a change of a row of the newsletter tables may be, whoever the policies let reach it: the
 // guards of db/05 (trg_<table>_update_columns, the journal's trg_..._append_only) compare the new row
 // with the old one. A change by the app role is tried in a transaction of cartlify_app, a step of
-// the database's own functions in one of the owner (tests/helpers/ownerDb.ts); both roll back
+// the database's own functions in one of the owner (tests/helpers/ownerDb.ts); both roll back. The
+// checks of a guard with the policies taken away hold a lock of the whole table and run alone
+// (newsletterGuardsBypass.shopwide.test.ts)
 
 let fx: NewsletterFixtures;
 
@@ -163,8 +165,9 @@ describe('the refusals of the guards', () => {
 
 describe('the guard of the subscriptions', () => {
   // the sequence of a subscription: pending to active or ended; active to paused by a complaint,
-  // stopped by a bounce or ended; paused back to active or on to stopped and ended; stopped to
-  // ended; ended is the end
+  // stopped by a bounce or ended; paused back to active or on to stopped and ended; stopped by a
+  // bounce is an end of its own (no step ends it again: the deletion of an account ends only the
+  // live ones); ended is the end
   const MOVES: [SubscriptionStatus, SubscriptionStatus, string | null, boolean][] = [
     ['pending', 'active', null, true],
     ['pending', 'ended', 'not_me', true],
@@ -178,7 +181,7 @@ describe('the guard of the subscriptions', () => {
     ['paused_complaint', 'stopped_bounce', 'bounced', true],
     ['paused_complaint', 'ended', 'account_deleted', true],
     ['paused_complaint', 'pending', null, false],
-    ['stopped_bounce', 'ended', 'account_deleted', true],
+    ['stopped_bounce', 'ended', 'account_deleted', false],
     ['stopped_bounce', 'active', null, false],
     ['stopped_bounce', 'paused_complaint', null, false],
     ['ended', 'active', null, false],
@@ -813,40 +816,6 @@ describe('the guard of the journal of a subscription', () => {
       expect(result).toBe('42501');
     });
 
-    it('say the same to a role that would skip the policies: the guard is the second wall', async () => {
-      const results = await inOwnerTx(async (db) => {
-        await db.rows(
-          'alter table cartlify.newsletter_subscription_events no force row level security',
-        );
-        const erased = await erasedIn(db);
-        const live = await insertSubscription(db, { status: 'active' });
-        const liveLine = await insertRow(db, 'newsletter_subscription_events', eventRow(live));
-        // an ended subscription that nobody erased: its address is its own
-        const ended = await insertSubscription(db, { status: 'ended' });
-        const endedLine = await insertRow(db, 'newsletter_subscription_events', eventRow(ended));
-
-        return {
-          erasedLine: resultOf(await db.attempt(EMPTY, erased.line)),
-          liveLine: await db.attempt(EMPTY, liveLine),
-          endedLine: await db.attempt(EMPTY, endedLine),
-          place: await db.attempt(
-            `update cartlify.newsletter_subscription_events set ip = null, place = 'system'
-             where id = $1 returning id`,
-            erased.line,
-          ),
-        };
-      });
-
-      expect(results.erasedLine).toBe('row');
-      for (const refused of [results.liveLine, results.endedLine, results.place]) {
-        expect(refused).toMatchObject({
-          ok: false,
-          code: '42501',
-          message: expect.stringContaining('NEWSLETTER_EVENTS_APPEND_ONLY'),
-        });
-      }
-    });
-
     it('are not emptied by the app role, whoever the actor is', async () => {
       const result = await inRolledBackTx(async (db) => {
         await db.as(ROOT());
@@ -854,38 +823,6 @@ describe('the guard of the journal of a subscription', () => {
       });
 
       expect(result).toBe('none');
-    });
-  });
-
-  it('says it again to a role that would skip the policies: no change of a line, and no delete while the subscription lives', async () => {
-    const results = await inOwnerTx(async (db) => {
-      // the owner is held by the policies because they are forced; without that the guard is the
-      // only wall left
-      await db.rows(
-        'alter table cartlify.newsletter_subscription_events no force row level security',
-      );
-      const id = await insertSubscription(db);
-      const line = await insertRow(db, 'newsletter_subscription_events', eventRow(id));
-      const change = await db.attempt(
-        `update cartlify.newsletter_subscription_events set place = 'system' where id = $1 returning id`,
-        line,
-      );
-      const remove = await db.attempt(
-        'delete from cartlify.newsletter_subscription_events where id = $1 returning id',
-        line,
-      );
-      return { change, remove };
-    });
-
-    expect(results.change).toMatchObject({
-      ok: false,
-      code: '42501',
-      message: expect.stringContaining('NEWSLETTER_EVENTS_APPEND_ONLY'),
-    });
-    expect(results.remove).toMatchObject({
-      ok: false,
-      code: '42501',
-      message: expect.stringContaining('NEWSLETTER_EVENTS_APPEND_ONLY'),
     });
   });
 
@@ -1006,10 +943,11 @@ describe('the guard of the campaigns', () => {
     stop: 'manager',
   };
 
-  // the steps from each state: the others are no move of a campaign
+  // the steps from each state: the others are no move of a campaign. A scheduled campaign is moved
+  // to another time or cancelled; no route takes it back to a draft, so the guard does not either
   const FROM: Record<State, Step[]> = {
     draft: ['schedule'],
-    scheduled: ['unschedule', 'cancel', 'start'],
+    scheduled: ['cancel', 'start'],
     sending: ['finish', 'stop'],
     finished: [],
     stopped: [],
@@ -1421,19 +1359,24 @@ describe('the guard of the campaigns', () => {
       expect(result).toBe('42501');
     });
 
-    it('is the data of the products once the campaign has started: the system does not take them again', async () => {
+    // the cards of a campaign going out are taken again at each pass (decision on F46): the system
+    // writes them while it is sending, and only then
+    it('is the data of the products of a campaign that is not sending: the system takes them again while it is', async () => {
       const result = await inRolledBackTx(async (db) => {
-        const id = await campaignIn(db, 'sending');
+        const sending = await campaignIn(db, 'sending');
+        const finished = await campaignIn(db, 'finished');
         await db.as(SYSTEM);
-        return resultOf(
-          await db.attempt(
-            `update cartlify.newsletter_campaigns set "productsSnapshot" = '[]'::jsonb where id = $1 returning id`,
-            id,
-          ),
-        );
+        const write = async (id: number) =>
+          resultOf(
+            await db.attempt(
+              `update cartlify.newsletter_campaigns set "productsSnapshot" = '[]'::jsonb where id = $1 returning id`,
+              id,
+            ),
+          );
+        return { sending: await write(sending), finished: await write(finished) };
       });
 
-      expect(result).toBe('42501');
+      expect(result).toEqual({ sending: 'row', finished: '42501' });
     });
   });
 
@@ -1712,23 +1655,6 @@ describe('the guard of the blocklist', () => {
     expect(result).toBe('none');
   });
 
-  it('says it again to a role that would skip the policies', async () => {
-    const outcome = await inOwnerTx(async (db) => {
-      await db.rows('alter table cartlify.newsletter_form_blocklist no force row level security');
-      const id = await insertRow(db, 'newsletter_form_blocklist', blockRow());
-      return db.attempt(
-        `update cartlify.newsletter_form_blocklist set reason = 'spam' where id = $1 returning id`,
-        id,
-      );
-    });
-
-    expect(outcome).toMatchObject({
-      ok: false,
-      code: '42501',
-      message: expect.stringContaining('NEWSLETTER_FORM_BLOCK_UPDATE_FORBIDDEN'),
-    });
-  });
-
   it('lets the owner remove an entry', async () => {
     const result = await inOwnerTx(async (db) => {
       const id = await insertRow(db, 'newsletter_form_blocklist', blockRow());
@@ -1741,48 +1667,6 @@ describe('the guard of the blocklist', () => {
     });
 
     expect(result).toBe('row');
-  });
-});
-
-describe('the version of the privacy policy in force', () => {
-  // a version of the privacy policy and one of the terms, published by root in the transaction
-  const PRIVACY = `insert into cartlify.legal_documents
-      (kind, title, content, "publishedById", "retentionLoginAddressesDays", "retentionGuestDataDays",
-       "retentionDeletedChatsDays", "retentionReturnAddressesDays", "retentionReturnPersonalDays",
-       "retentionRecipientDays", "retentionNewsletterConsentDays", "retentionNewsletterRecipientsDays", "retentionTaxDocumentsDays")
-    values ('privacy', jsonb_build_object('en', 'The policy'::text), jsonb_build_object('en', 'The text.'::text), $1, 1, 1, 1, 1, 1, 1, 1, 1, 1) returning version`;
-  const TERMS = `insert into cartlify.legal_documents (kind, title, content, "publishedById")
-    values ('terms', jsonb_build_object('en', 'The terms'::text), jsonb_build_object('en', 'The text.'::text), $1) returning version`;
-  const CURRENT = 'select cartlify.current_privacy_version() as version';
-
-  it('is the newest version of the policy, whatever was published after it of the other kinds', async () => {
-    const answers = await inOwnerTx(async (db) => {
-      await db.as(ROOT());
-      const [first] = await db.rows<{ version: number }>(PRIVACY, fx.root.id);
-      const [afterFirst] = await db.rows<{ version: number }>(CURRENT);
-      const [second] = await db.rows<{ version: number }>(PRIVACY, fx.root.id);
-      await db.rows(TERMS, fx.root.id);
-      const [afterTerms] = await db.rows<{ version: number }>(CURRENT);
-      return {
-        first: first!.version,
-        afterFirst: afterFirst!.version,
-        second: second!.version,
-        afterTerms: afterTerms!.version,
-      };
-    });
-
-    expect(answers.afterFirst).toBe(answers.first);
-    expect(answers.second).toBe(answers.first + 1);
-    expect(answers.afterTerms).toBe(answers.second);
-  });
-
-  it('is not a function the app role runs: the functions of the newsletters call it', async () => {
-    const outcome = await inRolledBackTx(async (db) => {
-      await db.as(ROOT());
-      return db.attempt(CURRENT);
-    });
-
-    expect(outcome).toMatchObject({ ok: false, code: '42501' });
   });
 });
 

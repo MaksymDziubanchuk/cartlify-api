@@ -281,6 +281,7 @@ export async function verifyTwoFactor(
     await sendTwoFactorNoticeEmail(
       {
         kind: 'recovery',
+        userId: user.id,
         to: session.result.email,
         at: now,
         recoveryCodesLeft: recoveryLeft,

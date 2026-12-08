@@ -5,7 +5,7 @@ import { RETURN_LOG_EVENTS } from '@config/journalEvents.js';
 
 import { inRolledBackTx, type Actor, type DbSession } from '../../helpers/db.js';
 import { begun, DECIDE_USE, handRefundOf, itemIdsOf, settledOf } from '../../helpers/dbMoney.js';
-import { paidOrderOf, type DeliveryRule } from '../../helpers/dbOrders.js';
+import { paidOrderOf, shipIn, type DeliveryRule } from '../../helpers/dbOrders.js';
 import {
   closeSessions,
   createProduct,
@@ -15,6 +15,7 @@ import {
 } from '../../helpers/factories.js';
 import { inOwnerTx } from '../../helpers/ownerDb.js';
 import { eventsOf, stepOf, stepsIn } from '../../helpers/returnLog.js';
+import { giveMoneyRight } from '../../helpers/moneyManager.js';
 
 // What each step of a statement of return writes into its journal (return_log): one line of the
 // step for each statement it touches, the step first and what follows of it after, the movements of
@@ -30,6 +31,8 @@ let plain: TestProduct;
 beforeAll(async () => {
   buyer = await createUser({ name: 'Anna Koval' });
   admin = await createUser({ role: 'ADMIN' });
+  // the money of rows whose goods wait is for root and an admin with the right (decision 10)
+  await giveMoneyRight((await createUser({ role: 'ROOT' })).id, admin.id);
   root = await createUser({ role: 'ROOT' });
   plain = await createProduct({ price: 10, stock: 200 });
 });
@@ -78,10 +81,9 @@ async function orderOf(
     opts.delivery,
   );
   const [itemId] = await itemIdsOf(db, admin.id, orderId);
+  if (!opts.onShelf) await shipIn(db, orderId);
   const [order] = await db.rows<{ paymentId: string }>(
-    opts.onShelf
-      ? `select "paymentId" from cartlify.orders where id = $1`
-      : `update cartlify.orders set status = 'shipped' where id = $1 returning "paymentId"`,
+    `select "paymentId" from cartlify.orders where id = $1`,
     orderId,
   );
   return { orderId, itemId: itemId!, paymentId: order!.paymentId };
@@ -832,6 +834,7 @@ describe('the functions that change a statement', () => {
     'set_return_parcel_buyer_paid',
     'settle_money_refund',
     'split_return_rows',
+    'undo_return_result',
   ];
   // another function writes the line of its change
   const CALLER_WRITES: Record<string, string> = {
@@ -845,8 +848,11 @@ describe('the functions that change a statement', () => {
     money_log_count_return: 'counts the sum given back again',
     order_shipments_touch_return: 'the time of the last change',
     return_items_touch_return: 'the time of the last change',
-    cleanup_return_addresses: 'the terms of the privacy policy',
-    cleanup_return_personal: 'the terms of the privacy policy',
+    returns_follow_email: 'the contact follows the email of the account, no step of the statement',
+    apply_buyer_mail_event: 'a mail of the statement that did not arrive, no step of it',
+    clear_bounced_mails: 'an admin reached the buyer another way, no step of the statement',
+    return_addresses_clear: 'the terms of the privacy policy, or root on the word of the person',
+    return_personal_clear: 'the terms of the privacy policy, or root on the word of the person',
     cleanup_deleted_accounts_recipients:
       'the terms of the privacy policy, the parcels of the orders',
     void_statement_parcels: 'the parcels of the order, not of the statement',
@@ -881,7 +887,11 @@ describe('the functions that change a statement', () => {
       [
         ...WRITES,
         'correct_money_received',
+        // what the buyer gave back moves the order: the step of the statement it came by
+        'follow_money_received',
         'log_return_order_moved',
+        // a statement that changes what the parcels wait for moves the order: a step of it
+        'returns_follow_parcels',
         'record_money_received',
         'set_return_shipment_cost',
       ].sort(),

@@ -5,7 +5,7 @@ import { prisma } from '@db/client.js';
 
 import { inCommittedTx, type DbSession } from '../../helpers/db.js';
 import { stepOf } from '../../helpers/dbMoney.js';
-import { paidOrderOf } from '../../helpers/dbOrders.js';
+import { paidOrderOf, shipIn } from '../../helpers/dbOrders.js';
 import {
   closeSessions,
   createProduct,
@@ -21,24 +21,29 @@ import {
 
 let buyer: TestUser;
 let admin: TestUser;
+// the money of goods an admin without the right put on the shelf waits for root (CLAUDE.md, the
+// right of the money, 3): root starts the transfer
+let root: TestUser;
 let product: TestProduct;
 
 beforeAll(async () => {
   buyer = await createUser();
-  admin = await createUser({ role: 'ADMIN' });
+  admin = await createUser({ role: 'ADMIN', money: false });
+  root = await createUser({ role: 'ROOT' });
   product = await createProduct({ price: 10, stock: 20 });
 });
 
 afterAll(async () => {
   try {
     await removeProducts([product]);
-    await closeSessions([buyer.id, admin.id]);
+    await closeSessions([buyer.id, admin.id, root.id]);
   } finally {
     await prisma.$disconnect();
   }
 });
 
 const asAdmin = (db: DbSession) => db.as({ role: 'ADMIN', userId: admin.id });
+const asRoot = (db: DbSession) => db.as({ role: 'ROOT', userId: root.id });
 
 const updatedAtOf = (returnId: number) =>
   inCommittedTx(async (db) => {
@@ -96,7 +101,7 @@ describe('trg_return_items_touch_return', () => {
     // the money starts
     await pause();
     const key = await inCommittedTx(async (db) => {
-      await asAdmin(db);
+      await asRoot(db);
       const [row] = await db.rows<{ done: { key: string } }>(
         `select cartlify.begin_return_refund($1::int, null::int[], null::jsonb) as done`,
         returnId,
@@ -131,7 +136,7 @@ describe('the updatedAt of an order and its statements', () => {
     const orderId = await inCommittedTx(async (db) => {
       const id = await paidOrderOf(db, buyer.id, admin.id, [[product.variantId, 1]], {});
       await asAdmin(db);
-      await db.rows(`update cartlify.orders set status = 'shipped' where id = $1 returning id`, id);
+      await shipIn(db, id);
       return id;
     });
     const orderAt = () =>

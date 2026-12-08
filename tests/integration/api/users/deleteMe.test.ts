@@ -19,13 +19,14 @@ import {
   closeSessions,
   createAccountLog,
   createProduct,
+  createReview,
   createUser,
   openTestSession,
   stockOf,
   uniqueTag,
   type TestProduct,
 } from '../../../helpers/factories.js';
-import { placeOrder } from '../../../helpers/orders.js';
+import { deliverOrder, placeOrder } from '../../../helpers/orders.js';
 import { placePaidOrderOf } from '../../../helpers/payments.js';
 
 // DELETE /api/users/me: a user deletes their own account. A local account confirms with the
@@ -182,6 +183,24 @@ describe('a local account', () => {
 
 // the access token of a deleted account lives a few minutes on: a second request deleted the
 // emptied row once more, or failed with 500 on the password it no longer has
+describe('the reviews of the account', () => {
+  // the person chooses: the reviews go with the account, or stay under the name Guest
+  it.each([
+    [true, 0],
+    [false, 1],
+  ])('deleteReviews %s leaves %i reviews of the account', async (deleteReviews, left) => {
+    const user = await newUser();
+    const session = await signIn(app, csrf, user);
+    const product = await newProduct();
+    await createReview(user.id, product.id, { rating: 5, comment: 'Great' });
+
+    const res = await deleteMe(sessionCookie(session), { password: user.password, deleteReviews });
+
+    expect(res.statusCode).toBe(204);
+    expect(await asAdmin((tx) => tx.review.count({ where: { userId: user.id } }))).toBe(left);
+  });
+});
+
 describe('a deleted account', () => {
   it('answers 404 to a second deletion and changes nothing', async () => {
     const user = await newUser();
@@ -390,10 +409,7 @@ describe('DELETE /api/users/me with a delivered order or an open statement', () 
 
   const deliveredOrder = async (user: Awaited<ReturnType<typeof newUser>>) => {
     const orderId = await placeOrder(app, csrf, user, await newProduct(), 'shipped');
-    await asAdmin(
-      (tx) =>
-        tx.$executeRaw`update cartlify.orders set status = 'delivered' where id = ${orderId}::int`,
-    );
+    await deliverOrder(orderId);
     return orderId;
   };
 

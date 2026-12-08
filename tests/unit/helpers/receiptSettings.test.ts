@@ -16,6 +16,7 @@ const provider = (over: Partial<ReceiptProvider> = {}): ReceiptProvider => ({
   isConfigured: () => true,
   sellerCountries: () => ['ES'],
   fixedMoment: () => 'payment',
+  simplifiedLimit: () => 3000,
   issue: () => Promise.reject(new Error('not here')),
   status: () => Promise.reject(new Error('not here')),
   ...over,
@@ -27,6 +28,7 @@ const values = (over: Partial<Parameters<typeof checkReceiptSettings>[0]> = {}) 
   receiptMoment: 'payment' as const,
   invoiceMode: 'every_order' as const,
   sellerCountry: 'ES',
+  maxOrderTotal: 3000 as number | null,
   ...over,
 });
 
@@ -42,6 +44,35 @@ const refusalOf = (fn: () => void) => {
 };
 
 describe('checkReceiptSettings', () => {
+  // every receipt of fiskaly is a simplified invoice (no data of the buyer), which in Spain goes up
+  // to 3000 for a retail sale (RD 1619/2012, art. 4): a larger order is refused at the confirmation
+  it.each([
+    ['none', null],
+    ['above the limit', 3500],
+  ])(
+    'asks for the largest total within the limit of a simplified invoice: %s',
+    (_case, maxOrderTotal) => {
+      expect(
+        refusalOf(() => checkReceiptSettings(values({ maxOrderTotal }), provider(), null)),
+      ).toMatchObject({ code: 'RECEIPT_MAX_ORDER_TOTAL_REQUIRED', details: { limit: 3000 } });
+    },
+  );
+
+  it('takes a largest total below the limit, and any of a provider without one', () => {
+    expect(
+      refusalOf(() => checkReceiptSettings(values({ maxOrderTotal: 400 }), provider(), null)),
+    ).toBeNull();
+    expect(
+      refusalOf(() =>
+        checkReceiptSettings(
+          values({ maxOrderTotal: null }),
+          provider({ simplifiedLimit: () => null }),
+          null,
+        ),
+      ),
+    ).toBeNull();
+  });
+
   it('passes the settings a provider that makes receipts needs', () => {
     expect(refusalOf(() => checkReceiptSettings(values(), provider(), null))).toBeNull();
   });

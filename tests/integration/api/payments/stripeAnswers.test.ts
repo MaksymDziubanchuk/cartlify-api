@@ -184,6 +184,8 @@ describe('a payment page the app opens', () => {
       expires_at: page.params.expires_at,
       // a card (its wallets with it), PayPal and Bizum, all switched on in the dashboard
       allowed_payment_method_types: ['card', 'paypal', 'bizum'],
+      // the page charges in the currency of the shop, never in the buyer's
+      adaptive_pricing: { enabled: false },
       payment_method_types: ['card', 'paypal', 'bizum'],
       livemode: false,
     };

@@ -140,7 +140,8 @@ export interface AdminProfileOrderDto {
   status: OrderStatus;
   // where the order stands as to its statements: a delivered order may be fully returned
   returnStatus: ReturnStatus;
-  total: number;
+  // null for an admin without the right of the money
+  total: number | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -206,6 +207,10 @@ export type AdminUserProfileDto = PublicUserProfileDto &
     authProvider: AuthProvider;
     // only for a deleted account
     deletedAt?: Date;
+    // root blocked the account: when, the reason of the list and the note of root
+    blockedAt: Date | null;
+    blockReason: string | null;
+    blockNote: string | null;
     openChatThreadId: string | null;
     // the removals of the avatar by a moderator and the limit the rules set for them
     avatarRemovals: number;
@@ -263,9 +268,15 @@ export interface RemoveUserAvatarResponseDto {
   avatarRemovalsLimit: number;
 }
 
+// DELETE /api/users/:userId: root deletes the reviews of the account too, when the person asks
+export interface DeleteUserByIdBodyDto {
+  deleteReviews?: boolean;
+}
+
 export interface DeleteUserByIdDto {
   actorId: UserId;
   userId: UserId;
+  deleteReviews?: boolean;
   // the steps after the database (the payment page, the avatar file, the mail) only log their failures
   log: AccountDeletionLogger;
 }
@@ -275,12 +286,15 @@ export interface DeleteMeBodyDto {
   password?: string;
   // true goes on although the account has an order waiting for payment, paid or shipped
   confirmOpenOrders?: boolean;
+  // true deletes the reviews of the account with it; without it they stay under the name Guest
+  deleteReviews?: boolean;
 }
 
 export interface DeleteMeDto {
   userId: UserId;
   password?: string;
   confirmOpenOrders?: boolean;
+  deleteReviews?: boolean;
   // the session of the request: an oauth account is confirmed by a login of this browser
   sessionId?: string;
   log: AccountDeletionLogger;

@@ -222,7 +222,8 @@ export async function refuseConfirmation(
   if (msg.includes('ORDER_DELIVERY_REQUIRED')) throw new BadRequestError('DELIVERY_REQUIRED');
 
   // a carrier with no price: the cart got its items while the delivery was checked, so the
-  // provider was never asked; the buyer confirms again
+  // provider was never asked; the buyer confirms again. A manual delivery without the price of its
+  // zone never gets here: the zone without one takes no manual delivery (assertDeliveryOfShop)
   if (msg.includes('ORDER_DELIVERY_PRICE_REQUIRED')) {
     throw new ResourceBusyError({ reason: 'CARRIER_PRICE_MISSING_AT_CONFIRM' });
   }

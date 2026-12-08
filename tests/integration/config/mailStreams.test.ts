@@ -36,7 +36,12 @@ afterAll(async () => {
 
 afterEach(() => resetShopSettings());
 
-const order = { to: 'buyer@example.com', subject: 'Order paid', text: 'Thank you.' };
+const order = {
+  mail: 'verifyEmail',
+  to: 'buyer@example.com',
+  subject: 'Order paid',
+  text: 'Thank you.',
+} as const;
 const newsletter = { to: 'reader@example.com', subject: 'Spring offers', text: 'See what is new.' };
 
 describe('the sender of the newsletters', () => {

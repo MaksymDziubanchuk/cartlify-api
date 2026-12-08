@@ -13,7 +13,8 @@ import type { SetProductSaleDto, SetProductSaleResponseDto } from 'types/dto/pro
 
 // puts the variants of a product on sale until an end in the future, or takes their sales off
 // (sale null). The variants are the ones named (variantIds, the ones for sale of this product), or
-// every variant for sale. The database keeps the sale price: while the sale lasts the variant sells
+// every variant for sale; a sale is taken off a variant taken out of sale too (its sale would be on
+// again when the variant comes back), named or not. The database keeps the sale price: while the sale lasts the variant sells
 // at it (db/05). A new sale writes over the one there is, an ended one too. The log of prices gets
 // the start of a sale (from the price to the sale price in the mode of the discount, its size
 // negative, and the end) and a sale taken off while it was on (from the sale price back to the
@@ -44,9 +45,11 @@ export async function setProductSale({
     // a product removed from the catalog sells no more, a sale of it is no use
     if (!product || product.deletedAt) throw new NotFoundError('PRODUCT_NOT_FOUND');
 
-    // the variants for sale: the ones named, or all of them by their place
+    // the variants: the ones named, or all of them by their place; a new sale is for the variants
+    // for sale only
+    const forSale = sale ? { deletedAt: null } : {};
     const there = await db.productVariant.findMany({
-      where: { productId, deletedAt: null, ...(variantIds ? { id: { in: variantIds } } : {}) },
+      where: { productId, ...forSale, ...(variantIds ? { id: { in: variantIds } } : {}) },
       select: { id: true },
       orderBy: [{ position: 'asc' }, { id: 'asc' }],
     });
@@ -55,12 +58,15 @@ export async function setProductSale({
     if (missing.length) throw new NotFoundError('VARIANT_NOT_FOUND', { variantIds: missing });
     if (!there.length) throw new NotFoundError('VARIANT_NOT_FOUND');
 
-    // the prices the sales are counted from cannot change until the sales are written
+    // the prices the sales are counted from cannot change until the sales are written; a variant
+    // taken out of sale while the request waited for its row gets no new sale
     await lockVariants(db, [...found]);
     const rows = await db.productVariant.findMany({
-      where: { id: { in: [...found] } },
+      where: { id: { in: [...found] }, ...forSale },
       select: saleRowSelect,
     });
+    const gone = [...found].filter((id) => !rows.some((row) => row.id === id));
+    if (gone.length) throw new NotFoundError('VARIANT_NOT_FOUND', { variantIds: gone });
     const byId = new Map<number, SaleRow>(rows.map((row) => [row.id, row]));
 
     const order = variantIds ?? there.map((row) => row.id);

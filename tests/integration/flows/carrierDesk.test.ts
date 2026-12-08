@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/globals';
 
+import { DELIVERY_WEBHOOK_PATH, deliveryProvider } from '@providers/delivery/index.js';
+
 import { accessCookie } from '../../helpers/actors.js';
 import { startApp, stopApp } from '../../helpers/app.js';
 import { CARRIER_SHOP, MADRID, SIZED, carrierOrder } from '../../helpers/carrierOrders.js';
@@ -12,13 +14,18 @@ import {
   createUser,
   type TestUser,
 } from '../../helpers/factories.js';
+import { watchMail } from '../../helpers/mail.js';
+import { deliveryHarness } from '../../helpers/providers.js';
 import { MOCK_CARRIERS, useCarriers } from '../../helpers/shippyPro.js';
 import { resetShopSettings, setShopSettings } from '../../helpers/shopSettings.js';
 
 // The desk of an admin for the orders of a carrier, as the admin walks it: the parcels of several
 // orders made at once, one made wrong voided and made again, a carrier that is gone replaced by one
-// of the list of now, and the order moved by hand when no event of the carrier comes. Each step
+// of the list of now, the parcel delivered by hand when the carrier tells nothing more, and a parcel
+// the carrier took and tells nothing of marked sent by hand. Each step
 // takes what the step before answered; the rules of each route are in api/orders/parcels.test.ts
+
+const harness = deliveryHarness[deliveryProvider.name];
 
 let app: FastifyInstance;
 let csrf: Csrf;
@@ -99,17 +106,40 @@ describe('the desk of the orders of a carrier', () => {
     expect(again.statusCode).toBe(200);
     const parcelId = again.json().made[0] as number;
 
-    // no event of the carrier comes: the admin moves the order by hand
-    const shipped = await as(admin, 'PATCH', `/api/orders/${second.orderId}/status`, {
-      from: 'paid',
-      status: 'shipped',
+    // the carrier tells it took the parcel (the order follows it to shipped), then nothing more:
+    // the admin marks the parcel delivered from the card of the order, and the order follows it
+    const label = await asAdmin((tx) =>
+      tx.orderShipment.findUniqueOrThrow({
+        where: { id: parcelId },
+        select: { providerParcelId: true, trackingNumber: true },
+      }),
+    );
+    const taken = await app.inject({
+      method: 'POST',
+      url: DELIVERY_WEBHOOK_PATH,
+      headers: harness.webhookHeaders(),
+      payload: JSON.stringify(
+        harness.eventBody('collected', {
+          parcelId: label.providerParcelId!,
+          reference: 'x',
+          trackingNumber: label.trackingNumber,
+        }),
+      ),
     });
-    expect(shipped.statusCode).toBe(200);
-    const delivered = await as(admin, 'PATCH', `/api/orders/${second.orderId}/status`, {
-      from: 'shipped',
-      status: 'delivered',
-    });
+    expect(taken.statusCode).toBe(200);
+    const card = (await as(admin, 'GET', `/api/orders/${second.orderId}`)).json();
+    expect(card.status).toBe('shipped');
+    const parcel = (card.shipments as { id: number; state: string }[]).find(
+      (one) => one.id === parcelId,
+    )!;
+    const delivered = await as(
+      admin,
+      'POST',
+      `/api/orders/${second.orderId}/shipments/${parcel.id}/state`,
+      { from: parcel.state, state: 'delivered' },
+    );
     expect(delivered.statusCode).toBe(200);
+    expect(delivered.json().status).toBe('delivered');
 
     // the buyer sees the order delivered by the carrier the admin picked, at the price they paid
     const seen = await as(second.buyer, 'GET', `/api/orders/${second.orderId}`);
@@ -135,5 +165,61 @@ describe('the desk of the orders of a carrier', () => {
       { id: expect.any(Number), state: 'voided' },
       { id: parcelId, state: 'delivered' },
     ]);
+  });
+
+  it('marks sent by hand a parcel the carrier took and tells nothing of, and the carrier moves it on later', async () => {
+    setShopSettings(CARRIER_SHOP);
+    const mug = await createProduct({ price: 10, stock: 10, ...SIZED });
+    const order = await carrierOrder(app, csrf, [{ variantId: mug.variantId, quantity: 1 }], {
+      address: { ...MADRID, house: '58' },
+    });
+    userIds.push(order.buyer.id);
+    const made = await as(admin, 'POST', `/api/orders/${order.orderId}/parcels`, {});
+    expect(made.statusCode).toBe(200);
+
+    // the courier took the box, the carrier said nothing: the admin marks it sent from the card
+    const card = (await as(admin, 'GET', `/api/orders/${order.orderId}`)).json();
+    expect(card.status).toBe('paid');
+    const [parcel] = card.shipments as { id: number; state: string; trackingNumber: string }[];
+    const mails = watchMail();
+    const sent = await as(
+      admin,
+      'POST',
+      `/api/orders/${order.orderId}/shipments/${parcel!.id}/state`,
+      { from: parcel!.state, state: 'sent' },
+    );
+    expect(sent.statusCode).toBe(200);
+    expect(sent.json().status).toBe('shipped');
+
+    // the buyer is told and sees the parcel on its way
+    expect(
+      mails.filter((mail) => mail.to.includes(order.buyer.email)).map((mail) => mail.subject),
+    ).toEqual([`Cartlify — Order #${order.orderId} is shipped`]);
+    const seen = (await as(order.buyer, 'GET', `/api/orders/${order.orderId}`)).json();
+    expect(seen.delivery.shipments).toEqual([expect.objectContaining({ state: 'sent' })]);
+
+    // the carrier speaks at last: the parcel is delivered, and the order with it
+    const label = await asAdmin((tx) =>
+      tx.orderShipment.findUniqueOrThrow({
+        where: { id: parcel!.id },
+        select: { providerParcelId: true },
+      }),
+    );
+    const delivered = await app.inject({
+      method: 'POST',
+      url: DELIVERY_WEBHOOK_PATH,
+      headers: harness.webhookHeaders(),
+      payload: JSON.stringify(
+        harness.eventBody('delivered', {
+          parcelId: label.providerParcelId!,
+          reference: 'x',
+          trackingNumber: parcel!.trackingNumber,
+        }),
+      ),
+    });
+    expect(delivered.statusCode).toBe(200);
+    expect((await as(order.buyer, 'GET', `/api/orders/${order.orderId}`)).json().status).toBe(
+      'delivered',
+    );
   });
 });

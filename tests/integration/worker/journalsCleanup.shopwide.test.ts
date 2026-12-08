@@ -2,6 +2,9 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 
 import { prisma } from '@db/client.js';
 import { cleanJournals } from '../../../src/jobs/journalsCleanup.job.js';
+import { runJournalsCleanup } from '../../../src/jobs/journalsCleanup.js';
+import { closeRedis, connectRedis } from '@redis/client.js';
+import { automationFailuresWithin, flushAutomationFailures } from '@redis/automationFailures.js';
 
 import { asAdmin } from '../../helpers/db.js';
 import { closeSessions, createUser, type TestUser } from '../../helpers/factories.js';
@@ -64,6 +67,33 @@ const eventsOf = () =>
       select: { event: true },
     }),
   );
+
+// the run is a process of its own: a failure of it reaches redis while the run lives, so the alert
+// automation_failed counts it (what waited in the memory of the process would go with it)
+describe('a run of the terms of the journals', () => {
+  it('counts a failure of the run for the alert automation_failed', async () => {
+    await connectRedis(silent);
+    const before = await automationFailuresWithin(1);
+    await closeRedis();
+    const errors: unknown[] = [];
+
+    const code = await runJournalsCleanup(
+      { admin: 0, account: null, system: null, return: null, access: null, price: null },
+      { info: () => undefined, error: (obj: unknown) => errors.push(obj) },
+    );
+
+    expect(code).toBe(1);
+    // nothing waits in the memory of the run: it was written to redis while the run lived
+    expect(await flushAutomationFailures()).toBe(true);
+    await connectRedis(silent);
+    try {
+      expect(await automationFailuresWithin(1)).toBe(before + 1);
+    } finally {
+      await closeRedis();
+    }
+    expect(errors).toEqual([expect.objectContaining({ journal: 'admin' })]);
+  });
+});
 
 describe('the terms of the journals', () => {
   it('removes the lines older than the term of each journal, keeps the newer ones and the journals without one', async () => {

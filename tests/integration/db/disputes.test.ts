@@ -95,7 +95,7 @@ import {
 //   time of the database, once: { id, changed }, changed false when it was set already.
 //
 // What an open dispute stops (RETURN_REFUND_DISPUTED of begin_return_refund and
-// mark_return_refunded_outside) is returnMoney.test.ts; the rights and the guard of the table are
+// mark_return_refunded_outside) is returnMoney.shopwide.test.ts; the rights and the guard of the table are
 // paymentDisputes.test.ts.
 
 let buyer: TestUser;

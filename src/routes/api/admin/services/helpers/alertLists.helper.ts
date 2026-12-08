@@ -33,6 +33,7 @@ export const REFUND_ALERT_PURPOSES = {
 const PARCEL_CASE_OF = {
   parcels_void_pending: 'void_pending',
   parcels_coming_back: 'coming_back',
+  parcels_problem: 'problem',
   parcels_lost: 'lost',
   parcels_ahead_of_order: 'ahead',
 } as const satisfies Partial<Record<AdminAlertKind, ParcelCase>>;
@@ -84,12 +85,17 @@ export function alertListOf(kind: AdminAlertKind, window: AlertWindow): AdminAle
           sortDir: 'asc',
         },
       };
+    // the pickups the system refuses soon, the one ready the longest first
+    case 'pickup_refusal_soon':
+      return {
+        path: '/api/orders',
+        query: { pickups: 'refusal_due', sortBy: 'updatedAt', sortDir: 'asc' },
+      };
     case 'shipped_without_cost':
       return {
         path: '/api/orders',
         query: {
           shippingCostMissing: 'true',
-          shippedTo: isoOf(window.before),
           sortBy: 'shippingCostMissingSince',
           sortDir: 'asc',
         },
@@ -118,6 +124,7 @@ export function alertListOf(kind: AdminAlertKind, window: AlertWindow): AdminAle
       };
     case 'parcels_void_pending':
     case 'parcels_coming_back':
+    case 'parcels_problem':
     case 'parcels_lost':
     case 'parcels_ahead_of_order':
       return {
@@ -178,6 +185,12 @@ export function alertListOf(kind: AdminAlertKind, window: AlertWindow): AdminAle
     // money already with the buyer gave more than its statements took
     case 'returns_money_short':
       return { path: '/api/returns', query: { state: 'open', moneyShort: 'true' } };
+    // the statements whose money waits for root or an admin with the right of the money
+    case 'returns_money_to_send':
+      return {
+        path: '/api/returns',
+        query: { state: 'open', moneyAwaitsManager: 'true', sortBy: 'statedAt', sortDir: 'asc' },
+      };
     // the cases of the statements of return are statements: the list of the statements counts
     // them with the same filters (returnFilters.helper.ts)
     case 'returns_manual_check':
@@ -290,14 +303,37 @@ export function alertListOf(kind: AdminAlertKind, window: AlertWindow): AdminAle
       };
     case 'chats_waiting':
       return { path: '/api/chat/admin/threads', query: { queue: 'unread' } };
+    // the mails of the buyers that did not arrive, each apart, the oldest first; for root the ones
+    // of the last hour
+    case 'buyer_mails_bounced':
+      return { path: '/api/orders/bounced-mails', query: {} };
+    case 'shop_mails_bouncing':
+      return { path: '/api/orders/bounced-mails', query: { from: isoOf(window.since) } };
+    // the lines of the money journal whose fee came in another currency in the days of the alert
+    case 'payment_fees_foreign':
+      return {
+        path: '/api/admin/money-log',
+        query: { feeForeign: 'true', feeFrom: isoOf(window.since) },
+      };
+    // no list: the stalled workers and the provider down are one state each
     case 'worker_stalled':
     case 'delivery_provider_down':
       return null;
+    // the lines of the journal of the system that failed: GET /api/admin/system-log
+    case 'automation_failed':
+      return {
+        path: '/api/admin/system-log',
+        query: { outcome: 'failed' },
+      };
     // the fields of the data of the shop root has not set yet (missingShopSettingsFields): the
     // list names them, its length is the count of the alert; root fills them in with
     // PUT /api/root/shop-settings
     case 'shop_settings_incomplete':
       return { path: '/api/admin/shop-settings/missing', query: {} };
+    // root: a change of the tax of the shop itself waits for the orders waiting for their payment,
+    // one state; the data of the shop names it (vatPayerNext)
+    case 'tax_vat_change_pending':
+      return { path: '/api/admin/shop-settings', query: {} };
     // the language of the shop (shopLocale) has no dictionary any more (src/locales): a deploy
     // that dropped a file after root set the language, not a list of rows either
     case 'shop_locale_missing':

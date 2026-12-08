@@ -1,5 +1,6 @@
-import { getPaymentProvider } from '@providers/payments/index.js';
+import { getPaymentProvider, shopCurrency } from '@providers/payments/index.js';
 import { isRedisReady } from '@redis/client.js';
+import { writeAutomationSignal } from '@db/systemLog.helper.js';
 import {
   cancelOrderReservationExpiry,
   deleteOrderPaymentPageLink,
@@ -81,14 +82,37 @@ export async function settlePaidPage(
 ): Promise<SettledPaidPage> {
   if (await isLatePayment(page.paymentId)) return { skipped: 'REFUNDED' };
 
-  const result = await payOrder({
-    provider,
-    paymentId: page.paymentId,
-    orderId: page.orderId,
-    paidAmount: page.amount,
-    currency: page.currency,
-    itemsMark: page.itemsMark,
-  });
+  // the order is in the currency of the shop: money in another one is not its payment, it goes back
+  const sameCurrency = page.currency.toLowerCase() === shopCurrency();
+  if (!sameCurrency) {
+    log.error(
+      { paymentId: page.paymentId, orderId: page.orderId, currency: page.currency },
+      'a payment came in another currency than the one of the shop',
+    );
+    // the admins are told where they look: the page of the provider charges in another currency
+    await writeAutomationSignal(
+      {
+        entityType: 'order',
+        entityId: page.orderId,
+        action: 'PAYMENT_CHANGE',
+        changes: [{ field: 'currency', old: shopCurrency(), new: page.currency.toLowerCase() }],
+      },
+      'PAYMENT_CURRENCY_FOREIGN',
+    ).catch((err: unknown) =>
+      log.error({ err, orderId: page.orderId }, 'the failure was not written to the system log'),
+    );
+  }
+
+  const result = !sameCurrency
+    ? 'AMOUNT_MISMATCH'
+    : await payOrder({
+        provider,
+        paymentId: page.paymentId,
+        orderId: page.orderId,
+        paidAmount: page.amount,
+        currency: page.currency,
+        itemsMark: page.itemsMark,
+      });
 
   if (result === 'PAID') {
     await dropPaidOrderTimers(page.orderId, log);
@@ -99,6 +123,9 @@ export async function settlePaidPage(
     await followWhatCameBefore(provider, page, log);
     return {};
   }
+
+  // another delivery of the event at the same moment recorded the payment as late and sends it back
+  if (result === 'PAYMENT_LATE') return { skipped: 'REFUNDED' };
 
   if (result === 'ALREADY_PAID_SAME_PAYMENT') {
     await dropPaidOrderTimers(page.orderId, log);

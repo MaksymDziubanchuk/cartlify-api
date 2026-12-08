@@ -53,6 +53,8 @@ export const legalDocumentSelect = {
   retentionNewsletterConsentDays: true,
   retentionNewsletterRecipientsDays: true,
   retentionTaxDocumentsDays: true,
+  retentionUnverifiedAccountsDays: true,
+  retentionBlockedEmailsDays: true,
 } as const;
 
 type LegalDocumentRow = Prisma.LegalDocumentGetPayload<{ select: typeof legalDocumentSelect }>;
@@ -81,7 +83,9 @@ const retentionOf = (row: LegalDocumentRow): PrivacyRetentionDto | null =>
   row.retentionRecipientDays !== null &&
   row.retentionNewsletterConsentDays !== null &&
   row.retentionNewsletterRecipientsDays !== null &&
-  row.retentionTaxDocumentsDays !== null
+  row.retentionTaxDocumentsDays !== null &&
+  row.retentionUnverifiedAccountsDays !== null &&
+  row.retentionBlockedEmailsDays !== null
     ? {
         loginAddressesDays: row.retentionLoginAddressesDays,
         guestDataDays: row.retentionGuestDataDays,
@@ -92,6 +96,8 @@ const retentionOf = (row: LegalDocumentRow): PrivacyRetentionDto | null =>
         newsletterConsentDays: row.retentionNewsletterConsentDays,
         newsletterRecipientsDays: row.retentionNewsletterRecipientsDays,
         taxDocumentsDays: row.retentionTaxDocumentsDays,
+        unverifiedAccountsDays: row.retentionUnverifiedAccountsDays,
+        blockedEmailsDays: row.retentionBlockedEmailsDays,
       }
     : null;
 

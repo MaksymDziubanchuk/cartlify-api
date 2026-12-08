@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
+import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
+
+import { stripeProvider } from '@providers/payments/stripe/stripe.provider.js';
 
 import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
@@ -13,6 +15,7 @@ import {
   type TestProduct,
   type TestUser,
 } from '../../../helpers/factories.js';
+import { followPaymentReviews } from '@routes/api/payments/services/paymentChecks.service.js';
 import { takeLogs } from '../../../helpers/logs.js';
 import { watchMail, type SentMail } from '../../../helpers/mail.js';
 import { placeOrder, warnOfFraud } from '../../../helpers/orders.js';
@@ -66,6 +69,9 @@ async function paidOrder(stage: 'paid' | 'shipped' = 'paid') {
 }
 
 const describeMock = realStripe ? describe.skip : describe;
+
+// the logger the worker gets
+const log = { info: () => {}, warn: () => {}, error: () => {} };
 
 // Stripe delivers the event of the review, as it recorded it
 async function told(type: 'review.opened' | 'review.closed', reviewId: string) {
@@ -124,6 +130,32 @@ describeMock('a review of the payment of an order not sent', () => {
     ]);
     expect(checkMailsTo(mails, order.buyer.email)).toHaveLength(1);
     expect(await paymentCheckOf(order.buyer, order.orderId)).toBe(true);
+  });
+
+  // the event of the close may never come (the webhook was down past the days of its tries, the
+  // endpoint was off): the worker of the money reads a review that held an order longer than a day,
+  // once a day, and lets the order go once Stripe closed it
+  it('lets the order go when the close never came, by the worker that reads the review again', async () => {
+    const order = await paidOrder();
+    const review = await opened(order.paymentId);
+    closeReview(review.id, 'approved');
+
+    const asked = jest.spyOn(stripeProvider, 'getPaymentReview');
+    const askedOfOurs = () => asked.mock.calls.filter(([id]) => id === review.id).length;
+
+    await followPaymentReviews(log);
+    const early = askedOfOurs();
+    await followPaymentReviews(log, { heldBefore: new Date(Date.now() + 60_000) });
+    const read = askedOfOurs();
+    await followPaymentReviews(log, { heldBefore: new Date(Date.now() + 60_000) });
+
+    // not before it held the order a day; then once, which lets the order go
+    expect(early).toBe(0);
+    expect(read).toBe(1);
+    expect(await holdsOf(order.orderId)).toEqual([]);
+    // once a day: the same review is not asked of Stripe again
+    expect(askedOfOurs()).toBe(1);
+    asked.mockRestore();
   });
 
   it('lets the order go when Stripe closes it, without a mail', async () => {

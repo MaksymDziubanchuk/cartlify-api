@@ -5,6 +5,7 @@ import { shopToday } from '@helpers/shopDay.js';
 
 import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 import { cancelPaidOrder } from '../../../helpers/cancel.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { asAdmin } from '../../../helpers/db.js';
@@ -100,8 +101,8 @@ async function deliver(payload: object, actor?: TestUser): Promise<number[]> {
   return res.json().batches.map((batch: { id: number }) => batch.id);
 }
 
-async function writeOff(payload: object): Promise<string> {
-  const res = await post('write-offs', payload);
+async function writeOff(payload: object, actor?: TestUser): Promise<string> {
+  const res = await post('write-offs', payload, actor);
   if (res.statusCode !== 201) throw new Error(`the write-off answered ${res.statusCode}`);
   return res.json().writeOffId;
 }
@@ -149,6 +150,9 @@ beforeAll(async () => {
   csrf = await getCsrf(app);
   admin = await newUser({ role: 'ADMIN' });
   root = await newUser({ role: 'ROOT' });
+  // what the stock cost is money of the shop: the admin of these tests reads it with the right of
+  // the money (an admin without it: api/admin/financeAccess.test.ts)
+  await giveMoneyRight(root.id, admin.id);
 });
 
 beforeEach(() => {
@@ -236,6 +240,35 @@ describe('GET /api/admin/stock/batches', () => {
       value: 0,
       receivedBy: { id: root.id, role: 'ROOT' },
     });
+  });
+
+  // an admin sees which root did it (docs/features.md): the same as in the journal of the stock
+  it('shows the account of root to an admin as to root', async () => {
+    const product = await newProduct();
+    await deliver(
+      { source: 'surplus', items: [{ variantId: product.variantId, quantity: 2, unitCost: 1 }] },
+      root,
+    );
+    await writeOff(
+      { reason: 'damaged', items: [{ variantId: product.variantId, quantity: 1 }] },
+      root,
+    );
+
+    const [ofAdmin] = (await batches({ productId: product.id })).json().items;
+    const [ofRoot] = (await batches({ productId: product.id }, root)).json().items;
+    expect(ofAdmin.receivedBy).toEqual({ id: root.id, role: 'ROOT' });
+    expect(ofRoot.receivedBy).toEqual({ id: root.id, role: 'ROOT' });
+
+    const moves = (await movements({ productId: product.id })).json().items;
+    const rootMoves = (await movements({ productId: product.id }, root)).json().items;
+    expect(moves.map((item: { actor: unknown }) => item.actor)).toEqual([
+      { id: root.id, role: 'ROOT' },
+      { id: root.id, role: 'ROOT' },
+    ]);
+    expect(rootMoves.map((item: { actor: unknown }) => item.actor)).toEqual([
+      { id: root.id, role: 'ROOT' },
+      { id: root.id, role: 'ROOT' },
+    ]);
   });
 
   it('counts the units the paid orders took and the units written off', async () => {

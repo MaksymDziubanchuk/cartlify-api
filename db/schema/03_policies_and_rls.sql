@@ -1426,8 +1426,9 @@ WITH
   -- the columns an update may change: trg_order_deliveries_update_columns (db/05)
   CHECK (true);
 
--- UPDATE: admin/root, while the order is paid and not sent yet. The guard leaves out the method
--- and the price.
+-- UPDATE: admin/root, while the order is paid and not sent yet, or an order of a carrier shipped
+-- with units left for a parcel still to make (the order follows its first parcel: the carrier of
+-- the rest may change). The guard leaves out the method and the price.
 CREATE POLICY order_deliveries_update_admin ON cartlify.order_deliveries
 FOR UPDATE
   USING (
@@ -1439,7 +1440,10 @@ FOR UPDATE
         cartlify.orders o
       WHERE
         o.id = "orderId"
-        AND o.status = 'paid'
+        AND (
+          o.status = 'paid'
+          OR (o.status = 'shipped' AND order_deliveries.method = 'carrier')
+        )
     )
   )
 WITH
@@ -1460,7 +1464,7 @@ WITH
 -- ORDER SHIPMENTS
 ----------------------------------------
 -- The parcels of an order: the times the order was sent with a carrier outside the app, one row
--- each (a send that was rolled back stays, marked), written and corrected by admin/root; and the
+-- each, written and corrected by admin/root, and the parcels of the delivery provider; and the
 -- parcels of its statements (the goods back to the shop, the goods not accepted back to the buyer),
 -- written and changed only by the system functions that run as the owner (record_return_shipment,
 -- provide_return_proof, confirm_return_proof, db/05). The buyer of the order can read the rows (the
@@ -1502,22 +1506,22 @@ CREATE POLICY order_shipments_select_owner ON cartlify.order_shipments FOR
 SELECT
   TO cartlify_owner USING (true);
 
--- INSERT: admin/root, a send of a shipped order, or a parcel of the delivery provider made for a
--- paid order of the method carrier before the carrier takes it (created); a new send is not rolled
--- back and the shop owes the carrier for it (expense). A parcel of a statement only by the
--- functions of the owner (below)
+-- INSERT: admin/root, a send by hand of a paid order (the order follows it to shipped,
+-- follow_order_parcels in db/05) or of one shipped already, or a parcel of the delivery provider made
+-- for an order of the method carrier before the carrier takes it (created): a paid one, or one the
+-- carrier took a parcel of already (shipped, the units left); a new send is sent, not delivered yet.
+-- A parcel of a statement only by the functions of the owner (below)
 CREATE POLICY order_shipments_insert ON cartlify.order_shipments FOR INSERT
 WITH
   CHECK (
     cartlify.current_actor_role () IN ('ADMIN', 'ROOT')
     AND "returnId" IS NULL
     AND direction = 'to_buyer'
-    AND "rolledBackAt" IS NULL
-    AND "expense" = true
     AND (
       (
         state = 'sent'
         AND "providerParcelId" IS NULL
+        AND NOT "stateByHand"
         AND EXISTS (
           SELECT
             1
@@ -1525,7 +1529,7 @@ WITH
             cartlify.orders o
           WHERE
             o.id = "orderId"
-            AND o.status = 'shipped'
+            AND o.status IN ('paid', 'shipped')
         )
       )
       OR (
@@ -1539,15 +1543,15 @@ WITH
             JOIN cartlify.order_deliveries d ON d."orderId" = o.id
           WHERE
             o.id = order_shipments."orderId"
-            AND o.status = 'paid'
+            AND o.status IN ('paid', 'shipped')
             AND d.method = 'carrier'
         )
       )
     )
   );
 
--- UPDATE: admin/root, a send of the order. A send that was rolled back is history: the guard lets
--- only the mark of what the shop owes for it change.
+-- UPDATE: admin/root, a send of the order: its details, its state as an admin steps it (a parcel of
+-- the carrier made to sent, sent to delivered and back) or as the events of the carrier move it.
 CREATE POLICY order_shipments_update ON cartlify.order_shipments
 FOR UPDATE
   USING (cartlify.current_actor_role () IN ('ADMIN', 'ROOT') AND "returnId" IS NULL)
@@ -2123,7 +2127,9 @@ CREATE POLICY ppcl_delete_owner ON cartlify.product_price_change_logs FOR DELETE
 ----------------------------------------
 -- The settings of the kinds of alerts of an admin or root: on or off, and the threshold. Each one
 -- sees, adds, changes and removes only their own rows. An update may change only the on/off flag
--- and the threshold (trg_admin_alert_settings_update_columns, db/05).
+-- and the threshold (trg_admin_alert_settings_update_columns, db/05). The functions of the database
+-- read the rows of every person (alert_kind_followed: does some root follow a kind;
+-- alert_mail_people: who gets the mails of the alerts), each checks its caller itself.
 ALTER TABLE cartlify.admin_alert_settings ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE cartlify.admin_alert_settings FORCE ROW LEVEL SECURITY;
@@ -2135,6 +2141,8 @@ DROP POLICY IF EXISTS admin_alert_settings_insert ON cartlify.admin_alert_settin
 DROP POLICY IF EXISTS admin_alert_settings_update ON cartlify.admin_alert_settings;
 
 DROP POLICY IF EXISTS admin_alert_settings_delete ON cartlify.admin_alert_settings;
+
+DROP POLICY IF EXISTS admin_alert_settings_select_owner ON cartlify.admin_alert_settings;
 
 CREATE POLICY admin_alert_settings_select ON cartlify.admin_alert_settings FOR
 SELECT
@@ -2164,6 +2172,10 @@ CREATE POLICY admin_alert_settings_delete ON cartlify.admin_alert_settings FOR D
   cartlify.is_admin ()
   AND "userId" = cartlify.current_actor_id ()
 );
+
+CREATE POLICY admin_alert_settings_select_owner ON cartlify.admin_alert_settings FOR
+SELECT
+  TO cartlify_owner USING (true);
 
 ----------------------------------------
 -- LEGAL DOCUMENTS
@@ -2742,8 +2754,9 @@ SELECT
     )
   );
 
--- INSERT: root writes a setting in their own name; the system writes one with no author, only to
--- fill in the default of a setting that has no row yet.
+-- INSERT: root writes a setting in their own name; the system writes one with no author: the
+-- default of a setting that has no row yet, the currency of the server, and a change of the tax of
+-- the shop itself that waited for the orders waiting for their payment (applyWaitingVatPayer).
 CREATE POLICY shop_settings_insert ON cartlify.shop_settings FOR INSERT
 WITH
   CHECK (

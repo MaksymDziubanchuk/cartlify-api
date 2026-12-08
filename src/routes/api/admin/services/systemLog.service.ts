@@ -24,8 +24,9 @@ import type { Role } from 'types/user.js';
 
 // the system log for admin and root (GET /api/admin/system-log): what the automation of the app did
 // by itself (the webhooks of the providers, the workers, the tasks), why, what failed and what was
-// refused from outside (counted an hour on one line). No line names a person or an address, so an
-// admin and root read the same lines
+// refused from outside (counted an hour on one line). No line names a person or an address. An admin
+// reads the sum of a refund made by hand empty (money of the shop) and no line about the account of
+// root (a mail to root that did not go would tell when root came in: decision 2 of the fourth check)
 
 export type SystemLogArgs = JournalArgs & {
   filterValues: Record<string, unknown>;
@@ -104,6 +105,8 @@ const SYSTEM_DEF: JournalDef<SystemRow, SystemItem> = {
   sorts: SYSTEM_SORTS,
   events: SYSTEM_EVENTS,
   reason: 'ADMIN_SYSTEM_LOG_UNEXPECTED',
+  // the sum of a refund made by hand in the dashboard of the provider
+  moneyFields: () => ['amount'],
   itemOf: (row) =>
     ({
       id: row.id,
@@ -168,6 +171,11 @@ function filtersOf(args: SystemLogArgs): Prisma.Sql[] {
     parts.push(Prisma.sql`l.outcome = ${args.outcome}::cartlify."SystemOutcome"`);
   }
   parts.push(...columnFiltersSql(SYSTEM_DEF, SYSTEM_FILTERS, args.filterValues, args.actorRole));
+  if (args.actorRole !== 'ROOT') {
+    parts.push(Prisma.sql`NOT (l."entityType" = 'user'::cartlify."AuditEntityType" AND EXISTS (
+      SELECT 1 FROM cartlify.users AS r WHERE r.id = l."entityId" AND r.role = 'ROOT'::cartlify."Role"
+    ))`);
+  }
   return parts;
 }
 

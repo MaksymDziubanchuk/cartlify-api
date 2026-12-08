@@ -5,6 +5,7 @@ import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { asAdmin } from '../../../helpers/db.js';
+import { afterAHeldWrite } from '../../../helpers/interleave.js';
 import {
   closeSessions,
   createCategory,
@@ -207,6 +208,41 @@ describe('POST /api/products/sales with a sale for each variant', () => {
     });
     expect(await salesOf([product.variantId])).toEqual([
       { id: product.variantId, salePrice: null },
+    ]);
+  });
+
+  // the variant was taken out of sale while the request waited for its row: it gets no sale
+  it('puts nothing on when a variant was taken out of sale while the request waited for it', async () => {
+    const product = await createProduct({ price: 20 });
+    const out = await createVariant(product.id, { price: 20 });
+
+    const res = await afterAHeldWrite(
+      async (db) => {
+        await db.as({ role: 'ADMIN', userId: admin.id });
+        await db.rows(
+          `update cartlify.product_variants set "deletedAt" = now() at time zone 'UTC'
+           where id = $1 returning id`,
+          out.id,
+        );
+      },
+      'product_variants',
+      () =>
+        postSales({
+          items: [
+            { variantId: product.variantId, sale: { percent: 10, endsAt: inMs(DAY) } },
+            { variantId: out.id, sale: { percent: 10, endsAt: inMs(DAY) } },
+          ],
+        }),
+    );
+
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({
+      errorCode: 'VARIANT_NOT_FOUND',
+      details: { variantIds: [out.id] },
+    });
+    expect(await salesOf([product.variantId, out.id])).toEqual([
+      { id: product.variantId, salePrice: null },
+      { id: out.id, salePrice: null },
     ]);
   });
 

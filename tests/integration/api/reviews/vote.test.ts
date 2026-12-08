@@ -12,6 +12,7 @@ import {
   createReview,
   createReviewVote,
   createUser,
+  deleteProductFromCatalog,
   type TestUser,
 } from '../../../helpers/factories.js';
 
@@ -67,6 +68,20 @@ describe('POST /api/reviews/:reviewId/vote', () => {
 
     expect(res.statusCode).toBe(404);
     expect(res.json()).toMatchObject({ errorCode: 'REVIEW_NOT_FOUND' });
+  });
+
+  // a product taken out of the catalog takes its reviews with it for a buyer (its card and its
+  // reviews are 404): a review of it takes no vote either
+  it('answers 404 REVIEW_NOT_FOUND for a review of a product taken out of the catalog', async () => {
+    const product = await createProduct();
+    const { id } = await createReview((await newUser()).id, product.id);
+    await deleteProductFromCatalog(product.id);
+
+    const res = await vote(await newUser(), id, 'up');
+
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ errorCode: 'REVIEW_NOT_FOUND' });
+    expect(await asAdmin((tx) => tx.reviewVote.count({ where: { reviewId: id } }))).toBe(0);
   });
 
   it('answers with the counts of every vote, not only of the voter', async () => {

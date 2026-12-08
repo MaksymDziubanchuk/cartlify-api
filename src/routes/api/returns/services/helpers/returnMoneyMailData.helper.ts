@@ -1,5 +1,6 @@
 import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
+import { isDeletedEmail } from '@helpers/deletedEmail.js';
 import { decimalToNumber } from '@helpers/safeNormalizer.js';
 import { itemNameOf } from '@routes/api/orders/services/helpers/itemName.helper.js';
 import { type ReturnClosedMoney } from '@services/email/templates/returns/returnClosed.template.js';
@@ -75,19 +76,21 @@ export async function loadStatement(returnId: number) {
     const lines = (await readReturnMoneyLines(tx, [returnId])).get(returnId) ?? [];
 
     // a statement of the public form is greeted by the name given there, as its first mail was:
-    // the one who sent it may not be the holder of the account
+    // the one who sent it may not be the holder of the account; so is one of a deleted account, by
+    // the name the admin wrote with the contact, as the mail of its registration was
     const publicForm = row.source === 'form_code' || row.source === 'form_manual';
+    const deleted = order?.user?.deletedAt != null;
 
     return {
       ...row,
       items,
       lines,
-      userName: publicForm ? row.contactName : (order?.user?.name ?? null),
+      userName: publicForm || deleted ? row.contactName : (order?.user?.name ?? null),
       // a form has no account to read a language from: its mails go in the shop's language
       locale: publicForm ? null : (order?.user?.locale ?? null),
-      // the email of a statement an admin made is the one of the account; a deleted account has
-      // none that leads anywhere
-      noAddress: row.source === 'admin' && order?.user?.deletedAt != null,
+      // the mails go to the email of the statement: the contact the admin wrote for a deleted
+      // account; the address of the deleted account itself leads nowhere
+      noAddress: isDeletedEmail(row.contactEmail),
     };
   });
 }

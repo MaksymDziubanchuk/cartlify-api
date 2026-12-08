@@ -308,7 +308,7 @@ const adminChatThreadsResponseSchema = {
     },
     page: { type: 'number' },
     limit: { type: 'number' },
-    total: { type: 'number' },
+    total: { 'x-money': 'none', type: 'number' },
   },
   required: ['items', 'page', 'limit', 'total'],
 } as const;

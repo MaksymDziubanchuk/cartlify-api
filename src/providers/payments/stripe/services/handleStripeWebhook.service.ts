@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { sendPaymentMoveMails } from '@routes/api/orders/services/helpers/orderMoveMails.helper.js';
 import { getPgMessage, isRetryableTxError } from '@db/client.js';
 import stripe from '../stripeClient.js';
 import env from '@config/env.js';
@@ -257,6 +258,19 @@ export function handleStripeWebhook(
   });
 }
 
+// the answer of a step, once the mails of the moves of the order of its payment went
+async function withMoveMails(
+  event: Stripe.Event,
+  answer: Promise<StripeWebhookResponseDto>,
+  log: WebhookLogger,
+): Promise<StripeWebhookResponseDto> {
+  const done = await answer;
+  const intent = (event.data.object as { payment_intent?: unknown }).payment_intent;
+  const paymentId = typeof intent === 'string' ? intent : (intent as { id?: unknown } | null)?.id;
+  if (typeof paymentId === 'string') await sendPaymentMoveMails(paymentId, log);
+  return done;
+}
+
 async function handleEvent(
   { stripeSignature, rawBody }: HandleStripeWebhookDto,
   log: WebhookLogger,
@@ -285,14 +299,16 @@ async function handleEvent(
         return await pagePaid(event, log);
       case 'page_closed':
         return await pageClosed(event, log);
+      // a refund, a dispute, a warning or a review may take a hold away or settle a statement: the
+      // order follows its parcels, and its buyer is mailed the move (orderMoveMails.helper.ts)
       case 'refund':
-        return await refundChanged(event, log);
+        return await withMoveMails(event, refundChanged(event, log), log);
       case 'dispute':
-        return await disputeChanged(event, log);
+        return await withMoveMails(event, disputeChanged(event, log), log);
       case 'fraud_warning':
-        return await fraudWarned(event, log);
+        return await withMoveMails(event, fraudWarned(event, log), log);
       case 'review':
-        return await reviewChanged(event, log);
+        return await withMoveMails(event, reviewChanged(event, log), log);
       // an event the dashboards should not send: acknowledged, nothing to do
       case 'ignored':
         return { received: true };

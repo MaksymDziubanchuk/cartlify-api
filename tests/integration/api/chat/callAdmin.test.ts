@@ -17,7 +17,9 @@ import { getRedis } from '@redis/client.js';
 import { redisKeys } from '@redis/keys.js';
 import { botLimits } from '@routes/api/chat/services/bot/chatBotLimits.service.js';
 import { ADMIN_CALL_TEXT } from '@routes/api/chat/services/callAdminChat.service.js';
+import { sendChatMessageService } from '@routes/api/chat/services/sendChatMessage.service.js';
 import { ADMIN_CALL_TTL_SECONDS } from '@routes/api/chat/services/helpers/adminCall.helper.js';
+import type { UserId } from 'types/ids.js';
 
 import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
@@ -32,7 +34,13 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { takeLogs } from '../../../helpers/logs.js';
-import { answerAsModel, modelResponse, plainAnswer, stopModel } from '../../../helpers/openai.js';
+import {
+  answerAsModel,
+  gate,
+  modelResponse,
+  plainAnswer,
+  stopModel,
+} from '../../../helpers/openai.js';
 
 // The button "call an admin" (spec 10.5 to 10.7). When the bot cannot answer a user with a
 // confirmed email (the model gives no answer, the turns of the shop or the turns of the user are
@@ -538,6 +546,41 @@ describe('POST /api/chat/threads/:threadId/call-admin', () => {
       ).toHaveLength(1);
       expect(await hasMark(chat.threadId)).toBe(false);
     });
+  });
+
+  // the customer presses the button while the bot still answers the message before (B6.6): the chat
+  // is the admins' at once, and the answer the bot was writing never reaches it. The message is sent
+  // the way the socket sends it, and the test waits for the end of the whole turn of the bot
+  it('during a turn of the bot: the chat goes to the admins, the answer of the bot is not written', async () => {
+    const asked = gate();
+    const held = gate();
+    answerAsModel(async (call) => {
+      asked.open();
+      await held.wait;
+      return plainAnswer(call);
+    });
+    const chat = await openChat('user');
+    await putMark(chat.threadId);
+
+    const turn = sendChatMessageService({
+      actorId: chat.user!.id as UserId,
+      actorRole: 'USER',
+      threadId: chat.threadId,
+      content: 'Do you have red mugs?',
+      log: app.log,
+    });
+    // the bot asked the model, and waits for its answer
+    await asked.wait;
+    const res = await callAdmin(chat.threadId, chat.user!);
+    held.open();
+    const result = await turn;
+
+    expect(res.statusCode).toBe(200);
+    expect(result.botMessage).toBeNull();
+    expect(await threadRowOf(chat.threadId)).toMatchObject({ type: 'admin', status: 'open' });
+    const contents = (await messageRowsOf(chat.threadId)).map((m) => m.content);
+    expect(contents).toEqual(expect.arrayContaining(['Do you have red mugs?', ADMIN_CALL_TEXT]));
+    expect(contents).not.toContain('Bot answer to: Do you have red mugs?');
   });
 
   describe('refuses', () => {

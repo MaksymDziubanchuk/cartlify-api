@@ -1,4 +1,5 @@
 import type { ControllerRouter } from 'types/controller.js';
+import { sendReturnMoveMails } from '@routes/api/orders/services/helpers/orderMoveMails.helper.js';
 import type { User } from 'types/user.js';
 import type {
   CloseReturnBodyDto,
@@ -15,6 +16,7 @@ import type {
   RefundReturnBodyDto,
   RefundReturnOutsideBodyDto,
   ReturnDto,
+  ReturnItemParamsDto,
   ReturnParamsDto,
   ReturnParcelConfirmDto,
   SplitReturnBodyDto,
@@ -100,6 +102,8 @@ const postReceiveItems: ControllerRouter<
     ...(req.body.parcel ? { parcel: req.body.parcel } : {}),
     log: req.log,
   });
+  // a step of the statement that settled what the parcels waited for moved the order: its mail
+  await sendReturnMoveMails(Number(req.params.returnId), req.log);
   return reply.code(200).send(result);
 };
 
@@ -116,6 +120,8 @@ const postRefund: ControllerRouter<ReturnParamsDto, RefundReturnBodyDto, {}, Ret
     returnId: Number(req.params.returnId),
     log: req.log,
   });
+  // a step of the statement that settled what the parcels waited for moved the order: its mail
+  await sendReturnMoveMails(Number(req.params.returnId), req.log);
   return reply.code(200).send(result);
 };
 
@@ -133,6 +139,7 @@ const postMoneyReceived: ControllerRouter<
     actorRole,
     returnId: Number(req.params.returnId),
   });
+  // the order it stands by its parcels again owes the buyer no mail (follow_money_received)
   return reply.code(200).send(result);
 };
 
@@ -169,6 +176,8 @@ const postRefundOutside: ControllerRouter<
     returnId: Number(req.params.returnId),
     log: req.log,
   });
+  // a step of the statement that settled what the parcels waited for moved the order: its mail
+  await sendReturnMoveMails(Number(req.params.returnId), req.log);
   return reply.code(200).send(result);
 };
 
@@ -185,6 +194,8 @@ const postClose: ControllerRouter<ReturnParamsDto, CloseReturnBodyDto, {}, Retur
     returnId: Number(req.params.returnId),
     log: req.log,
   });
+  // a step of the statement that settled what the parcels waited for moved the order: its mail
+  await sendReturnMoveMails(Number(req.params.returnId), req.log);
   return reply.code(200).send(result);
 };
 
@@ -204,6 +215,8 @@ const postConfirmProof: ControllerRouter<
     ...(body.buyerPaid !== undefined ? { buyerPaid: body.buyerPaid } : {}),
     ...(body.cost !== undefined ? { cost: body.cost } : {}),
   });
+  // a step of the statement that settled what the parcels waited for moved the order: its mail
+  await sendReturnMoveMails(Number(req.params.returnId), req.log);
   return reply.code(200).send(result);
 };
 
@@ -216,6 +229,8 @@ const postAccept: ControllerRouter<ReturnParamsDto, {}, {}, ReturnDto> = async (
     returnId: Number(req.params.returnId),
     log: req.log,
   });
+  // a step of the statement that settled what the parcels waited for moved the order: its mail
+  await sendReturnMoveMails(Number(req.params.returnId), req.log);
   return reply.code(200).send(result);
 };
 
@@ -232,6 +247,8 @@ const postSplit: ControllerRouter<ReturnParamsDto, SplitReturnBodyDto, {}, Retur
     returnId: Number(req.params.returnId),
     log: req.log,
   });
+  // a step of the statement that settled what the parcels waited for moved the order: its mail
+  await sendReturnMoveMails(Number(req.params.returnId), req.log);
   return reply.code(201).send(result);
 };
 
@@ -271,6 +288,23 @@ const patchShipmentCost: ControllerRouter<
   return reply.code(200).send(result);
 };
 
+const postResultUndo: ControllerRouter<ReturnItemParamsDto, {}, {}, ReturnDto> = async (
+  req,
+  reply,
+) => {
+  const { id: actorId, role: actorRole } = req.user as User;
+
+  const result = await returnsServices.undoReturnResult({
+    actorId,
+    actorRole,
+    returnId: Number(req.params.returnId),
+    itemId: Number(req.params.itemId),
+  });
+  // a step of the statement that settled what the parcels waited for moved the order: its mail
+  await sendReturnMoveMails(Number(req.params.returnId), req.log);
+  return reply.code(200).send(result);
+};
+
 export const returnsController = {
   getReturns,
   postReturn,
@@ -286,4 +320,5 @@ export const returnsController = {
   postShipment,
   patchShipmentCost,
   postSplit,
+  postResultUndo,
 };

@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, jest } from '@jes
 
 import { DELIVERY_WEBHOOK_PATH, deliveryProvider } from '@providers/delivery/index.js';
 import { voidPendingParcels } from '@routes/api/orders/services/voidParcels.service.js';
+import { asAutomation } from '@db/systemLog.helper.js';
 
 import { accessCookie } from '../../helpers/actors.js';
 import { startApp, stopApp } from '../../helpers/app.js';
@@ -94,19 +95,19 @@ const parcelOf = (shipmentId: number) =>
   asAdmin((tx) =>
     tx.orderShipment.findUniqueOrThrow({
       where: { id: shipmentId },
-      select: { state: true, expense: true },
+      select: { state: true },
     }),
   );
 
 describe('the worker of the voids of the parcels', () => {
   it('voids the parcel of a carrier that can, its cost taken back, once', async () => {
     const { orderId, parcel } = await cancelledWithParcel('MockExpress');
-    expect(await parcelOf(parcel.id)).toEqual({ state: 'void_pending', expense: true });
+    expect(await parcelOf(parcel.id)).toEqual({ state: 'void_pending' });
     const log = workerLog();
 
     expect(await voidPendingParcels(log, { orderId })).toBe(1);
 
-    expect(await parcelOf(parcel.id)).toEqual({ state: 'voided', expense: true });
+    expect(await parcelOf(parcel.id)).toEqual({ state: 'voided' });
     expect(await shippingCostOf(parcel.id)).toBe(0);
     expect(mockParcel(parcel.parcelId)?.voided).toBe(true);
     expect(await voidPendingParcels(log, { orderId })).toBe(0);
@@ -119,7 +120,7 @@ describe('the worker of the voids of the parcels', () => {
 
     expect(await voidPendingParcels(log, { orderId })).toBe(0);
 
-    expect(await parcelOf(parcel.id)).toEqual({ state: 'void_pending', expense: true });
+    expect(await parcelOf(parcel.id)).toEqual({ state: 'void_pending' });
     expect(mockParcel(parcel.parcelId)?.voided).toBe(false);
     expect(log.warn).not.toHaveBeenCalled();
   });
@@ -133,8 +134,8 @@ describe('the worker of the voids of the parcels', () => {
     // the waiting parcels of both orders, one a batch: the first batch holds the one left waiting
     await voidPendingParcels(log, { orderIds: [stuck.orderId, orderId], batch: 1 });
 
-    expect(await parcelOf(parcel.id)).toEqual({ state: 'voided', expense: true });
-    expect(await parcelOf(stuck.parcel.id)).toEqual({ state: 'void_pending', expense: true });
+    expect(await parcelOf(parcel.id)).toEqual({ state: 'voided' });
+    expect(await parcelOf(stuck.parcel.id)).toEqual({ state: 'void_pending' });
     expect(orderId).toBeGreaterThan(stuck.orderId);
   });
 
@@ -145,7 +146,7 @@ describe('the worker of the voids of the parcels', () => {
 
     expect(await voidPendingParcels(log, { orderId })).toBe(0);
 
-    expect(await parcelOf(parcel.id)).toEqual({ state: 'void_pending', expense: true });
+    expect(await parcelOf(parcel.id)).toEqual({ state: 'void_pending' });
     expect(log.warn).toHaveBeenCalledWith(
       expect.objectContaining({ shipmentId: parcel.id }),
       'the delivery provider did not void a parcel',
@@ -153,7 +154,7 @@ describe('the worker of the voids of the parcels', () => {
 
     resetShippyPro();
     expect(await voidPendingParcels(workerLog(), { orderId })).toBe(1);
-    expect(await parcelOf(parcel.id)).toEqual({ state: 'voided', expense: true });
+    expect(await parcelOf(parcel.id)).toEqual({ state: 'voided' });
   });
 
   it('keeps a parcel the carrier took while its void was asked: sent, its cost kept', async () => {
@@ -173,9 +174,41 @@ describe('the worker of the voids of the parcels', () => {
 
     expect(await voidPendingParcels(log, { orderId })).toBe(0);
 
-    expect(await parcelOf(parcel.id)).toEqual({ state: 'sent', expense: true });
+    expect(await parcelOf(parcel.id)).toEqual({ state: 'sent' });
     expect(await shippingCostOf(parcel.id)).toBeGreaterThan(0);
     expect(log.warn).toHaveBeenCalledWith(
+      { shipmentId: parcel.id },
+      'a parcel voided at the provider moved on before its void',
+    );
+  });
+
+  // an admin confirms the void by hand while the worker asks the provider: the parcel is voided,
+  // which is no failure to tell the journal of the system (fable-recheck4, 31)
+  it('writes no failure when an admin confirmed the void meanwhile', async () => {
+    const { orderId, parcel } = await cancelledWithParcel('MockExpress');
+    const log = workerLog();
+    jest.spyOn(deliveryProvider, 'voidParcel').mockImplementationOnce(async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/orders/${orderId}/shipments/${parcel.id}/void-confirmation`,
+        headers: withCsrf(csrf, accessCookie(admin)),
+      });
+      expect(res.statusCode).toBe(200);
+      return 'voided';
+    });
+    const failures = () =>
+      asAdmin((tx) =>
+        tx.systemLog.count({
+          where: { event: 'parcel.void', errorCode: 'ORDER_PARCEL_STATE_INVALID' },
+        }),
+      );
+    const before = await failures();
+
+    await asAutomation('worker.parcel_void', () => voidPendingParcels(log, { orderId }));
+
+    expect(await parcelOf(parcel.id)).toMatchObject({ state: 'voided' });
+    expect(await failures()).toBe(before);
+    expect(log.warn).not.toHaveBeenCalledWith(
       { shipmentId: parcel.id },
       'a parcel voided at the provider moved on before its void',
     );

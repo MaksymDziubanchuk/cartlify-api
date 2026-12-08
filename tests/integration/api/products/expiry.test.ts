@@ -21,6 +21,7 @@ import {
 } from '../../../helpers/factories.js';
 import { placeOrder, shippingData, seenItemsTotal } from '../../../helpers/orders.js';
 import { moveClock } from '../../../helpers/payments.js';
+import { returnFlows } from '../../../helpers/returnFlows.js';
 
 // a batch is over once its last good day is behind the day of the shop (SHOP_TIME_ZONE): its
 // units are no free units anywhere a buyer looks or buys (the card, the list, the cart, the
@@ -174,6 +175,21 @@ describe('a batch that is over', () => {
       reservedStock: 0,
       expiredStock: 4,
     });
+  });
+
+  // a unit that comes back goes into the batch it was sold from: a batch that is over since takes it
+  // as a unit that is over, never as a free one (the admin writes it off)
+  it('takes a unit that comes back into its batch that is over as a unit that is over', async () => {
+    const product = await productWithBatchOfToday();
+    const flows = returnFlows({ app: () => app, csrf: () => csrf, admin: () => admin });
+    const { orderId, itemId } = await flows.shippedOrder(await newUser(), product, 1);
+    const card = await flows.adminStatement(orderId, itemId, 1);
+    twoDaysOn();
+
+    await flows.setGoods(card, 1, 'to_stock');
+
+    const res = await getCard(product.id, admin);
+    expect(res.json().variant).toMatchObject({ stock: 1, totalStock: 5, expiredStock: 4 });
   });
 
   it('shows an admin the units that are over in the list too', async () => {

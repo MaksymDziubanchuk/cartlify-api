@@ -67,13 +67,16 @@ async function sentOrder(db: DbSession, cost: number | null = 6) {
     [book.variantId, 1],
   ];
   const orderId = await paidOrderOf(db, buyer.id, admin.id, items, DELIVERY);
+  // the admin records the send: the paid order follows it to shipped (follow_order_parcels)
   await asAdmin(db);
-  await db.rows(
-    `update cartlify.orders set status = 'shipped'::cartlify."OrderStatus" where id = $1 returning id`,
-    orderId,
-  );
   const [send] = await db.rows<{ id: number }>(
     `insert into cartlify.order_shipments ("orderId", carrier) values ($1::int, 'DHL') returning id`,
+    orderId,
+  );
+  // the route sends the mail of the move the send made (orderMoveMails.helper.ts)
+  await db.rows(
+    `update cartlify.orders set "statusMails" = '[]'::jsonb
+     where id = $1 and "statusMails" <> '[]'::jsonb returning id`,
     orderId,
   );
   if (cost !== null) {

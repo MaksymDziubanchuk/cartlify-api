@@ -19,7 +19,10 @@ jest.unstable_mockModule(
 jest.unstable_mockModule('../../../src/routes/api/orders/services/helpers/index.js', () => ({
   countQueuedOrderReservationJobs: queued,
 }));
-jest.unstable_mockModule('@redis/client.js', () => ({ isRedisReady: () => true }));
+jest.unstable_mockModule('@redis/client.js', () => ({
+  isRedisReady: () => true,
+  getRedis: jest.fn(),
+}));
 // the run goes as the automation; a failed run is a line of the system log
 const failure = jest.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve());
 jest.unstable_mockModule('@db/systemLog.helper.js', () => ({

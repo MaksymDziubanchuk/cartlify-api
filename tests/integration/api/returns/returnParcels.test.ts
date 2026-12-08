@@ -20,7 +20,7 @@ import { journalsOf, stepOf } from '../../../helpers/returnLog.js';
 // /api/returns/:returnId/proof/confirm says who paid the carrier (the shop, cost, or the buyer,
 // buyerPaid from the receipt), and POST /api/returns/:returnId/receive confirms a parcel not
 // confirmed yet in the same step (parcel), since goods that came or were lost have a result only
-// with it. The rules of the sums are the database's (db/returnParcels.test.ts); here the bodies, the
+// with it. The rules of the sums are the database's (db/returnParcels.shopwide.test.ts); here the bodies, the
 // answers and the admin log
 
 let app: FastifyInstance;

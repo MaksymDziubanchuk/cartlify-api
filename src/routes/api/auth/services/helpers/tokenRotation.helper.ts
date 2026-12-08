@@ -7,6 +7,7 @@ import { createPlaceholder } from '@helpers/placeholder.js';
 import { hashToken, verifyTokenHash } from '@helpers/tokenHash.js';
 import { signRefreshToken, signAccessToken, verifyRefreshToken } from '@utils/jwt.js';
 import { insertAccountLog } from './accountLog.helper.js';
+import { getPgMessage } from '@db/client.js';
 
 export type Tx = Prisma.TransactionClient;
 
@@ -130,19 +131,25 @@ export async function createRefreshRowFixedDeadline(
 
   const placeholder = createPlaceholder(32, 'hex');
 
-  const created = await tx.userToken.create({
-    data: {
-      userId,
-      type: 'REFRESH_TOKEN',
-      token: placeholder,
-      expiresAt,
-      sessionId,
-      userAgent,
-      failedCodes: codes.failedCodes,
-      codesPausedUntil: codes.codesPausedUntil,
-    },
-    select: { id: true },
-  });
+  // the database opens no session of a blocked account (decision 17 of the check of the logic)
+  const created = await tx.userToken
+    .create({
+      data: {
+        userId,
+        type: 'REFRESH_TOKEN',
+        token: placeholder,
+        expiresAt,
+        sessionId,
+        userAgent,
+        failedCodes: codes.failedCodes,
+        codesPausedUntil: codes.codesPausedUntil,
+      },
+      select: { id: true },
+    })
+    .catch((err: unknown) => {
+      if (getPgMessage(err) === 'ACCOUNT_BLOCKED') throw new ForbiddenError('ACCOUNT_BLOCKED');
+      throw err;
+    });
 
   const newJwtId = created?.id;
   if (!newJwtId) throw new InternalError({ reason: 'REFRESH_TOKEN_ROW_CREATE_FAILED' });
@@ -340,6 +347,7 @@ export async function issueTokensOnLogin(
 
   // create refresh row with placeholder
   // a new session, with the browser that opened it
+  // the database opens no session of a blocked account (decision 17 of the check of the logic)
   const created = await tx.$queryRaw<{ id: number }[]>`
     insert into cartlify.user_tokens ("userId", type, token, "expiresAt", "sessionId", "userAgent")
     values (
@@ -351,7 +359,10 @@ export async function issueTokensOnLogin(
       ${sessionUserAgent(args.userAgent)}
     )
     returning id
-  `;
+  `.catch((err: unknown) => {
+    if (getPgMessage(err) === 'ACCOUNT_BLOCKED') throw new ForbiddenError('ACCOUNT_BLOCKED');
+    throw err;
+  });
 
   const jwtId = created[0]?.id;
   if (!jwtId) throw new InternalError({ reason: 'REFRESH_TOKEN_ROW_CREATE_FAILED' });

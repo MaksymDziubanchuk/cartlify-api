@@ -4,6 +4,7 @@ import { moneyFormat } from '@helpers/money.js';
 import { greetingOf } from '@services/email/greeting.js';
 import { renderTemplate } from '@services/email/renderTemplate.js';
 import { sellerLineOf } from '@services/email/seller.js';
+import { mailZoneOf } from '../mailTime.js';
 
 // how money sent outside the app went (src/locales, returnWayWords.*); none for other
 const WAY_KEYS = ['bank_transfer', 'cash'];
@@ -72,7 +73,7 @@ export function buildOrderPaymentRefundOutsideTemplate(
       way: wayWordsOf(args.method, locale),
       date: new Intl.DateTimeFormat(dateLocale, {
         dateStyle: 'long',
-        timeZone: args.timeZone || 'UTC',
+        timeZone: mailZoneOf(args.timeZone),
       }).format(args.sentOn),
     }),
     greeting: greetingOf(args.userName, locale),

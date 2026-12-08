@@ -23,7 +23,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { watchMail } from '../../../helpers/mail.js';
-import { deliveryBody, seenStatusOf } from '../../../helpers/orders.js';
+import { deliveryBody, recordSend } from '../../../helpers/orders.js';
 import { placePaidOrderOf } from '../../../helpers/payments.js';
 import { refundsOf, withStripeOutOfReach } from '../../../helpers/stripe.js';
 import { whileLocked } from '../../../helpers/variants.js';
@@ -279,12 +279,9 @@ describe('POST /api/orders/:orderId/withdrawal for a paid order that was not sen
     expect(res.statusCode).toBe(201);
     expect(res.json().withdrawals[0].items[0]).toMatchObject({ money: 'not_refunded' });
     expect(await refundsOf(paymentId)).toEqual([]);
-    expect(takeLogs({ msg: 'return refund was not started' })).toEqual([
-      expect.objectContaining({
-        code: 'RETURN_REFUND_DISPUTED',
-        returnId: res.json().withdrawals[0].id,
-      }),
-    ]);
+    // a transfer that cannot go now is no failure: a line of information (below the level the
+    // tests keep), never a warning or an error
+    expect(takeLogs({ msg: 'return refund was not started' })).toEqual([]);
   });
 
   it('lets one of two identical requests at once win (409 for the other) and gives the money back once', async () => {
@@ -312,22 +309,11 @@ describe('POST /api/orders/:orderId/withdrawal for a paid order that was not sen
     const { orderId, paymentId } = await order([{ item: product, quantity: 1 }]);
     const before = await stockOf(product);
 
-    // the status the page saw, read before the two requests go
-    const seen = await seenStatusOf(orderId);
     const [statement, ship] = await whileLocked(
       async (tx: Prisma.TransactionClient) => {
         await tx.$queryRaw`select id from cartlify.orders where id = ${orderId}::int for update`;
       },
-      () =>
-        Promise.all([
-          withdraw(orderId),
-          app.inject({
-            method: 'PATCH',
-            url: `/api/orders/${orderId}/status`,
-            headers: withCsrf(csrf, accessCookie(admin)),
-            payload: { from: seen, status: 'shipped' },
-          }),
-        ]),
+      () => Promise.all([withdraw(orderId), recordSend(app, csrf, admin, orderId)]),
       { waiters: 2 },
     );
 
@@ -376,14 +362,7 @@ describe('POST /api/orders/:orderId/withdrawal for a paid order that was not sen
       headers: { cookie: accessCookie(admin) },
     });
     const mails = watchMail();
-    const bulk = await post(
-      '/api/orders/status',
-      {
-        status: 'shipped',
-        orders: [{ orderId, from: await seenStatusOf(orderId), shipments: [{ carrier: 'DHL' }] }],
-      },
-      admin,
-    );
+    const sent = await recordSend(app, csrf, admin, orderId, [{ carrier: 'DHL' }]);
     const own = await read(orderId);
 
     expect(card.statusCode).toBe(200);
@@ -403,10 +382,8 @@ describe('POST /api/orders/:orderId/withdrawal for a paid order that was not sen
       refundedTotal: 10,
       netTotal: 20,
     });
-    expect(bulk.statusCode).toBe(200);
-    expect(bulk.json().results).toEqual([
-      { orderId, ok: true, status: 'shipped', returnStatus: 'partial' },
-    ]);
+    expect(sent.statusCode).toBe(200);
+    expect(sent.json()).toMatchObject({ id: orderId, status: 'shipped', returnStatus: 'partial' });
     // the buyer has their own view of the statements
     expect(own.returnUnits).toBeUndefined();
     // the mail of the sending names what travels: the unit withdrawn before stays with the shop (7.2)

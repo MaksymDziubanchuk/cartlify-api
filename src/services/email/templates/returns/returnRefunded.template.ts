@@ -4,6 +4,7 @@ import { moneyFormat } from '@helpers/money.js';
 import { greetingOf } from '@services/email/greeting.js';
 import { renderTemplate } from '@services/email/renderTemplate.js';
 import { sellerLineOf } from '@services/email/seller.js';
+import { mailZoneOf } from '../mailTime.js';
 
 export type ReturnRefundedItem = { name: string; quantity: number };
 
@@ -90,7 +91,7 @@ export function buildReturnRefundedTemplate(args: ReturnRefundedTemplateArgs): {
           way,
           date: new Intl.DateTimeFormat(dateLocale, {
             dateStyle: 'long',
-            timeZone: args.timeZone || 'UTC',
+            timeZone: mailZoneOf(args.timeZone),
           }).format(args.sentOn),
         })
       : t('returnRefunded.sentNoDate', locale, { way })

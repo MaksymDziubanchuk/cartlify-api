@@ -10,7 +10,8 @@ import {
   SYSTEM_SOURCES,
 } from '@config/journalEvents.js';
 import { PAYMENT_PROVIDER_NAMES } from '@providers/payments/names.js';
-import { MAX_ID } from '@schemas/idPathParam.js';
+import { MONEY_STEP } from '@helpers/money.js';
+import { MAX_ID, idPathParam } from '@schemas/idPathParam.js';
 
 const adminOrderStatusValues = [
   'pending',
@@ -29,6 +30,7 @@ const dateTimeSchema = {
 
 const nonNegativeIntegerSchema = {
   type: 'integer',
+  'x-money': 'none',
   minimum: 0,
 } as const;
 
@@ -42,6 +44,7 @@ const positiveIntegerSchema = {
 
 const nonNegativeNumberSchema = {
   type: 'number',
+  'x-money': 'shop',
   minimum: 0,
 } as const;
 
@@ -82,17 +85,39 @@ const adminStatsUsersSchema = {
   $id: 'adminStatsUsersSchema',
   type: 'object',
   additionalProperties: false,
-  description:
-    'The accounts of buyers, the deleted ones too; the accounts of admins and root are not counted.',
+  description: 'The accounts of buyers; the accounts of admins and root are not counted.',
   properties: {
-    total: nonNegativeIntegerSchema,
-    newInPeriod: { ...nonNegativeIntegerSchema, description: 'Signed up in the period.' },
+    total: { ...nonNegativeIntegerSchema, description: 'The live accounts (not deleted).' },
+    newInPeriod: {
+      ...nonNegativeIntegerSchema,
+      description: 'Signed up in the period, deleted later or not.',
+    },
     new7d: { ...nonNegativeIntegerSchema, description: 'Signed up in the last 7 days.' },
     new30d: { ...nonNegativeIntegerSchema, description: 'Signed up in the last 30 days.' },
-    verifiedTotal: nonNegativeIntegerSchema,
-    verifiedRate: { ...percentSchema, description: 'The verified part of total, in percent.' },
+    deletedInPeriod: { ...nonNegativeIntegerSchema, description: 'Deleted in the period.' },
+    deleted7d: { ...nonNegativeIntegerSchema, description: 'Deleted in the last 7 days.' },
+    deleted30d: { ...nonNegativeIntegerSchema, description: 'Deleted in the last 30 days.' },
+    verifiedTotal: {
+      ...nonNegativeIntegerSchema,
+      description: 'The live accounts with a verified email.',
+    },
+    verifiedRate: {
+      ...percentSchema,
+      'x-money': 'none',
+      description: 'The verified part of total, in percent.',
+    },
   },
-  required: ['total', 'newInPeriod', 'new7d', 'new30d', 'verifiedTotal', 'verifiedRate'],
+  required: [
+    'total',
+    'newInPeriod',
+    'new7d',
+    'new30d',
+    'deletedInPeriod',
+    'deleted7d',
+    'deleted30d',
+    'verifiedTotal',
+    'verifiedRate',
+  ],
 } as const;
 
 const adminStatsOrdersByStatusSchema = {
@@ -116,7 +141,8 @@ const adminStatsOrdersRevenueSchema = {
   type: 'object',
   additionalProperties: false,
   description:
-    'The totals of the orders paid (cancelled later or not), by the time of the payment. In ' +
+    'The totals of the orders paid (cancelled later or not), by the time of the payment, without ' +
+    'the tax they hold, as the accounting reports count them. In ' +
     'orders.revenue the delivery is part of the totals, orders.deliveryRevenue is the delivery ' +
     'alone. orders.returned is what went back with the returns (the units and their part of the ' +
     'delivery), by the time the money went back: the same fields, the periods are of that time.',
@@ -141,13 +167,26 @@ const adminStatsOrdersSchema = {
     pendingCartsTotal: nonNegativeIntegerSchema,
 
     byStatus: { $ref: 'adminStatsOrdersByStatusSchema#' },
-    revenue: { $ref: 'adminStatsOrdersRevenueSchema#' },
-    deliveryRevenue: { $ref: 'adminStatsOrdersRevenueSchema#' },
-    returned: { $ref: 'adminStatsOrdersRevenueSchema#' },
+    revenue: {
+      anyOf: [{ $ref: 'adminStatsOrdersRevenueSchema#' }, { type: 'null' }],
+      description:
+        'The totals of the orders, the delivery in them. Null for an admin without the right of the money.',
+    },
+    deliveryRevenue: {
+      anyOf: [{ $ref: 'adminStatsOrdersRevenueSchema#' }, { type: 'null' }],
+      description: 'The delivery alone. Null for an admin without the right of the money.',
+    },
+    returned: {
+      anyOf: [{ $ref: 'adminStatsOrdersRevenueSchema#' }, { type: 'null' }],
+      description:
+        'What went back with the returns. Null for an admin without the right of the money.',
+    },
 
     averageOrderValue: {
       ...nonNegativeNumberSchema,
-      description: 'The average total of the orders paid in the period, cancelled later or not.',
+      type: ['number', 'null'],
+      description:
+        'The average total of the orders paid in the period, cancelled later or not. Null for an admin without the right of the money.',
     },
     itemsSold: {
       ...nonNegativeIntegerSchema,
@@ -210,25 +249,26 @@ const adminStatsProductsSchema = {
     },
 
     topProductsByRevenue: {
-      type: 'array',
+      type: ['array', 'null'],
       description:
         'The 5 products of the most money paid in the period; a product is the sum of all ' +
-        'its variants.',
+        'its variants. Null for an admin without the right of the money.',
       items: { $ref: 'adminTopProductRevenueSchema#' },
     },
 
     topVariantsByRevenue: {
-      type: 'array',
+      type: ['array', 'null'],
       description:
         'The 5 variants of the most money paid in the period, each with its product. The ' +
         'product that sold in two variants is one line of topProductsByRevenue (the sales of ' +
-        'its variants together) and two lines here.',
+        'its variants together) and two lines here. Null for an admin without the right of the money.',
       items: { $ref: 'adminTopVariantRevenueSchema#' },
     },
 
     topCategoriesByRevenue: {
-      type: 'array',
-      description: 'The 5 categories (their own products) of the most money paid in the period.',
+      type: ['array', 'null'],
+      description:
+        'The 5 categories (their own products) of the most money paid in the period. Null for an admin without the right of the money.',
       items: { $ref: 'adminTopCategoryRevenueSchema#' },
     },
   },
@@ -265,7 +305,7 @@ const adminStatsReviewsSchema = {
 // the money of a period in three parts, the same in the statistics and in the reports of the
 // accounting; the delivery and the sends belong to no product, a report of some products or of a
 // category has none of them and its totals are of the items
-const nullableMoney = { type: ['number', 'null'] } as const;
+const nullableMoney = { type: ['number', 'null'], 'x-money': 'shop' } as const;
 
 const moneySummarySchema = {
   type: 'object',
@@ -281,9 +321,15 @@ const moneySummarySchema = {
       additionalProperties: false,
       description:
         'The items of the orders paid in the period less the returns of it, their delivery less ' +
-        'what went back, together.',
-      properties: { items: { type: 'number' }, delivery: nullableMoney, total: { type: 'number' } },
-      required: ['items', 'delivery', 'total'],
+        'what went back, together; afterFees: the total less what the provider of the payments ' +
+        'kept (expenses.paymentFees), null in a report of some products or of a category.',
+      properties: {
+        items: { type: 'number' },
+        delivery: nullableMoney,
+        total: { 'x-money': 'shop', type: 'number' },
+        afterFees: nullableMoney,
+      },
+      required: ['items', 'delivery', 'total', 'afterFees'],
     },
     expenses: {
       type: 'object',
@@ -298,13 +344,21 @@ const moneySummarySchema = {
         'the shop), together. A payment the order could not take is the money of the buyer, never ' +
         'an income.',
       properties: {
-        costOfGoods: { type: 'number' },
+        costOfGoods: { 'x-money': 'shop', type: 'number' },
         writeOffs: { type: 'number' },
         shipping: nullableMoney,
         otherRefunds: nullableMoney,
-        total: { type: 'number' },
+        paymentFees: {
+          ...nullableMoney,
+          description:
+            'The fees the provider of the payments took (a payment, a refund, a dispute; a fee given ' +
+            'back with a dispute won counts off), written in the period, in the money of the shop; ' +
+            'a fee in another currency is no part of it (the alert payment_fees_foreign). Null in a ' +
+            'report of some products.',
+        },
+        total: { 'x-money': 'shop', type: 'number' },
       },
-      required: ['costOfGoods', 'writeOffs', 'shipping', 'otherRefunds', 'total'],
+      required: ['costOfGoods', 'writeOffs', 'shipping', 'otherRefunds', 'paymentFees', 'total'],
     },
     margin: {
       type: 'object',
@@ -312,7 +366,11 @@ const moneySummarySchema = {
       description:
         'The items less their cost, the delivery less the sends, all the income less all the ' +
         'expenses (the write-offs too).',
-      properties: { items: { type: 'number' }, delivery: nullableMoney, total: { type: 'number' } },
+      properties: {
+        items: { type: 'number', 'x-money': 'shop' },
+        delivery: nullableMoney,
+        total: { type: 'number', 'x-money': 'shop' },
+      },
       required: ['items', 'delivery', 'total'],
     },
   },
@@ -330,10 +388,12 @@ const adminStatsResponseSchema = {
     products: { $ref: 'adminStatsProductsSchema#' },
     reviews: { $ref: 'adminStatsReviewsSchema#' },
     money: {
-      ...moneySummarySchema,
+      anyOf: [moneySummarySchema, { type: 'null' }],
       description:
         'The money of the whole shop in the period, the same as summary of GET ' +
-        '/api/admin/reports/accounting for it.',
+        '/api/admin/reports/accounting for it. Null, as every money of the statistics (the ' +
+        'revenue, the delivery, the returned, the tops by revenue), for an admin without the right ' +
+        'of the money.',
     },
     createdAt: dateTimeSchema,
   },
@@ -386,7 +446,11 @@ const adminUnitsValueSchema = {
   additionalProperties: false,
   properties: {
     units: nonNegativeIntegerSchema,
-    value: { type: 'number', description: 'At the cost of the batches, to the cent.' },
+    value: {
+      'x-money': 'shop',
+      type: 'number',
+      description: 'At the cost of the batches, to the cent.',
+    },
   },
   required: ['units', 'value'],
 } as const;
@@ -406,8 +470,20 @@ const adminDeliveryMoneySchema = {
       description:
         'What the payments written in the period, cancelled later or not, paid for the ' +
         'delivery; orders counts the ones that paid for it (a delivery that cost nothing is none).',
-      properties: { orders: nonNegativeIntegerSchema, revenue: { type: 'number' } },
-      required: ['orders', 'revenue'],
+      properties: {
+        orders: nonNegativeIntegerSchema,
+        revenue: {
+          'x-money': 'shop',
+          type: 'number',
+          description: 'Without the tax of the delivery.',
+        },
+        tax: {
+          'x-money': 'shop',
+          type: 'number',
+          description: 'The tax of the delivery, apart from the revenue.',
+        },
+      },
+      required: ['orders', 'revenue', 'tax'],
     },
     refunded: {
       type: 'object',
@@ -417,8 +493,20 @@ const adminDeliveryMoneySchema = {
         '(the transfers and the money sent outside the app, less their failures); orders counts ' +
         'the ones whose delivery went back. The income of the period the order was paid in keeps ' +
         'it.',
-      properties: { orders: nonNegativeIntegerSchema, revenue: { type: 'number' } },
-      required: ['orders', 'revenue'],
+      properties: {
+        orders: nonNegativeIntegerSchema,
+        revenue: {
+          'x-money': 'shop',
+          type: 'number',
+          description: 'Without the tax of the delivery.',
+        },
+        tax: {
+          'x-money': 'shop',
+          type: 'number',
+          description: 'The tax of the delivery, apart from the revenue.',
+        },
+      },
+      required: ['orders', 'revenue', 'tax'],
     },
     shipping: {
       type: 'object',
@@ -432,6 +520,7 @@ const adminDeliveryMoneySchema = {
       properties: {
         sends: nonNegativeIntegerSchema,
         cost: {
+          'x-money': 'shop',
           type: 'number',
           description:
             'The costs of the sends the shop owes for, written in the period as they were first ' +
@@ -451,6 +540,7 @@ const adminDeliveryMoneySchema = {
       properties: {
         sends: nonNegativeIntegerSchema,
         cost: {
+          'x-money': 'shop',
           type: 'number',
           description:
             'The costs of the parcels written in the period as they were first written, to the ' +
@@ -458,10 +548,19 @@ const adminDeliveryMoneySchema = {
         },
         withoutCost: nonNegativeIntegerSchema,
         deducted: {
+          'x-money': 'shop',
           type: 'number',
           description:
             'The cost of the way back the buyers owed, taken off the transfers written in the ' +
-            'period (less their failures): an income.',
+            'period (less their failures): an income, without its tax (the shop sold that part ' +
+            'of what goes back: the tax it holds is deductedTax, as the report of the tax counts it).',
+        },
+        deductedTax: {
+          'x-money': 'shop',
+          type: 'number',
+          description:
+            'The tax the cost of the way back taken off holds: tax of the period, beside the tax ' +
+            'of the delivery.',
         },
         reimbursed: {
           type: 'number',
@@ -470,7 +569,7 @@ const adminDeliveryMoneySchema = {
             'spent.',
         },
       },
-      required: ['sends', 'cost', 'withoutCost', 'deducted', 'reimbursed'],
+      required: ['sends', 'cost', 'withoutCost', 'deducted', 'deductedTax', 'reimbursed'],
     },
     corrections: {
       type: 'number',
@@ -489,7 +588,8 @@ const adminDeliveryMoneySchema = {
   required: ['income', 'refunded', 'shipping', 'returnShipping', 'corrections', 'result'],
 } as const;
 
-const signedMoney = (description: string) => ({ type: 'number', description }) as const;
+const signedMoney = (description: string) =>
+  ({ type: 'number', 'x-money': 'shop', description }) as const;
 
 // the money the payments moved past the statements in a period, of no product: only a report of
 // the whole shop has it
@@ -564,11 +664,22 @@ const adminPaymentsMoneySchema = {
         'The compensations root gave by the button of the app (POST /api/payments/compensations), ' +
         'less their failures, with the money sent outside the app after one.',
       properties: {
-        given: signedMoney('What went out.'),
+        given: signedMoney(
+          'What went out, without the tax the credit notes of the compensations take off (tax).',
+        ),
+        tax: signedMoney(
+          'The tax the compensations take off the tax of the period, as the report of the tax counts it.',
+        ),
         result: signedMoney('- given.'),
       },
-      required: ['given', 'result'],
+      required: ['given', 'tax', 'result'],
     },
+    decidedTax: signedMoney(
+      'The tax of the money given back by hand and taken by banks past their goods (the ' +
+        'delivery, and of a refund by hand what root gave as a compensation), as the report of the ' +
+        'tax counts it: the other refunds of the summary count that money without it. The goods ' +
+        'carry their tax in the returns.',
+    ),
     received: {
       type: 'object',
       additionalProperties: false,
@@ -586,7 +697,7 @@ const adminPaymentsMoneySchema = {
       required: ['buyers', 'carriers', 'corrections', 'result'],
     },
   },
-  required: ['disputes', 'handRefunds', 'latePayments', 'compensations', 'received'],
+  required: ['disputes', 'handRefunds', 'latePayments', 'compensations', 'decidedTax', 'received'],
 } as const;
 
 const adminReturnKindSchema = {
@@ -597,10 +708,23 @@ const adminReturnKindSchema = {
       type: 'integer',
       description: 'Below 0 in a period whose failures of transfers gave back more than went.',
     },
-    revenue: { type: 'number', description: 'The money of the units that went back.' },
-    cost: { type: 'number', description: 'What the units that came back cost (their batches).' },
+    revenue: {
+      'x-money': 'shop',
+      type: 'number',
+      description: 'The money of the units that went back, without the tax of the sale.',
+    },
+    tax: {
+      'x-money': 'shop',
+      type: 'number',
+      description: 'The tax of the sale in it, apart from the revenue (the VAT report counts it).',
+    },
+    cost: {
+      'x-money': 'shop',
+      type: 'number',
+      description: 'What the units that came back cost (their batches).',
+    },
   },
-  required: ['units', 'revenue', 'cost'],
+  required: ['units', 'revenue', 'tax', 'cost'],
 } as const;
 
 const RETURN_KIND_NAMES = [
@@ -623,12 +747,17 @@ const adminNetSchema = {
     'is of the revenue, none without one.',
   properties: {
     units: { type: 'integer' },
-    revenue: { type: 'number' },
-    cost: { type: 'number' },
-    margin: { type: 'number' },
-    marginPercent: { type: ['number', 'null'] },
+    revenue: { 'x-money': 'shop', type: 'number', description: 'Without the tax of the sale.' },
+    tax: {
+      'x-money': 'shop',
+      type: 'number',
+      description: 'The tax of the sale in it, apart from the revenue (the VAT report counts it).',
+    },
+    cost: { 'x-money': 'shop', type: 'number' },
+    margin: { 'x-money': 'shop', type: 'number' },
+    marginPercent: { 'x-money': 'shop', type: ['number', 'null'] },
   },
-  required: ['units', 'revenue', 'cost', 'margin', 'marginPercent'],
+  required: ['units', 'revenue', 'tax', 'cost', 'margin', 'marginPercent'],
 } as const;
 
 const stockLineField = (description: string) => ({ ...adminUnitsValueSchema, description });
@@ -663,11 +792,24 @@ const adminAccountingSalesSchema = {
   properties: {
     orders: nonNegativeIntegerSchema,
     units: nonNegativeIntegerSchema,
-    revenue: { type: 'number', description: 'What the items were paid at.' },
-    cost: { type: 'number', description: 'What the batches they took cost.' },
-    margin: { type: 'number' },
+    revenue: {
+      'x-money': 'shop',
+      type: 'number',
+      description: 'What the items were paid at, without the tax of the sale.',
+    },
+    tax: {
+      'x-money': 'shop',
+      type: 'number',
+      description: 'The tax of the sale in it, apart from the revenue (the VAT report counts it).',
+    },
+    cost: { 'x-money': 'shop', type: 'number', description: 'What the batches they took cost.' },
+    margin: {
+      'x-money': 'shop',
+      type: 'number',
+      description: 'The revenue without the tax less the cost.',
+    },
   },
-  required: ['orders', 'units', 'revenue', 'cost', 'margin'],
+  required: ['orders', 'units', 'revenue', 'tax', 'cost', 'margin'],
 } as const;
 
 const adminAccountingResponseSchema = {
@@ -696,8 +838,14 @@ const adminAccountingResponseSchema = {
       properties: {
         orders: nonNegativeIntegerSchema,
         units: { type: 'integer' },
-        revenue: { type: 'number' },
-        cost: { type: 'number' },
+        revenue: { 'x-money': 'shop', type: 'number', description: 'Without the tax of the sale.' },
+        tax: {
+          'x-money': 'shop',
+          type: 'number',
+          description:
+            'The tax of the sale in it, apart from the revenue (the VAT report counts it).',
+        },
+        cost: { 'x-money': 'shop', type: 'number' },
         byKind: {
           type: 'object',
           additionalProperties: false,
@@ -707,7 +855,7 @@ const adminAccountingResponseSchema = {
           required: [...RETURN_KIND_NAMES],
         },
       },
-      required: ['orders', 'units', 'revenue', 'cost', 'byKind'],
+      required: ['orders', 'units', 'revenue', 'tax', 'cost', 'byKind'],
     },
     net: adminNetSchema,
     summary: moneySummarySchema,
@@ -717,7 +865,7 @@ const adminAccountingResponseSchema = {
       description: 'The batches taken in during the period, by where they came from.',
       properties: {
         units: nonNegativeIntegerSchema,
-        value: { type: 'number' },
+        value: { 'x-money': 'shop', type: 'number' },
         bySource: {
           type: 'object',
           additionalProperties: false,
@@ -739,7 +887,7 @@ const adminAccountingResponseSchema = {
         'back with a statement and went out of the stock at once.',
       properties: {
         units: nonNegativeIntegerSchema,
-        value: { type: 'number' },
+        value: { 'x-money': 'shop', type: 'number' },
         byReason: {
           type: 'object',
           additionalProperties: false,
@@ -905,7 +1053,7 @@ const adminReportTimelineQuerySchema = {
   },
 } as const;
 
-const moneyNumber = { type: 'number' } as const;
+const moneyNumber = { type: 'number', 'x-money': 'shop' } as const;
 
 const reportSalesSchema = {
   type: 'object',
@@ -915,12 +1063,17 @@ const reportSalesSchema = {
     'their costs; the percent of the margin is of the revenue.',
   properties: {
     units: { type: 'integer' },
-    revenue: moneyNumber,
+    revenue: { ...moneyNumber, description: 'Without the tax of the sale.' },
+    tax: { ...moneyNumber, description: 'The tax of the sale, apart from the revenue.' },
     cost: moneyNumber,
     margin: moneyNumber,
-    marginPercent: { type: ['number', 'null'], description: 'None without a revenue.' },
+    marginPercent: {
+      'x-money': 'shop',
+      type: ['number', 'null'],
+      description: 'None without a revenue.',
+    },
   },
-  required: ['units', 'revenue', 'cost', 'margin', 'marginPercent'],
+  required: ['units', 'revenue', 'tax', 'cost', 'margin', 'marginPercent'],
 } as const;
 
 const reportReturnsSchema = {
@@ -930,8 +1083,13 @@ const reportReturnsSchema = {
     'The items whose money was written in the period (a failure of a transfer gives it back, ' +
     'below 0): the money of the units, and what the units that came back cost, booked when the ' +
     'money and the goods are both back.',
-  properties: { units: { type: 'integer' }, revenue: moneyNumber, cost: moneyNumber },
-  required: ['units', 'revenue', 'cost'],
+  properties: {
+    units: { type: 'integer' },
+    revenue: { ...moneyNumber, description: 'Without the tax of the sale.' },
+    tax: { ...moneyNumber, description: 'The tax of the sale, apart from the revenue.' },
+    cost: moneyNumber,
+  },
+  required: ['units', 'revenue', 'tax', 'cost'],
 } as const;
 
 const reportAfterWriteOffsSchema = {
@@ -942,7 +1100,11 @@ const reportAfterWriteOffsSchema = {
     'percent is of the revenue of the net.',
   properties: {
     margin: moneyNumber,
-    marginPercent: { type: ['number', 'null'], description: 'None without a revenue.' },
+    marginPercent: {
+      'x-money': 'shop',
+      type: ['number', 'null'],
+      description: 'None without a revenue.',
+    },
   },
   required: ['margin', 'marginPercent'],
 } as const;
@@ -1162,6 +1324,8 @@ export const STOCK_MOVEMENT_KINDS = [
   'sale',
   'return',
   'returnWriteOff',
+  'returnUndo',
+  'batchCorrection',
 ] as const;
 export const STOCK_LIST_DEFAULT_LIMIT = 20;
 
@@ -1190,11 +1354,17 @@ const stockPageQueryFields = {
   },
 } as const;
 
+// who did a step of the stock; for an admin root has the id 0, its role is there
 const stockActorSchema = {
   type: ['object', 'null'],
   additionalProperties: false,
   properties: {
-    id: positiveIntegerSchema,
+    id: {
+      type: 'integer',
+      minimum: 0,
+      maximum: MAX_ID,
+      description: 'The account; 0 for an admin where it is root.',
+    },
     role: { type: 'string', enum: ['ADMIN', 'ROOT'] },
   },
   required: ['id', 'role'],
@@ -1248,6 +1418,46 @@ const adminStockBatchesQuerySchema = {
   },
 } as const;
 
+// root corrects a batch written wrong at its delivery
+const adminStockBatchParamsSchema = {
+  $id: 'adminStockBatchParamsSchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: { batchId: idPathParam('the batch') },
+  required: ['batchId'],
+} as const;
+
+const adminStockBatchCorrectBodySchema = {
+  $id: 'adminStockBatchCorrectBodySchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    unitCost: {
+      'x-money': 'shop',
+      type: 'number',
+      minimum: 0,
+      maximum: 99_999_999.99,
+      multipleOf: MONEY_STEP,
+      description:
+        'The right cost of a unit, in the money of the shop: only while no unit of the batch left it.',
+    },
+    expiresAt: {
+      type: ['string', 'null'],
+      format: 'date',
+      description: 'The right last good day (yyyy-mm-dd), past or not; null: the goods have none.',
+    },
+    note: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 500,
+      pattern: '\\S',
+      description: 'Why the batch is corrected: kept in the stock log and the admin log.',
+    },
+  },
+  required: ['note'],
+  anyOf: [{ required: ['unitCost'] }, { required: ['expiresAt'] }],
+} as const;
+
 const adminStockBatchesResponseSchema = {
   $id: 'adminStockBatchesResponseSchema',
   type: 'object',
@@ -1266,7 +1476,13 @@ const adminStockBatchesResponseSchema = {
           supplierBatchNumber: nullableText,
           product: stockProductSchema,
           variant: stockVariantSchema,
-          unitCost: nonNegativeNumberSchema,
+          unitCost: {
+            'x-money': 'shop',
+            type: ['number', 'null'],
+            minimum: 0,
+            description:
+              'What a unit cost the shop.' + ' Null for an admin without the right of the money.',
+          },
           quantity: positiveIntegerSchema,
           remaining: nonNegativeIntegerSchema,
           sold: {
@@ -1275,7 +1491,13 @@ const adminStockBatchesResponseSchema = {
               'The units of the paid orders less the units their statements of return brought back (a unit written off or lost on its way back counts as written off).',
           },
           writtenOff: nonNegativeIntegerSchema,
-          value: { ...nonNegativeNumberSchema, description: 'What is left at its cost.' },
+          value: {
+            'x-money': 'shop',
+            type: ['number', 'null'],
+            minimum: 0,
+            description:
+              'What is left at its cost.' + ' Null for an admin without the right of the money.',
+          },
           expiresAt: { type: ['string', 'null'], format: 'date' },
           expired: {
             type: 'boolean',
@@ -1380,7 +1602,13 @@ const adminStockMovementsResponseSchema = {
             type: 'integer',
             description: 'The change of the stock: units in above 0, units out below.',
           },
-          value: { type: 'number', description: 'The same at the cost of the batches.' },
+          value: {
+            'x-money': 'shop',
+            type: ['number', 'null'],
+            description:
+              'The same at the cost of the batches.' +
+              ' Null for an admin without the right of the money.',
+          },
           batches: {
             type: 'array',
             description: 'The batches, in the order the units were taken.',
@@ -1390,7 +1618,14 @@ const adminStockMovementsResponseSchema = {
               properties: {
                 batchId: positiveIntegerSchema,
                 quantity: positiveIntegerSchema,
-                unitCost: nonNegativeNumberSchema,
+                unitCost: {
+                  'x-money': 'shop',
+                  type: ['number', 'null'],
+                  minimum: 0,
+                  description:
+                    'What a unit of the batch cost.' +
+                    ' Null for an admin without the right of the money.',
+                },
               },
               required: ['batchId', 'quantity', 'unitCost'],
             },
@@ -1536,7 +1771,13 @@ const logTextFilter = (what: string) =>
 const logEnumFilter = (values: readonly string[], what: string) =>
   ({ type: 'string', enum: [...values], description: `Only the lines ${what}.` }) as const;
 const logBoundFilter = (what: string) =>
-  ({ type: 'number', minimum: -99_999_999.99, maximum: 99_999_999.99, description: what }) as const;
+  ({
+    type: 'number',
+    'x-money': 'shop',
+    minimum: -99_999_999.99,
+    maximum: 99_999_999.99,
+    description: what,
+  }) as const;
 // a change of the stock and the stock after it: whole units (int columns), in the bounds of the
 // other filters of the journals
 const logCountFilter = (what: string) =>
@@ -1626,7 +1867,7 @@ const groupsPageSchema = (
           required: ['count', ...Object.keys(sums)],
         },
       },
-      total: { type: 'integer', description: 'The groups of the filters.' },
+      total: { 'x-money': 'none', type: 'integer', description: 'The groups of the filters.' },
       limit: { type: 'integer' },
       offset: { type: 'integer' },
     },
@@ -1653,7 +1894,7 @@ const journalPageSchema = (id: string, properties: Record<string, unknown>, what
         },
       },
       limit: { type: 'integer' },
-      total: { type: 'integer', description: 'The lines of the filters.' },
+      total: { 'x-money': 'none', type: 'integer', description: 'The lines of the filters.' },
       nextCursor: { type: ['string', 'null'] },
     },
     required: ['items', 'limit', 'total', 'nextCursor'],
@@ -1669,6 +1910,7 @@ const AUDIT_ACTIONS = [
   'PRODUCT_SALE',
   'STOCK_DELIVERY',
   'STOCK_WRITE_OFF',
+  'STOCK_BATCH_CORRECT',
   'ORDER_STATUS_CHANGE',
   'ORDER_SHIPMENT_CHANGE',
   'ORDER_DELIVERY_CHANGE',
@@ -1870,10 +2112,22 @@ const adminPriceLogQuerySchema = {
       enum: ['fixed', 'percent'],
       description: 'Only the changes given this way: by an amount of money or by a percent.',
     },
-    oldPriceFrom: logBoundFilter('Only the lines whose price before is at least this.'),
-    oldPriceTo: logBoundFilter('Only the lines whose price before is at most this.'),
-    newPriceFrom: logBoundFilter('Only the lines whose new price is at least this.'),
-    newPriceTo: logBoundFilter('Only the lines whose new price is at most this.'),
+    oldPriceFrom: {
+      ...logBoundFilter('Only the lines whose price before is at least this.'),
+      'x-money': 'buyer',
+    },
+    oldPriceTo: {
+      ...logBoundFilter('Only the lines whose price before is at most this.'),
+      'x-money': 'buyer',
+    },
+    newPriceFrom: {
+      ...logBoundFilter('Only the lines whose new price is at least this.'),
+      'x-money': 'buyer',
+    },
+    newPriceTo: {
+      ...logBoundFilter('Only the lines whose new price is at most this.'),
+      'x-money': 'buyer',
+    },
     endsFrom: logTimeFilter('Only the sales that end at this time or later.'),
     endsTo: logTimeFilter('Only the sales that end before this time.'),
     ...journalQueryFields(PRICE_LOG_SORTS, PRICE_LOG_COLUMNS, PRICE_LOG_EVENTS),
@@ -1911,10 +2165,11 @@ const adminPriceLogResponseSchema = journalPageSchema(
       PRICE_LOG_EVENTS,
       'What made the line: a price of one variant, of many, of a selection, the start of a sale, its end.',
     ),
-    oldPrice: { type: 'number' },
-    newPrice: { type: 'number' },
+    oldPrice: { 'x-money': 'buyer', type: 'number' },
+    newPrice: { 'x-money': 'buyer', type: 'number' },
     mode: { type: 'string', enum: ['fixed', 'percent'], description: 'How the change was given.' },
     value: {
+      'x-money': 'buyer',
       type: 'number',
       description: 'The size of the change in that mode, negative for a price that goes down.',
     },
@@ -2066,7 +2321,7 @@ const adminStockLogPageSchema = journalPageSchema(
       type: ['integer', 'null'],
       description:
         'The row of the statement of return the units came back with (stock.return, ' +
-        'stock.return_write_off); the statement is in the card of the order.',
+        'stock.return_write_off, stock.return_undo); the statement is in the card of the order.',
     },
     ip: logIpSchema,
     userAgent: logUserAgentSchema,
@@ -2232,6 +2487,9 @@ const MONEY_LOG_COLUMNS = [
   'note',
   'happenedAt',
   'moneyUse',
+  'fee',
+  'feeCurrency',
+  'feeAt',
   'ip',
   'userAgent',
   'meta',
@@ -2297,6 +2555,12 @@ const adminMoneyLogQuerySchema = {
       type: 'boolean',
       description: 'Only the refunds made in the dashboard of the provider (true) or not.',
     },
+    feeForeign: {
+      type: 'boolean',
+      description:
+        'Only the lines whose fee came in another currency than the money of the shop (true), ' +
+        'or the others.',
+    },
     failure: logEnumFilter(MONEY_FAILURES, 'of a failure of this reason'),
     method: logEnumFilter(MONEY_METHODS, 'of money that moved outside the app this way'),
     moneyUse: logEnumFilter(
@@ -2312,6 +2576,8 @@ const adminMoneyLogQuerySchema = {
     happenedTo: logTimeFilter(
       'Only the money that really moved before this time (outside the app).',
     ),
+    feeFrom: logTimeFilter('Only the lines whose fee was written at this time or later.'),
+    feeTo: logTimeFilter('Only the lines whose fee was written before this time.'),
     ...logRequestFilters,
     ...journalQueryFields(MONEY_LOG_SORTS, MONEY_LOG_COLUMNS, MONEY_LOG_EVENTS),
   },
@@ -2366,6 +2632,7 @@ const adminMoneyLogPageSchema = journalPageSchema(
         'by hand or of the bank already gave the buyer, above 0), whole (a movement without parts).',
     },
     amount: {
+      'x-money': 'shop',
       type: 'number',
       description: 'The sum, to the cent: above 0 to the shop, below 0 from it, never 0.',
     },
@@ -2434,6 +2701,21 @@ const adminMoneyLogPageSchema = journalPageSchema(
     happenedAt: nullableDateTime(
       'The day money outside the app really moved, as the person wrote it; only shown.',
     ),
+    fee: {
+      'x-money': 'shop',
+      type: ['number', 'null'],
+      description:
+        'What the provider of the payments kept on the line (a payment, a late payment, a refund, ' +
+        'a dispute taken), below 0 what it gave back (a dispute won); none until the provider ' +
+        'settled it, and for the lines that have no fee.',
+    },
+    feeCurrency: {
+      type: ['string', 'null'],
+      description:
+        'The currency of the fee when it is not the one of the shop (no money of the reports: the ' +
+        'alert payment_fees_foreign); null for the money of the shop.',
+    },
+    feeAt: nullableDateTime('When the fee was written: the period the reports count it in.'),
     moneyUse: nullableEnum(
       MONEY_USES,
       'What root or the system decided money given back by hand or taken by a bank for a lost ' +
@@ -2499,6 +2781,7 @@ const adminSystemLogQuerySchema = {
     entityType: {
       type: 'string',
       enum: [
+        'user',
         'order',
         'payment',
         'tax_document',
@@ -2506,9 +2789,11 @@ const adminSystemLogQuerySchema = {
         'newsletter_subscriber',
         'task',
         'chat',
+        'shop_settings',
         'other',
       ],
-      description: 'Only the lines about this kind of thing.',
+      description:
+        'Only the lines about this kind of thing (user: a mail to an account that nothing sends any more).',
     },
     entityId: { ...positiveIntegerSchema, description: 'Only the lines about this thing.' },
     outcome: {
@@ -2604,7 +2889,10 @@ const adminMoneyLogResponseSchema = {
       items: {
         type: 'object',
         additionalProperties: false,
-        properties: { currency: { type: ['string', 'null'] }, amount: { type: 'number' } },
+        properties: {
+          currency: { type: ['string', 'null'] },
+          amount: { type: 'number', 'x-money': 'shop' },
+        },
         required: ['currency', 'amount'],
       },
     },
@@ -2774,6 +3062,12 @@ const adminMoneyLogGroupsQuerySchema = {
       type: 'boolean',
       description: 'Only the refunds made in the dashboard of the provider (true) or not.',
     },
+    feeForeign: {
+      type: 'boolean',
+      description:
+        'Only the lines whose fee came in another currency than the money of the shop (true), ' +
+        'or the others.',
+    },
     failure: logEnumFilter(MONEY_FAILURES, 'of a failure of this reason'),
     method: logEnumFilter(MONEY_METHODS, 'of money that moved outside the app this way'),
     moneyUse: logEnumFilter(
@@ -2789,6 +3083,8 @@ const adminMoneyLogGroupsQuerySchema = {
     happenedTo: logTimeFilter(
       'Only the money that really moved before this time (outside the app).',
     ),
+    feeFrom: logTimeFilter('Only the lines whose fee was written at this time or later.'),
+    feeTo: logTimeFilter('Only the lines whose fee was written before this time.'),
     ...logRequestFilters,
     ...groupsQueryFields(MONEY_GROUP_KEYS, ['amount']),
   },
@@ -2818,6 +3114,7 @@ const adminMoneyLogGroupsResponseSchema = groupsPageSchema(
   },
   {
     amount: {
+      'x-money': 'shop',
       type: 'number',
       description: 'The sum of the group with its sign (above 0 came in).',
     },
@@ -2864,7 +3161,9 @@ const adminAccountLogResponseSchema = journalPageSchema(
   'adminAccountLogResponseSchema',
   {
     id: { type: 'integer' },
-    createdAt: dateTimeSchema,
+    createdAt: nullableDateTime(
+      'When; null for an admin on a line of root (when root logs in is not told).',
+    ),
     userId: {
       type: ['integer', 'null'],
       description: 'The account; none for the count of the failed logins on unknown emails.',
@@ -3012,6 +3311,7 @@ const ALERT_KINDS = [
   'paid_orders_waiting',
   'shipped_orders_waiting',
   'pickup_not_collected',
+  'pickup_refusal_soon',
   'shipped_without_cost',
   'shipped_without_tracking',
   'parcels_not_collected',
@@ -3019,6 +3319,7 @@ const ALERT_KINDS = [
   'parcels_coming_back',
   'parcels_lost',
   'parcels_ahead_of_order',
+  'parcels_problem',
   'out_of_stock',
   'low_stock',
   'products_without_shipping_data',
@@ -3027,6 +3328,8 @@ const ALERT_KINDS = [
   'expiring_batches',
   'expired_batches',
   'chats_waiting',
+  'buyer_mails_bounced',
+  'shop_mails_bouncing',
   'late_refunds',
   'late_refunds_in_transit',
   'late_refunds_failed',
@@ -3047,7 +3350,10 @@ const ALERT_KINDS = [
   'returns_money_late',
   'returns_goods_late',
   'returns_money_short',
+  'returns_money_to_send',
   'worker_stalled',
+  'automation_failed',
+  'payment_fees_foreign',
   'delivery_provider_down',
   'shop_settings_incomplete',
   'shop_locale_missing',
@@ -3070,9 +3376,25 @@ const ALERT_KINDS = [
   'tax_threshold_passed',
   'tax_threshold_dropped',
   'tax_sales_stopped',
+  'tax_vat_change_pending',
   'tax_parcel_limit_refusals',
   'tax_rate_soon',
   'tax_threshold_period_ended',
+] as const;
+
+// the groups of the kinds (alertKinds.helper.ts, ALERT_GROUPS)
+const ALERT_GROUPS = [
+  'orders',
+  'delivery',
+  'stock',
+  'catalog',
+  'chats',
+  'returns',
+  'money',
+  'payments',
+  'newsletters',
+  'tax',
+  'system',
 ] as const;
 
 const ALERT_THRESHOLD_UNITS = [
@@ -3084,6 +3406,7 @@ const ALERT_THRESHOLD_UNITS = [
   'percent',
   'permille',
   'refusals',
+  'mails',
 ] as const;
 
 const adminAlertsQuerySchema = {
@@ -3104,6 +3427,19 @@ const adminAlertsQuerySchema = {
         'Only these kinds, through commas (a page that shows one alert counts only it); a kind ' +
         'outside the zone of the actor is left out. Every kind of the zone unless given.',
     },
+    group: {
+      type: 'string',
+      pattern: `^(${ALERT_GROUPS.join('|')})(,(${ALERT_GROUPS.join('|')}))*$`,
+      description:
+        'Only the kinds of these groups, through commas (with kinds: the kinds named that are of ' +
+        'them). `money` is the list of the decisions about money: what waits for an action or a ' +
+        'decision of root or of an admin with the right of the money (a send without its cost, a ' +
+        'refund that failed, a dispute to answer, the money of a bank or of a statement to decide ' +
+        'on, a refund made by hand to explain, an order held for root, a receipt refused), each ' +
+        'kind as soon as there is a case; an admin without the right gets only the kinds of every ' +
+        'admin in it. Every group unless given.',
+      examples: ['money', 'money,returns'],
+    },
   },
 } as const;
 
@@ -3120,11 +3456,22 @@ const adminAlertsResponseSchema = {
         additionalProperties: false,
         properties: {
           kind: { type: 'string', enum: ALERT_KINDS },
+          group: {
+            type: 'string',
+            enum: ALERT_GROUPS,
+            description:
+              'The part of the work the kind is of (the filter group); money: what waits for root ' +
+              'or an admin with the right of the money.',
+          },
           subscribed: { type: 'boolean', description: 'Whether the actor follows the kind.' },
           count: {
-            type: 'integer',
+            type: ['integer', 'null'],
             minimum: 0,
-            description: 'The cases that wait, without the ones the actor put aside.',
+            description:
+              'The cases that wait, without the ones the actor put aside. Null when the state is ' +
+              'not known: a kind counted from what Redis keeps (worker_stalled, automation_failed, ' +
+              'tax_parcel_limit_refusals, newsletter_sending_halted, ' +
+              'delivery_provider_down) while Redis does not answer.',
           },
           dismissed: {
             type: 'integer',
@@ -3186,6 +3533,7 @@ const adminAlertsResponseSchema = {
         },
         required: [
           'kind',
+          'group',
           'subscribed',
           'count',
           'dismissed',
@@ -3198,7 +3546,12 @@ const adminAlertsResponseSchema = {
         ],
       },
     },
-    total: { type: 'integer', minimum: 0, description: 'The counts of every alert together.' },
+    total: {
+      'x-money': 'none',
+      type: 'integer',
+      minimum: 0,
+      description: 'The counts of every alert together.',
+    },
     dismissalsAvailable: {
       type: 'boolean',
       description:
@@ -3224,6 +3577,7 @@ const adminAlertSubscriptionSchema = {
           additionalProperties: false,
           properties: {
             value: {
+              'x-money': 'none',
               type: ['integer', 'null'],
               description:
                 'The number the actor wrote; null: not written, the kind counts nothing for the ' +
@@ -3238,7 +3592,7 @@ const adminAlertSubscriptionSchema = {
                   type: 'object',
                   additionalProperties: false,
                   properties: {
-                    value: { type: ['integer', 'null'] },
+                    value: { 'x-money': 'none', type: ['integer', 'null'] },
                     min: { type: 'integer' },
                     max: { type: 'integer' },
                     unit: { type: 'string', enum: ALERT_THRESHOLD_UNITS },
@@ -3258,8 +3612,16 @@ const adminAlertSubscriptionSchema = {
       ],
       description: 'null for a kind without a threshold.',
     },
+    mail: {
+      type: 'string',
+      enum: ['none', 'now', 'digest'],
+      description:
+        'The mails of the kind: none; now, a mail as soon as new cases come (the worker looks ' +
+        'every minute; at most one an hour for the kind, telling the new cases since the last); digest, one mail with every kind of the actor that has new cases, at most ' +
+        'once in digestHours. none unless chosen.',
+    },
   },
-  required: ['kind', 'subscribed', 'threshold'],
+  required: ['kind', 'subscribed', 'threshold', 'mail'],
 } as const;
 
 const adminAlertSubscriptionsResponseSchema = {
@@ -3268,8 +3630,45 @@ const adminAlertSubscriptionsResponseSchema = {
   additionalProperties: false,
   properties: {
     items: { type: 'array', items: { $ref: 'adminAlertSubscriptionSchema#' } },
+    digestHours: {
+      type: 'integer',
+      minimum: 1,
+      maximum: 168,
+      description: 'The digest of the alerts goes at most once in these hours (24 unless set).',
+    },
   },
-  required: ['items'],
+  required: ['items', 'digestHours'],
+} as const;
+
+// PUT /api/admin/alerts/subscriptions/:kind/mail
+const adminAlertMailBodySchema = {
+  $id: 'adminAlertMailBodySchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    mail: {
+      type: 'string',
+      enum: ['none', 'now', 'digest'],
+      description: 'none: no mail; now: a mail as soon as new cases come; digest: in the digest.',
+    },
+  },
+  required: ['mail'],
+} as const;
+
+// PUT /api/admin/alerts/digest, and its answer
+const adminAlertDigestSchema = {
+  $id: 'adminAlertDigestSchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    hours: {
+      type: 'integer',
+      minimum: 1,
+      maximum: 168,
+      description: 'The digest of the alerts goes at most once in these hours, from 1 to a week.',
+    },
+  },
+  required: ['hours'],
 } as const;
 
 const adminAlertKindParamsSchema = {
@@ -3294,6 +3693,7 @@ const adminAlertThresholdBodySchema = {
   additionalProperties: false,
   properties: {
     value: {
+      'x-money': 'none',
       type: 'integer',
       minimum: 1,
       maximum: 100_000,
@@ -3406,6 +3806,8 @@ export const adminDtoSchemas = [
   adminReportCategoriesResponseSchema,
   adminReportTimelineResponseSchema,
   adminStockBatchesQuerySchema,
+  adminStockBatchParamsSchema,
+  adminStockBatchCorrectBodySchema,
   adminStockBatchesResponseSchema,
   adminStockMovementsQuerySchema,
   adminStockMovementsResponseSchema,
@@ -3436,6 +3838,8 @@ export const adminDtoSchemas = [
   adminAlertsResponseSchema,
   adminAlertSubscriptionSchema,
   adminAlertSubscriptionsResponseSchema,
+  adminAlertMailBodySchema,
+  adminAlertDigestSchema,
   adminAlertKindParamsSchema,
   adminAlertThresholdBodySchema,
   adminAlertSeenSchema,

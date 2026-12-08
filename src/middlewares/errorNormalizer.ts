@@ -5,6 +5,7 @@ import { maskUrlSecrets } from '@helpers/maskUrlSecrets.js';
 import { readActorRole } from '@db/actorRole.helper.js';
 import { getPgCode } from '@db/client.js';
 import { textsRefusalOf } from '@helpers/texts.js';
+import { orderCheckRefusalOf } from '@helpers/orderCheckRefusal.js';
 
 // the swagger contract: message is the standard http phrase of the status, for every error;
 // a status without a phrase gets the one of its class
@@ -100,7 +101,17 @@ export default function errorNormalizer(app: FastifyInstance) {
     // (src/helpers/texts.ts); the cause of an error of ours is asked too
     const textsRefusal =
       textsRefusalOf(raised) ?? (isAppError(raised) ? textsRefusalOf(raised.cause) : null);
+    // a check of the database an order service gave no code of its own (src/helpers/orderCheckRefusal.ts):
+    // the page gets a conflict, the log a warning that names the check
+    const checkRefusal = textsRefusal ? null : orderCheckRefusalOf(raised, req);
+    if (checkRefusal) {
+      req.log.warn(
+        { check: checkRefusal.details, url: maskUrlSecrets(req.url) },
+        'a check of the database refused an order request without a code of its own',
+      );
+    }
     const error = (textsRefusal ??
+      checkRefusal ??
       (await staleRoleRefusal(raised, req)) ??
       raised) as FastifyError;
 

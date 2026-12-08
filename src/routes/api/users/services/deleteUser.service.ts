@@ -20,6 +20,7 @@ import type { MessageResponseDto } from 'types/common.js';
 export async function deleteUserById({
   actorId,
   userId,
+  deleteReviews,
   log,
 }: DeleteUserByIdDto): Promise<MessageResponseDto> {
   // normalize ids
@@ -33,7 +34,13 @@ export async function deleteUserById({
   if (targetId === rootId) throw new ConflictError('ROOT_CANNOT_DELETE_SELF');
 
   // a root deletes without asking about the orders: the admin tells the person
-  await deleteAccount({ userId: targetId, systemActorId: rootId, confirmOpenOrders: true, log });
+  await deleteAccount({
+    userId: targetId,
+    systemActorId: rootId,
+    confirmOpenOrders: true,
+    deleteReviews: deleteReviews === true,
+    log,
+  });
 
   return { message: 'user deleted' };
 }
@@ -88,6 +95,7 @@ export async function deleteMe({
   userId,
   password,
   confirmOpenOrders,
+  deleteReviews,
   sessionId,
   log,
 }: DeleteMeDto): Promise<void> {
@@ -134,6 +142,7 @@ export async function deleteMe({
     userId: id,
     systemActorId: id,
     confirmOpenOrders: confirmOpenOrders === true,
+    deleteReviews: deleteReviews === true,
     log,
   });
 }

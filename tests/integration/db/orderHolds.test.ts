@@ -4,7 +4,12 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { prisma } from '@db/client.js';
 
 import { inRolledBackTx, type Actor, type DbSession } from '../../helpers/db.js';
-import { PICKUP, paidOrderOf, type DeliveryRule } from '../../helpers/dbOrders.js';
+import {
+  CARRIER_DELIVERY,
+  PICKUP,
+  paidOrderOf,
+  type DeliveryRule,
+} from '../../helpers/dbOrders.js';
 import {
   DECIDE,
   DECIDE_USE,
@@ -98,7 +103,7 @@ let product: TestProduct;
 
 beforeAll(async () => {
   buyer = await createUser();
-  admin = await createUser({ role: 'ADMIN' });
+  admin = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
   product = await createProduct({ price: 10, stock: 300 });
 });
@@ -462,14 +467,89 @@ describe('an early warning of fraud', () => {
 });
 
 describe('an order that a function holds', () => {
-  it('is not shipped while the provider reviews its payment, and is shipped once the review is over', async () => {
+  // nothing goes to the buyer by the staff while something holds the order (item 1 of the last
+  // round of the logic): an admin and root record no send by hand, make no parcel of the provider
+  // and take none to sent by hand (ORDER_ON_HOLD); the event of the carrier is a fact: it moves the
+  // parcel and leaves the order paid (the alert parcels_ahead_of_order), and the order follows the
+  // parcel once the review is over (follow_order_parcels)
+  it('takes no parcel to the buyer by the staff while the provider reviews its payment, only the event of the carrier', async () => {
     const result = await inRolledBackTx(async (db) => {
       const order = await paidOrder(db);
+      const carrierId = await paidOrderOf(
+        db,
+        buyer.id,
+        admin.id,
+        [[product.variantId, 2]],
+        DELIVERY,
+        CARRIER_DELIVERY,
+      );
+      const parcel = `insert into cartlify.order_shipments
+          ("orderId", carrier, "trackingNumber", "providerParcelId", "labelUrl", state, "shippedAt")
+        values ($1, 'MockExpress', $2, $2, 'https://cdn.example.com/labels/1.pdf', 'created', null)
+        returning id`;
+      const made = await call<{ id: number }>(db, asRoot(), parcel, carrierId, `H${carrierId}`);
       await answerOf(db, SYSTEM, REVIEW, order.paymentId, 'prv_six');
-      const held = await stepOf(db, admin.id, order.orderId, 'shipped');
-      await answerOf(db, SYSTEM, RELEASE, order.paymentId, 'prv_six');
-      const free = await stepOf(db, admin.id, order.orderId, 'shipped');
-      return { held, free, row: await orderOf(db, admin.id, order.orderId) };
+      await answerOf(db, SYSTEM, REVIEW, `pi_db_${carrierId}`, 'prv_seven');
+
+      const sent = await stepOf(db, admin.id, order.orderId, 'shipped');
+      const rootSend = await call(
+        db,
+        asRoot(),
+        `insert into cartlify.order_shipments ("orderId", "shippedAt")
+         values ($1, date_trunc('milliseconds', now() at time zone 'UTC')) returning id`,
+        order.orderId,
+      );
+      const another = await call(db, asRoot(), parcel, carrierId, `I${carrierId}`);
+      const take = `update cartlify.order_shipments
+        set state = 'sent', "shippedAt" = date_trunc('milliseconds', now() at time zone 'UTC')
+        where id = $1 returning id`;
+      const id = made.ok ? made.rows[0]!.id : 0;
+      const byAdmin = await call(db, { role: 'ADMIN', userId: admin.id }, take, id);
+      const byRoot = await call(db, asRoot(), take, id);
+      const byCarrier = await call(db, SYSTEM, take, id);
+      const held = await orderOf(db, admin.id, carrierId);
+      await answerOf(db, SYSTEM, RELEASE, `pi_db_${carrierId}`, 'prv_seven');
+      return {
+        made,
+        sent,
+        rootSend,
+        another,
+        byAdmin,
+        byRoot,
+        byCarrier,
+        held,
+        manual: await orderOf(db, admin.id, order.orderId),
+        row: await orderOf(db, admin.id, carrierId),
+      };
+    });
+
+    expect(result.made.ok ? 'ok' : result.made.message).toBe('ok');
+    for (const step of [result.sent, result.rootSend, result.another, result.byAdmin]) {
+      expect(step).toMatchObject(refused('ORDER_ON_HOLD'));
+    }
+    expect(result.byRoot).toMatchObject(refused('ORDER_ON_HOLD'));
+    expect(result.byCarrier.ok).toBe(true);
+    expect(result.held.status).toBe('paid');
+    expect(result.manual.status).toBe('paid');
+    expect(result.row.status).toBe('shipped');
+  });
+
+  it('is not made ready while the provider reviews the payment of a pickup, and is once the review is over', async () => {
+    const result = await inRolledBackTx(async (db) => {
+      const orderId = await paidOrderOf(
+        db,
+        buyer.id,
+        admin.id,
+        [[product.variantId, 2]],
+        {},
+        PICKUP,
+      );
+      const paymentId = `pi_db_${orderId}`;
+      await answerOf(db, SYSTEM, REVIEW, paymentId, 'prv_seven');
+      const held = await stepOf(db, admin.id, orderId, 'shipped');
+      await answerOf(db, SYSTEM, RELEASE, paymentId, 'prv_seven');
+      const free = await stepOf(db, admin.id, orderId, 'shipped');
+      return { held, free, row: await orderOf(db, admin.id, orderId) };
     });
 
     expect(result.held).toMatchObject(refused('ORDER_ON_HOLD'));
@@ -495,12 +575,13 @@ describe('an order that a function holds', () => {
     expect(reasonsOf(result.after)).toEqual([['hand_refund', result.waiting.id]]);
   });
 
-  // what came while the order was on its way holds nothing (a sent order is not held back); the admin
-  // takes the send back, and the order is held again as it would have been had it waited: an open
-  // dispute of the payment, a refund made by hand root has not decided on
-  it('is held again when the send is taken back while a dispute is open or a refund made by hand waits', async () => {
+  // what came while a pickup was ready holds nothing (a sent order is not held back); the admin takes
+  // it back to paid, and the order is held again as it would have been had it waited: an open dispute
+  // of the payment, a refund made by hand root has not decided on (an order sent by parcels never goes
+  // back to paid: it follows them)
+  it('is held again when a ready pickup is taken back while a dispute is open or a refund made by hand waits', async () => {
     const result = await inRolledBackTx(async (db) => {
-      const order = await sentOrder(db, 'shipped');
+      const order = await readyPickup(db);
       const disputeId = newDisputeId();
       const dispute = await synced(db, {
         providerDisputeId: disputeId,
@@ -531,11 +612,11 @@ describe('an order that a function holds', () => {
     ]);
   });
 
-  // the bank decided the dispute for the buyer while the order was on its way: the send taken back,
-  // the order is one not sent that lost its dispute, held until the system cancels it
-  it('is held again when the send is taken back after a dispute was lost while it was sent', async () => {
+  // the bank decided the dispute for the buyer while the pickup was ready: taken back, the order is
+  // one not sent that lost its dispute, held until the system cancels it
+  it('is held again when a ready pickup is taken back after a dispute was lost while it was ready', async () => {
     const result = await inRolledBackTx(async (db) => {
-      const order = await sentOrder(db, 'shipped');
+      const order = await readyPickup(db);
       const dispute = await synced(db, {
         providerDisputeId: newDisputeId(),
         paymentId: order.paymentId,
@@ -560,11 +641,11 @@ describe('an order that a function holds', () => {
     expect(result.holds).toEqual([['dispute', result.disputeRowId]]);
   });
 
-  // a warning of fraud that came while the order was on its way left only its mark; the send taken
-  // back, root decides on it as on a warning of an order that waits
-  it('is held again for a warning of fraud that came while it was sent', async () => {
+  // a warning of fraud that came while the pickup was ready left only its mark; taken back, root
+  // decides on it as on a warning of an order that waits
+  it('is held again for a warning of fraud that came while it was ready', async () => {
     const result = await inRolledBackTx(async (db) => {
-      const order = await sentOrder(db, 'shipped');
+      const order = await readyPickup(db);
       await answerOf(db, SYSTEM, WARNING, order.paymentId, `issfr_${randomUUID()}`);
       const whileSent = await holdsOf(db, admin.id, order.orderId);
       const back = await stepOf(db, admin.id, order.orderId, 'paid');
@@ -586,7 +667,7 @@ describe('an order that a function holds', () => {
   // the provider tells the same warning again (updated) after the step back and the decision of root
   it('holds nothing and mails nothing for a warning that came while it was sent, told again after root decided on it', async () => {
     const result = await inRolledBackTx(async (db) => {
-      const order = await sentOrder(db, 'shipped');
+      const order = await readyPickup(db);
       const warning = `issfr_${randomUUID()}`;
       await answerOf(db, SYSTEM, WARNING, order.paymentId, warning);
       await stepOf(db, admin.id, order.orderId, 'paid');
@@ -608,7 +689,7 @@ describe('an order that a function holds', () => {
 
   it('is not held again after the next step back for a warning root decided on', async () => {
     const result = await inRolledBackTx(async (db) => {
-      const order = await sentOrder(db, 'shipped');
+      const order = await readyPickup(db);
       await answerOf(db, SYSTEM, WARNING, order.paymentId, `issfr_${randomUUID()}`);
       await stepOf(db, admin.id, order.orderId, 'paid');
       await answerOf(db, asRoot(), DECIDE, order.orderId, 'fraud_warning', 'ship', NOTE);

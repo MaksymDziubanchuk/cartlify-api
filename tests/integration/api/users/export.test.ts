@@ -1,11 +1,11 @@
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
+import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
 
 import env from '@config/env.js';
 
 import { accessCookie, signIn } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
-import { getCsrf, type Csrf } from '../../../helpers/csrf.js';
+import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { asAdmin } from '../../../helpers/db.js';
 import {
   closeSessions,
@@ -21,6 +21,9 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { addShipment, placeOrder, placeOrderOf } from '../../../helpers/orders.js';
+import { takeLogs } from '../../../helpers/logs.js';
+import { usersServices } from '@routes/api/users/users.services.js';
+import { InternalError } from '@utils/errors.js';
 
 // GET /api/users/me/export: everything the shop keeps of the person, read with the rights of the
 // person, as one file; once an hour
@@ -256,9 +259,9 @@ describe('GET /api/users/me/export', () => {
     const user = await newUser();
     const product = await createProduct({ stock: 5 });
     products.push(product);
-    const orderId = await placeOrder(app, csrf, user, product, 'shipped');
+    const orderId = await placeOrder(app, csrf, user, product, 'paid');
     await addShipment(orderId, { carrier: 'DHL', trackingNumber: 'JD0146', cost: 7.35 });
-    await addShipment(orderId, { carrier: 'UPS', cost: 9.1, rolledBack: true });
+    await addShipment(orderId, { carrier: 'UPS', cost: 9.1 });
 
     const res = await exportOf(accessCookie(user));
 
@@ -268,14 +271,12 @@ describe('GET /api/users/me/export', () => {
         trackingNumber: 'JD0146',
         trackingUrl: null,
         shippedAt: expect.any(String),
-        rolledBackAt: null,
       },
       {
         carrier: 'UPS',
         trackingNumber: null,
         trackingUrl: null,
         shippedAt: expect.any(String),
-        rolledBackAt: expect.any(String),
       },
     ]);
     // what a send cost the shop is no data of the person: no key of it, whatever the amounts are
@@ -314,6 +315,29 @@ describe('GET /api/users/me/export', () => {
     }
   });
 
+  // a file that failed gave the person nothing: only a file given counts to the hour, the person
+  // asks again at once
+  it('lets the person ask again at once after a file that failed', async () => {
+    const user = await newUser();
+    const scale = env.REQUEST_LIMITS_SCALE;
+    env.REQUEST_LIMITS_SCALE = 1;
+    const failing = jest
+      .spyOn(usersServices, 'exportPerson')
+      .mockRejectedValueOnce(new InternalError({ reason: 'USERS_EXPORT_TEST_FAILURE' }));
+
+    try {
+      const failed = await exportOf(accessCookie(user));
+      expect(failed.statusCode).toBe(500);
+      expect(takeLogs({ reason: 'USERS_EXPORT_TEST_FAILURE' })).toHaveLength(1);
+
+      const again = await exportOf(accessCookie(user));
+      expect(again.statusCode).toBe(200);
+    } finally {
+      failing.mockRestore();
+      env.REQUEST_LIMITS_SCALE = scale;
+    }
+  });
+
   // the staff are people with data of their own too: the same file, with their role
   it.each(['ADMIN', 'ROOT'] as const)('gives an account of %s its own data', async (role) => {
     const person = await newUser({ role, name: 'Staff Person' });
@@ -322,6 +346,35 @@ describe('GET /api/users/me/export', () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.json().profile).toMatchObject({ email: person.email, name: 'Staff Person', role });
+  });
+
+  // decision 15 of the second check: what root wrote about the person when blocking the account is
+  // data about the person
+  it('gives a blocked person the reason and the note of the block', async () => {
+    const person = await newUser();
+    const root = await newUser({ role: 'ROOT' });
+    const blocked = await app.inject({
+      method: 'PUT',
+      url: `/api/users/${person.id}/block`,
+      headers: withCsrf(csrf, accessCookie(root)),
+      payload: { reason: 'return_abuse', note: 'Sends back used goods.' },
+    });
+    expect(blocked.statusCode).toBe(200);
+
+    const own = await exportOf(accessCookie(person));
+    const free = await exportOf(accessCookie(await newUser()));
+
+    expect(own.statusCode).toBe(200);
+    expect(own.json().profile).toMatchObject({
+      blockedAt: expect.any(String),
+      blockReason: 'return_abuse',
+      blockNote: 'Sends back used goods.',
+    });
+    expect(free.json().profile).toMatchObject({
+      blockedAt: null,
+      blockReason: null,
+      blockNote: null,
+    });
   });
 
   it('refuses a guest', async () => {

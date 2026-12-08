@@ -92,6 +92,23 @@ describe('stripeProvider', () => {
     });
   });
 
+  // the smallest charge of stripe is its own for each currency (docs of Stripe, the minimum and
+  // maximum charge amounts): a total between 0.50 and it would be confirmed and never paid
+  it.each([
+    ['pln', 2],
+    ['czk', 15],
+    ['huf', 175],
+    ['gbp', 0.3],
+    ['jpy', 50],
+    ['usd', 0.5],
+  ])('takes the smallest total of stripe for the currency %s: %p', async (currency, minimum) => {
+    const other = await importWithEnv<ProviderModule>(
+      '@providers/payments/stripe/stripe.provider.js',
+      { ...CONFIG, SHOP_CURRENCY: currency },
+    );
+    expect(other.stripeProvider.minimumTotal).toBe(minimum);
+  });
+
   it('gives its own routes and the schemas they refer to', async () => {
     expect(typeof (await module.stripeProvider.routes()).default).toBe('function');
     expect(module.stripeProvider.schemas.map((schema) => schema.$id)).toEqual([
@@ -449,6 +466,56 @@ describe('stripeProvider', () => {
         refundId: null,
         status: 'pending',
         bankReference: null,
+      });
+    });
+  });
+
+  // a key that was revoked or lacks the right is no answer either (the money may still go once the
+  // key is fixed), but it is no failure of the network: the answer says so, for the log to shout
+  describe('refundPayment with a key stripe refuses', () => {
+    const args = { orderId: 12, paymentId: 'pi_test_1', amount: '12.50', key: 'refund:abc' };
+
+    it.each([
+      ['a key stripe does not know', 'StripeAuthenticationError'],
+      ['a key without the right', 'StripePermissionError'],
+    ])('keeps the refund pending and says the key was refused: %s', async (_what, type) => {
+      jest
+        .spyOn(stripe.refunds, 'create')
+        .mockRejectedValue(Object.assign(new Error('Invalid API Key provided'), { type }) as never);
+
+      expect(await module.stripeProvider.refundPayment(args)).toEqual({
+        refundId: null,
+        status: 'pending',
+        bankReference: null,
+        keyRefused: true,
+      });
+    });
+  });
+
+  // a revoked key is refused by every call the same way: the look for a refund and the read of one
+  // say it as the request of one does, so the run that settles the refunds tells the admins
+  describe('findRefund and getRefund with a key stripe refuses', () => {
+    const refusedBy = (type: 'auth' | 'permission') =>
+      type === 'auth'
+        ? new Stripe.errors.StripeAuthenticationError({
+            message: 'Invalid API Key provided: rk_test_****',
+          })
+        : new Stripe.errors.StripePermissionError({
+            message: 'The provided key does not have the required permissions',
+          });
+
+    it.each(['auth', 'permission'] as const)('says the key was refused: %s', async (type) => {
+      jest.spyOn(stripe.refunds, 'list').mockRejectedValue(refusedBy(type) as never);
+      jest.spyOn(stripe.refunds, 'retrieve').mockRejectedValue(refusedBy(type) as never);
+
+      expect(
+        await module.stripeProvider.findRefund({ paymentId: 'pi_test_1', key: 'refund:abc' }),
+      ).toEqual({ refundId: null, status: 'pending', bankReference: null, keyRefused: true });
+      expect(await module.stripeProvider.getRefund('re_t')).toEqual({
+        refundId: 're_t',
+        status: 'pending',
+        bankReference: null,
+        keyRefused: true,
       });
     });
   });
@@ -861,17 +928,17 @@ describe('stripeProvider', () => {
       expect(await module.stripeProvider.getDispute('dp_test_1')).toMatchObject({ status });
     });
 
-    it('refuses a status stripe added later', async () => {
+    // the caller skips such a dispute (followDisputes.service.ts): it is no error of the server
+    it('refuses a status stripe added later, with the dispute and the status', async () => {
       jest
         .spyOn(stripe.disputes, 'retrieve')
         .mockResolvedValue(stripeDispute({ status: 'needs_more_info' }) as never);
 
       expect(await rejectedBy(() => module.stripeProvider.getDispute('dp_test_1'))).toMatchObject({
-        details: {
-          reason: 'STRIPE_DISPUTE_STATUS_UNKNOWN',
-          disputeId: 'dp_test_1',
-          status: 'needs_more_info',
-        },
+        name: 'DisputeStateUnknownError',
+        message: 'DISPUTE_STATE_UNKNOWN',
+        disputeId: 'dp_test_1',
+        status: 'needs_more_info',
       });
     });
 

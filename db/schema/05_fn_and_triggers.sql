@@ -566,6 +566,430 @@ $$;
 -- the link was mailed, or a deleted one). The reset takes
 -- it under the system context before it knows the account; anybody else gets
 -- PASSWORD_RESET_FORBIDDEN.
+-- No session opens for a blocked account (decision 17 of the check of the logic): a login of any kind,
+-- the second step and the renewal of a session all write a REFRESH_TOKEN row, and the row of a
+-- blocked account is refused (ACCOUNT_BLOCKED). Trigger function: runs as the owner, it reads the
+-- account whatever the context.
+CREATE OR REPLACE FUNCTION cartlify.user_tokens_block_sessions () RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  IF NEW.type = 'REFRESH_TOKEN'::cartlify."UserTokenType" AND EXISTS (
+    SELECT 1 FROM cartlify.users AS u WHERE u.id = NEW."userId" AND u."blockedAt" IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'ACCOUNT_BLOCKED' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_user_tokens_block_sessions ON cartlify.user_tokens;
+
+CREATE TRIGGER trg_user_tokens_block_sessions
+BEFORE INSERT ON cartlify.user_tokens FOR EACH ROW
+EXECUTE FUNCTION cartlify.user_tokens_block_sessions ();
+
+-- The change of the email of an account (decision 16 of the check of the logic). The link sent to the
+-- new address (EMAIL_CHANGE, its hash p_token) confirms it: the address waiting (pendingEmail) is the
+-- email of the account, the one before it is kept for the link "this is not me" sent to it
+-- (previousEmail, EMAIL_CHANGE_UNDO); an address another account took meanwhile, or one kept for
+-- another person (email_held), is EMAIL_ALREADY_IN_USE. A blocked account changes nothing
+-- (ACCOUNT_BLOCKED), and no change is taken while the link "this is not me" of the change before it
+-- is open (EMAIL_CHANGE_UNDO_OPEN): a second change would close the way back of the first. Every
+-- link mailed to the address before closes with the change (a reset of the password, a
+-- verification, the links of a change), and the contact of the statements of return of the account
+-- (closed ones too) follows the address. System only (EMAIL_CHANGE_FORBIDDEN). Returns the id of the account,
+-- null for a link that is no open one.
+CREATE OR REPLACE FUNCTION cartlify.auth_confirm_email_change (p_token text) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_user_id int;
+  v_pending text;
+  v_old     text;
+  v_blocked boolean;
+BEGIN
+  IF NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'EMAIL_CHANGE_FORBIDDEN';
+  END IF;
+
+  UPDATE cartlify.user_tokens AS ut
+  SET "usedAt" = (now() AT TIME ZONE 'UTC')
+  WHERE ut.type = 'EMAIL_CHANGE'::cartlify."UserTokenType"
+    AND ut."usedAt" IS NULL
+    AND ut."expiresAt" > (now() AT TIME ZONE 'UTC')
+    AND ut.token = p_token
+  RETURNING ut."userId" INTO v_user_id;
+
+  IF v_user_id IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT u."pendingEmail", u.email, u."blockedAt" IS NOT NULL INTO v_pending, v_old, v_blocked
+  FROM cartlify.users AS u
+  WHERE u.id = v_user_id AND u."deletedAt" IS NULL
+  FOR UPDATE;
+
+  IF v_pending IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  IF v_blocked THEN
+    RAISE EXCEPTION 'ACCOUNT_BLOCKED';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM cartlify.user_tokens AS ut
+    WHERE ut."userId" = v_user_id AND ut.type = 'EMAIL_CHANGE_UNDO'::cartlify."UserTokenType"
+      AND ut."usedAt" IS NULL AND ut."expiresAt" > (now() AT TIME ZONE 'UTC')
+  ) THEN
+    RAISE EXCEPTION 'EMAIL_CHANGE_UNDO_OPEN';
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM cartlify.users AS o WHERE o.email = v_pending AND o.id <> v_user_id)
+     OR cartlify.email_held (v_pending, NULL, v_user_id) THEN
+    RAISE EXCEPTION 'EMAIL_ALREADY_IN_USE';
+  END IF;
+
+  UPDATE cartlify.users AS u
+  SET "previousEmail" = u.email,
+      email = v_pending,
+      "pendingEmail" = NULL,
+      "updatedAt" = (now() AT TIME ZONE 'UTC')
+  WHERE u.id = v_user_id;
+
+  UPDATE cartlify.user_tokens AS ut
+  SET "usedAt" = (now() AT TIME ZONE 'UTC')
+  WHERE ut."userId" = v_user_id
+    AND ut.type IN (
+      'EMAIL_CHANGE'::cartlify."UserTokenType", 'EMAIL_CHANGE_UNDO'::cartlify."UserTokenType",
+      'RESET_PASSWORD'::cartlify."UserTokenType", 'VERIFY_EMAIL'::cartlify."UserTokenType"
+    )
+    AND ut."usedAt" IS NULL;
+
+  PERFORM cartlify.returns_follow_email (v_user_id, v_old, v_pending);
+
+  RETURN v_user_id;
+END;
+$$;
+
+-- The link "this is not me" sent to the address before a change (EMAIL_CHANGE_UNDO, its hash
+-- p_token): the address before is the email of the account again; one another account took
+-- meanwhile is EMAIL_ALREADY_IN_USE (while the link is open nothing takes it: email_held). A blocked
+-- account changes nothing (ACCOUNT_BLOCKED). The links mailed to the address the account leaves
+-- close, and the contact of its statements of return follows the address back. System only
+-- (EMAIL_CHANGE_FORBIDDEN). Returns the id of the account, null for a link that is no open one.
+CREATE OR REPLACE FUNCTION cartlify.auth_undo_email_change (p_token text) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_user_id  int;
+  v_previous text;
+  v_left     text;
+  v_blocked  boolean;
+BEGIN
+  IF NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'EMAIL_CHANGE_FORBIDDEN';
+  END IF;
+
+  UPDATE cartlify.user_tokens AS ut
+  SET "usedAt" = (now() AT TIME ZONE 'UTC')
+  WHERE ut.type = 'EMAIL_CHANGE_UNDO'::cartlify."UserTokenType"
+    AND ut."usedAt" IS NULL
+    AND ut."expiresAt" > (now() AT TIME ZONE 'UTC')
+    AND ut.token = p_token
+  RETURNING ut."userId" INTO v_user_id;
+
+  IF v_user_id IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT u."previousEmail", u.email, u."blockedAt" IS NOT NULL INTO v_previous, v_left, v_blocked
+  FROM cartlify.users AS u
+  WHERE u.id = v_user_id AND u."deletedAt" IS NULL
+  FOR UPDATE;
+
+  IF v_previous IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  IF v_blocked THEN
+    RAISE EXCEPTION 'ACCOUNT_BLOCKED';
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM cartlify.users AS o WHERE o.email = v_previous AND o.id <> v_user_id) THEN
+    RAISE EXCEPTION 'EMAIL_ALREADY_IN_USE';
+  END IF;
+
+  UPDATE cartlify.users AS u
+  SET email = v_previous,
+      "previousEmail" = NULL,
+      "pendingEmail" = NULL,
+      "updatedAt" = (now() AT TIME ZONE 'UTC')
+  WHERE u.id = v_user_id;
+
+  UPDATE cartlify.user_tokens AS ut
+  SET "usedAt" = (now() AT TIME ZONE 'UTC')
+  WHERE ut."userId" = v_user_id
+    AND ut.type IN (
+      'EMAIL_CHANGE'::cartlify."UserTokenType", 'RESET_PASSWORD'::cartlify."UserTokenType",
+      'VERIFY_EMAIL'::cartlify."UserTokenType"
+    )
+    AND ut."usedAt" IS NULL;
+
+  PERFORM cartlify.returns_follow_email (v_user_id, v_left, v_previous);
+
+  RETURN v_user_id;
+END;
+$$;
+
+-- The contact of the statements of return of the orders of an account follows its email: the
+-- statements that named the address the account leaves (p_old) name the new one (p_new), the closed
+-- ones too (a statement opens again when the bank sends a refund back, and its mail asks the buyer
+-- for the way to pay them). A contact an admin wrote for another address stays. The statement keeps
+-- its time of the last change (the list sorts by it): the address that follows is no step of it, so
+-- the return log has no line of it either. The orders of the account and the statements that follow
+-- forget the mails that did not arrive at the address before (returns_before_update for the
+-- statements). Internal step of the change of the email.
+CREATE OR REPLACE FUNCTION cartlify.returns_follow_email (
+  p_user_id integer,
+  p_old text,
+  p_new text
+) RETURNS void LANGUAGE plpgsql
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  UPDATE cartlify.returns AS r
+  SET "contactEmail" = p_new
+  FROM cartlify.orders AS o
+  WHERE o.id = r."orderId"
+    AND o."userId" = p_user_id
+    AND lower(r."contactEmail") = lower(p_old);
+
+  -- a bounce of the address before, told late, is no news
+  UPDATE cartlify.orders AS o
+  SET "bouncedMails" = '[]'::jsonb,
+    "mailsReached" = o."mailsReached"
+      || jsonb_build_object('*', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+  WHERE o."userId" = p_user_id;
+END;
+$$;
+
+-- Whether an address is kept from a registration and from a change of an email though no account
+-- has it now: the address before a change of another account while its link "this is not me" is
+-- open (it must be able to come back), or the mailbox of a blocked account, deleted or not (the
+-- keyed hash the server makes of it, p_hash, written by the block; none given: not asked): the account
+-- that has the very address answers for itself (a registration or a login of it is its own refusal).
+-- p_except is the account that asks (its own address before a change is no one else's). System only
+-- (EMAIL_CHANGE_FORBIDDEN).
+CREATE OR REPLACE FUNCTION cartlify.email_held (
+  p_email text,
+  p_hash text,
+  p_except integer DEFAULT NULL
+) RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  IF NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'EMAIL_CHANGE_FORBIDDEN';
+  END IF;
+
+  RETURN EXISTS (
+    SELECT 1
+    FROM cartlify.users AS u
+    WHERE u."previousEmail" = lower(btrim(p_email))
+      AND u.id IS DISTINCT FROM p_except
+      AND u."deletedAt" IS NULL
+      AND EXISTS (
+        SELECT 1 FROM cartlify.user_tokens AS ut
+        WHERE ut."userId" = u.id AND ut.type = 'EMAIL_CHANGE_UNDO'::cartlify."UserTokenType"
+          AND ut."usedAt" IS NULL AND ut."expiresAt" > (now() AT TIME ZONE 'UTC')
+      )
+  ) OR (
+    p_hash IS NOT NULL
+    AND EXISTS (
+      SELECT 1 FROM cartlify.users AS u
+      WHERE u."blockedEmailHash" = p_hash AND u.email <> lower(btrim(p_email))
+    )
+  );
+END;
+$$;
+
+-- The subscription to the newsletters follows a change of the email of its account (the address
+-- before the step is p_old): what is in force on the old address - the subscription of the account,
+-- and, on the change itself (p_back false), one of the form when the account proved the address -
+-- ends there (the line unsubscribed, by the system), and the account is subscribed at its new address
+-- in the language it had (the line subscribed; a subscription already in force there stays as it
+-- is). The subscription of the account in force the change ends has the reason email_changed (the
+-- line of its journal says unsubscribed); any other it ends, unsubscribed. The step back by the link
+-- "this is not me" (p_back true) leaves the address of whoever made the change: a subscription of the
+-- form there is not the account's. When the account has no subscription of its own to take back (the
+-- change found one of the form on the new address in force already, so the account was not
+-- subscribed there), the step back gives it again the one the change ended on the address it comes
+-- back to, by its reason email_changed: never one paused by a complaint, nor one the person ended
+-- after the change. One paused by a complaint only ends. The salt and the hashes are the ones the server derived for the new subscription, as for
+-- newsletter_subscribe_account. System only (NEWSLETTER_FORBIDDEN). Returns whether a subscription
+-- moved.
+CREATE OR REPLACE FUNCTION cartlify.newsletter_follow_email_change (
+  p_user_id integer,
+  p_old text,
+  p_manage_salt text,
+  p_manage_hash text,
+  p_unsubscribe_hash text,
+  p_back boolean
+) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_old      text := lower(btrim(p_old));
+  v_verified boolean;
+  v_row      record;
+  v_move     boolean := false;
+  v_locale   text;
+  v_email    text;
+  v_since    timestamp;
+BEGIN
+  IF NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'NEWSLETTER_FORBIDDEN';
+  END IF;
+
+  SELECT u."isVerified", u.email INTO v_verified, v_email
+  FROM cartlify.users AS u
+  WHERE u.id = p_user_id AND u."deletedAt" IS NULL;
+
+  IF NOT FOUND OR v_old IS NULL THEN
+    RETURN false;
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('cartlify.newsletter.' || v_old));
+
+  FOR v_row IN
+    SELECT s.id, s.status, s.locale, s."userId"
+    FROM cartlify.newsletter_subscriptions AS s
+    WHERE s.status IN ('active', 'paused_complaint')
+      AND (
+        s."userId" = p_user_id
+        OR (v_verified AND NOT COALESCE(p_back, false) AND s.email = v_old AND s."userId" IS NULL)
+      )
+    ORDER BY s.id
+    FOR UPDATE
+  LOOP
+    PERFORM cartlify.newsletter_end_subscription (
+      v_row.id,
+      CASE
+        WHEN NOT COALESCE(p_back, false) AND v_row.status = 'active' AND v_row."userId" = p_user_id
+          THEN 'email_changed'
+        ELSE 'unsubscribed'
+      END,
+      'unsubscribed', 'system', NULL, NULL
+    );
+    IF v_row.status = 'active' AND NOT v_move THEN
+      v_move := true;
+      v_locale := v_row.locale;
+    END IF;
+  END LOOP;
+
+  -- the step back: the subscription of the account the change ended on the address it comes back to
+  -- (in the step of the change: the moment its link was taken, the same moment of its transaction)
+  IF COALESCE(p_back, false) AND NOT v_move THEN
+    SELECT max(ut."usedAt") INTO v_since
+    FROM cartlify.user_tokens AS ut
+    WHERE ut."userId" = p_user_id AND ut.type = 'EMAIL_CHANGE'::cartlify."UserTokenType";
+
+    SELECT s.locale INTO v_locale
+    FROM cartlify.newsletter_subscriptions AS s
+    WHERE s."userId" = p_user_id AND s.email = v_email AND s.status = 'ended'
+      AND s."endReason" = 'email_changed' AND s."endedAt" >= v_since
+    ORDER BY s."endedAt" DESC, s.id DESC
+    LIMIT 1;
+    v_move := FOUND AND v_since IS NOT NULL;
+  END IF;
+
+  IF NOT v_move OR NOT v_verified THEN
+    RETURN false;
+  END IF;
+
+  PERFORM cartlify.newsletter_subscribe_account (
+    p_user_id, v_locale, p_manage_salt, p_manage_hash, p_unsubscribe_hash, 'profile', NULL, NULL
+  );
+
+  RETURN true;
+END;
+$$;
+
+-- The addresses of a change of the email are kept only while their links are open: the address
+-- before a change while its link "this is not me" is, the address waiting for its confirmation while
+-- the link sent to it is (it may be the address of another person). After that no account keeps
+-- them (personal data). Maintenance, for the periodic tasks (item 10 of the plan): the system runs
+-- it (RETENTION_CLEANUP_FORBIDDEN). Returns how many accounts it emptied an address of.
+CREATE OR REPLACE FUNCTION cartlify.cleanup_previous_emails () RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_count integer;
+BEGIN
+  PERFORM cartlify.retention_now();
+
+  WITH open AS (
+    SELECT u.id,
+      EXISTS (
+        SELECT 1 FROM cartlify.user_tokens AS ut
+        WHERE ut."userId" = u.id AND ut.type = 'EMAIL_CHANGE_UNDO'::cartlify."UserTokenType"
+          AND ut."usedAt" IS NULL AND ut."expiresAt" > (now() AT TIME ZONE 'UTC')
+      ) AS undo,
+      EXISTS (
+        SELECT 1 FROM cartlify.user_tokens AS ut
+        WHERE ut."userId" = u.id AND ut.type = 'EMAIL_CHANGE'::cartlify."UserTokenType"
+          AND ut."usedAt" IS NULL AND ut."expiresAt" > (now() AT TIME ZONE 'UTC')
+      ) AS change
+    FROM cartlify.users AS u
+    WHERE u."previousEmail" IS NOT NULL OR u."pendingEmail" IS NOT NULL
+  )
+  UPDATE cartlify.users AS u
+  SET "previousEmail" = CASE WHEN o.undo THEN u."previousEmail" END,
+      "pendingEmail" = CASE WHEN o.change THEN u."pendingEmail" END
+  FROM open AS o
+  WHERE o.id = u.id
+    AND ((u."previousEmail" IS NOT NULL AND NOT o.undo) OR (u."pendingEmail" IS NOT NULL AND NOT o.change));
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
+END;
+$$;
+
+-- The keyed hash of the address of a blocked account that was deleted is kept for the term of the
+-- privacy policy (retentionBlockedEmailsDays, from the deletion): after it the address is free
+-- again. Maintenance, for the periodic tasks (item 10 of the plan). Returns how many it emptied.
+CREATE OR REPLACE FUNCTION cartlify.cleanup_blocked_emails () RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_now   timestamp := cartlify.retention_now();
+  v_floor integer := cartlify.retention_floor ('retentionBlockedEmailsDays');
+  v_count integer;
+BEGIN
+  IF v_floor IS NULL THEN
+    RETURN 0;
+  END IF;
+
+  UPDATE cartlify.users AS u
+  SET "blockedEmailHash" = NULL
+  WHERE u."blockedEmailHash" IS NOT NULL
+    AND u."deletedAt" IS NOT NULL
+    AND u."deletedAt" <= v_now - make_interval(days => v_floor - 1)
+    AND cartlify.retention_due ('retentionBlockedEmailsDays', u."deletedAt", u."deletedAt", v_now);
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION cartlify.auth_take_reset_link (p_token text) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
 SET
   search_path = cartlify,
@@ -587,7 +1011,6 @@ BEGIN
       SELECT 1
       FROM cartlify.users AS u
       WHERE u.id = ut."userId"
-        AND u."authProvider" = 'LOCAL'::cartlify."AuthProvider"
         AND u."deletedAt" IS NULL
     )
   RETURNING ut."userId" INTO v_user_id;
@@ -1231,6 +1654,110 @@ BEGIN
 END;
 $$;
 
+-- Corrects a batch written wrong at its delivery, for root only (STOCK_BATCH_FORBIDDEN): the cost of
+-- a unit (p_unit_cost, null keeps it; BATCH_UNIT_COST_INVALID as at the delivery) and the last good
+-- day (p_set_expires true sets p_expires_at, null for none: the real day, past or not), with the
+-- reason (STOCK_BATCH_NOTE_REQUIRED, STOCK_TEXT_TOO_LONG above 500). The cost changes only while no
+-- unit of the batch left it (STOCK_BATCH_COST_LOCKED: a unit sold, written off or held by a paid order
+-- went at the old cost, and a period that is over keeps it); a correction that changes nothing is
+-- refused (STOCK_BATCH_CORRECTION_EMPTY). The stock log keeps a line stock.batch_correct with no units:
+-- a new cost moves the value of the units in the period of the correction (the batches: the units at
+-- the new cost in, the same units at the old cost out), the old and the new values and the reason
+-- beside. STOCK_BATCH_NOT_FOUND for no such batch. Returns the id of that line (the line of the admin
+-- log names it). System function: runs as the owner.
+CREATE OR REPLACE FUNCTION cartlify.correct_product_batch (
+  p_batch_id integer,
+  p_unit_cost numeric,
+  p_set_expires boolean,
+  p_expires_at date,
+  p_note text
+) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_batch    record;
+  v_stock    integer;
+  v_cost     boolean;
+  v_expires  boolean;
+  v_note     text := NULLIF(btrim(p_note), '');
+  v_meta     jsonb := '[]'::jsonb;
+BEGIN
+  IF NOT cartlify.is_root () OR cartlify.current_actor_id () IS NULL THEN
+    RAISE EXCEPTION 'STOCK_BATCH_FORBIDDEN';
+  END IF;
+  IF v_note IS NULL THEN
+    RAISE EXCEPTION 'STOCK_BATCH_NOTE_REQUIRED';
+  END IF;
+  IF char_length(v_note) > 500 THEN
+    RAISE EXCEPTION 'STOCK_TEXT_TOO_LONG';
+  END IF;
+  IF p_unit_cost IS NOT NULL
+     AND (p_unit_cost < 0 OR p_unit_cost > 99999999.99 OR p_unit_cost <> round(p_unit_cost, cartlify.money_digits())) THEN
+    RAISE EXCEPTION 'BATCH_UNIT_COST_INVALID';
+  END IF;
+
+  -- the variant first, as every step of the stock locks it
+  SELECT v.stock INTO v_stock
+  FROM cartlify.product_variants AS v
+  WHERE v.id = (SELECT b."variantId" FROM cartlify.product_batches AS b WHERE b.id = p_batch_id)
+  FOR UPDATE;
+
+  SELECT b.* INTO v_batch FROM cartlify.product_batches AS b WHERE b.id = p_batch_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'STOCK_BATCH_NOT_FOUND';
+  END IF;
+
+  v_cost := p_unit_cost IS NOT NULL AND p_unit_cost <> v_batch."unitCost";
+  v_expires := COALESCE(p_set_expires, false) AND p_expires_at IS DISTINCT FROM v_batch."expiresAt";
+
+  IF NOT v_cost AND NOT v_expires THEN
+    RAISE EXCEPTION 'STOCK_BATCH_CORRECTION_EMPTY';
+  END IF;
+  IF v_cost AND (
+    v_batch.remaining <> v_batch.quantity
+    OR EXISTS (SELECT 1 FROM cartlify.order_batch_allocations AS a WHERE a."batchId" = p_batch_id)
+  ) THEN
+    RAISE EXCEPTION 'STOCK_BATCH_COST_LOCKED';
+  END IF;
+
+  UPDATE cartlify.product_batches AS b
+  SET "unitCost" = CASE WHEN v_cost THEN p_unit_cost ELSE b."unitCost" END,
+      "expiresAt" = CASE WHEN v_expires THEN p_expires_at ELSE b."expiresAt" END
+  WHERE b.id = p_batch_id;
+
+  IF v_cost THEN
+    v_meta := v_meta || jsonb_build_array(
+      jsonb_build_object(
+        'field', 'batches',
+        'old', NULL,
+        'new', jsonb_build_array(
+          jsonb_build_object('batchId', p_batch_id, 'quantity', v_batch.quantity, 'unitCost', trim_scale(p_unit_cost)::text),
+          jsonb_build_object('batchId', p_batch_id, 'quantity', -v_batch.quantity, 'unitCost', trim_scale(v_batch."unitCost")::text)
+        )
+      ),
+      jsonb_build_object('field', 'unitCost', 'old', trim_scale(v_batch."unitCost")::text, 'new', trim_scale(p_unit_cost)::text)
+    );
+  END IF;
+  IF v_expires THEN
+    v_meta := v_meta || jsonb_build_array(
+      jsonb_build_object('field', 'expiresAt', 'old', v_batch."expiresAt", 'new', p_expires_at)
+    );
+  END IF;
+  v_meta := v_meta || jsonb_build_array(
+    jsonb_build_object('field', 'batchId', 'old', NULL, 'new', p_batch_id),
+    jsonb_build_object('field', 'note', 'old', NULL, 'new', v_note)
+  );
+
+  PERFORM cartlify.log_stock_change (
+    v_batch."variantId", 'stock.batch_correct', 0, v_stock, v_meta, NULL, NULL, NULL
+  );
+
+  -- the line just written: the last id this session took of the log
+  RETURN currval(pg_get_serial_sequence('cartlify.stock_log', 'id'));
+END;
+$$;
+
 -- Writes off free units of a variant: from the batch an admin names, or from the batches in the
 -- order a sale takes them (the one that ends first, then the oldest). The stock log keeps a line
 -- (stock.write_off) with the reason, the batches and their costs; the batches also come back as
@@ -1484,20 +2011,23 @@ BEGIN
     RAISE EXCEPTION 'RESERVE_QTY_INVALID';
   END IF;
 
-  -- reserve only available stock: the units of batches that are over are not sold
+  -- reserve only available stock: the units of batches that are over are not sold, and a variant a
+  -- buyer does not see (no picture) is not for sale, as the app holds it before the confirmation
   UPDATE cartlify.product_variants v
   SET "reservedStock" = v."reservedStock" + p_qty
   WHERE v.id = p_variant_id
     AND v."deletedAt" IS NULL
+    AND EXISTS (SELECT 1 FROM cartlify.variant_images AS vi WHERE vi."variantId" = v.id)
     AND (v.stock - v."reservedStock" - cartlify.variant_expired_units(v.id)) >= p_qty;
 
-  -- no row changed: tell a missing variant from a lack of free units
+  -- no row changed: tell a missing variant (or one without a picture) from a lack of free units
   IF NOT FOUND THEN
     IF NOT EXISTS (
       SELECT 1
       FROM cartlify.product_variants v
       WHERE v.id = p_variant_id
         AND v."deletedAt" IS NULL
+        AND EXISTS (SELECT 1 FROM cartlify.variant_images AS vi WHERE vi."variantId" = v.id)
     ) THEN
       RAISE EXCEPTION 'VARIANT_NOT_FOUND';
     END IF;
@@ -1650,7 +2180,8 @@ $$;
 -- Recalculates the popularity of a product. While a manual override is set and its end is ahead,
 -- the override is the popularity. Otherwise it is a weighted sum of ln(1 + count) of the views of
 -- all time and, for the last 30 days, the favorites, the cart adds (items of orders not
--- confirmed yet), the purchases (items of confirmed orders) and the reviews. Internal: only the
+-- confirmed yet), the purchases (items of orders paid in the 30 days and not cancelled: an order
+-- that waits for its payment is no purchase) and the reviews. Internal: only the
 -- popularity triggers and recalc_all_products_popularity call it, the app has no execute right
 -- (db/01).
 CREATE OR REPLACE FUNCTION cartlify.recalc_product_popularity (p_product_id integer) RETURNS void LANGUAGE plpgsql SECURITY DEFINER
@@ -1717,8 +2248,9 @@ BEGIN
   FROM cartlify.order_items AS oi
   JOIN cartlify.orders      AS o ON o.id = oi."orderId"
   WHERE oi."productId" = p_product_id
-    AND o."confirmed" = true
-    AND o."updatedAt" >= v_now - INTERVAL '30 days';
+    AND o."paidAt" IS NOT NULL
+    AND o.status <> 'cancelled'
+    AND o."paidAt" >= v_now - INTERVAL '30 days';
 
   SELECT COUNT(*)::integer
   INTO v_reviews_30d
@@ -2066,7 +2598,8 @@ CREATE TRIGGER trg_reviews_after_mod_popularity
 AFTER INSERT OR DELETE ON cartlify.reviews FOR EACH ROW
 EXECUTE FUNCTION cartlify.reviews_after_mod_popularity ();
 
--- Recalculates the popularity of the products of an order when its confirmed flag changes.
+-- Recalculates the popularity of the products of an order when its confirmed flag, its payment or
+-- its cancel changes.
 -- Trigger function: runs as the owner, the recalc function it calls is internal and closed for
 -- the app; it cannot be called directly, only the trigger fires it.
 CREATE OR REPLACE FUNCTION cartlify.orders_after_update_popularity () RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
@@ -2077,10 +2610,12 @@ DECLARE
   v_product_id integer;
 BEGIN
 
-  -- an item counts as in a cart or as bought by the confirmed flag of its order: a step of a
-  -- confirmed order (paid, shipped, delivered) starts no recalculation; the window of the
-  -- purchases follows orders."updatedAt"
-  IF NEW."confirmed" IS DISTINCT FROM OLD."confirmed" THEN
+  -- an item counts as in a cart by the confirmed flag of its order, as bought by its payment while
+  -- the order is not cancelled: a step of the shipping starts no recalculation; the window of the
+  -- purchases follows orders."paidAt"
+  IF NEW."confirmed" IS DISTINCT FROM OLD."confirmed"
+     OR NEW."paidAt" IS DISTINCT FROM OLD."paidAt"
+     OR (NEW.status = 'cancelled') IS DISTINCT FROM (OLD.status = 'cancelled') THEN
 
     FOR v_product_id IN
       SELECT DISTINCT oi."productId"
@@ -2379,9 +2914,10 @@ BEGIN
     RAISE EXCEPTION 'ORDER_DELIVERY_REQUIRED';
   END IF;
 
-  -- a carrier costs what the delivery provider prices it at, which the server gives: without a
-  -- price nothing is confirmed (no price would be a delivery for nothing)
-  IF v_method = 'carrier' AND p_delivery_flat IS NULL THEN
+  -- a carrier costs what the delivery provider prices it at, the manual delivery what the zone of
+  -- its country costs, which the server gives: without a price nothing is confirmed (no price
+  -- would be a delivery for nothing, a silent zero)
+  IF v_method IN ('carrier', 'manual') AND p_delivery_flat IS NULL THEN
     RAISE EXCEPTION 'ORDER_DELIVERY_PRICE_REQUIRED';
   END IF;
 
@@ -2750,12 +3286,24 @@ BEGIN
     RETURN 'ALREADY_PAID_OTHER_PAYMENT';
   END IF;
 
-  -- lock order row; the payment is read again with it
+  -- one payment has one fate: the lock of the payment first (record_late_payment takes it too,
+  -- the same order of the locks), then the order row; the payment is read again with them
+  PERFORM cartlify.lock_money_payment (p_payment_id);
+
   SELECT o.confirmed, o.status, o."paymentProvider", o."paymentId"
   INTO v_confirmed, v_status, v_recorded_provider, v_recorded_payment
   FROM cartlify.orders AS o
   WHERE o.id = p_order_id
   FOR UPDATE;
+
+  -- another delivery of the event at the same moment recorded this payment as late (the stock was
+  -- gone for it): its money goes back, the order does not take it
+  IF EXISTS (
+    SELECT 1 FROM cartlify.money_log AS l
+    WHERE l.event = 'money.late_payment' AND l."paymentId" = p_payment_id
+  ) THEN
+    RETURN 'PAYMENT_LATE';
+  END IF;
 
   -- the first look took no lock: a delivery of the same event at the same moment may have paid
   -- the order while this one waited for the lock, the locked row is the version it committed
@@ -2965,6 +3513,362 @@ BEGIN
   ) AS m;
 
   RETURN 'PAID';
+END;
+$$;
+
+-- Keeps on the order a label the provider made that the shop could not keep (the order changed while
+-- it was made) and its carrier cannot be asked to void: it lives only in the dashboard of the carrier,
+-- the alert parcels_void_pending holds the order until an admin confirms it is cancelled there
+-- (confirm_unkept_parcel). The system or the admin who asked for the parcel, once a label
+-- (ORDER_UNKEPT_PARCEL_FORBIDDEN). The answer is whether the order is there.
+CREATE OR REPLACE FUNCTION cartlify.add_unkept_parcel (
+  p_order_id integer,
+  p_parcel_id text,
+  p_carrier text
+) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  IF NOT (cartlify.is_system() OR cartlify.is_admin()) THEN
+    RAISE EXCEPTION 'ORDER_UNKEPT_PARCEL_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  IF COALESCE(btrim(p_parcel_id), '') = '' OR COALESCE(btrim(p_carrier), '') = '' THEN
+    RAISE EXCEPTION 'ORDER_UNKEPT_PARCEL_INVALID';
+  END IF;
+
+  UPDATE cartlify.orders AS o
+  SET "unkeptParcels" = o."unkeptParcels" || jsonb_build_array(jsonb_build_object(
+    'parcelId', btrim(p_parcel_id),
+    'carrierName', btrim(p_carrier),
+    'at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+  ))
+  WHERE o.id = p_order_id
+    AND NOT EXISTS (
+      SELECT 1 FROM jsonb_array_elements(o."unkeptParcels") AS e
+      WHERE e.value ->> 'parcelId' = btrim(p_parcel_id)
+    );
+
+  RETURN EXISTS (SELECT 1 FROM cartlify.orders AS o WHERE o.id = p_order_id);
+END;
+$$;
+
+-- An admin cancelled a label not kept in the dashboard of its carrier: the order marks it confirmed
+-- (confirmedAt; the alert no longer holds the order, the label is never taken). Admin and root
+-- (ORDER_UNKEPT_PARCEL_FORBIDDEN); a label the order does not keep, or one confirmed already, is
+-- ORDER_UNKEPT_PARCEL_NOT_FOUND.
+CREATE OR REPLACE FUNCTION cartlify.confirm_unkept_parcel (p_order_id integer, p_parcel_id text) RETURNS void LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  IF NOT cartlify.is_admin() OR cartlify.current_actor_id() IS NULL THEN
+    RAISE EXCEPTION 'ORDER_UNKEPT_PARCEL_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  -- the label stays on the order with the moment it was confirmed: the next parcel of the order is
+  -- asked under the same number, and the provider still finds this one under it (cancelled at the
+  -- carrier, with the old address): it is never taken (fable-recheck4, 18)
+  UPDATE cartlify.orders AS o
+  SET "unkeptParcels" = (
+    SELECT jsonb_agg(
+      CASE
+        WHEN e.value ->> 'parcelId' = p_parcel_id AND NOT (e.value ? 'confirmedAt')
+          THEN e.value || jsonb_build_object(
+            'confirmedAt', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+          )
+        ELSE e.value
+      END
+      ORDER BY e.ordinality
+    )
+    FROM jsonb_array_elements(o."unkeptParcels") WITH ORDINALITY AS e (value, ordinality)
+  )
+  WHERE o.id = p_order_id
+    AND EXISTS (
+      SELECT 1 FROM jsonb_array_elements(o."unkeptParcels") AS e
+      WHERE e.value ->> 'parcelId' = p_parcel_id AND NOT (e.value ? 'confirmedAt')
+    );
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ORDER_UNKEPT_PARCEL_NOT_FOUND';
+  END IF;
+END;
+$$;
+
+-- The mails of a buyer whose bounce is watched (decision 8 of the final check,
+-- src/services/email/buyerMails.ts): an event of the provider about one of them. A bounce (the mail
+-- did not arrive, for good) is kept on its order or statement (bouncedMails: its kind, when, the text
+-- of the provider without the address; one entry a kind, the latest), an older event of the kind or
+-- the same event again changes nothing; a delivery of the kind forgets the bounces of it before it.
+-- The provider keeps no order between its batches and sends a batch again (item 9 of the last round
+-- of the logic): the row keeps when the mails arrived (mailsReached: the latest delivery of each
+-- kind, and "*" when an admin reached the buyer another way or the email changed), and a bounce not
+-- later than them is no news. The order or the statement keeps its time: the mails are no step of
+-- it. System only
+-- (MAIL_BOUNCE_FORBIDDEN). The answer: applied, unchanged, or unknown (no such order or statement).
+CREATE OR REPLACE FUNCTION cartlify.apply_buyer_mail_event (
+  p_order_id integer,
+  p_return_id integer,
+  p_mail text,
+  p_event text,
+  p_reason text,
+  p_at timestamp
+) RETURNS text LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_list    jsonb;
+  v_reached jsonb;
+  v_next    jsonb;
+  v_marks   jsonb;
+  v_at text := to_char(p_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+BEGIN
+  IF NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'MAIL_BOUNCE_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  IF (p_order_id IS NULL) = (p_return_id IS NULL) OR COALESCE(btrim(p_mail), '') = ''
+     OR p_event IS NULL OR p_event NOT IN ('bounced', 'delivered') OR p_at IS NULL THEN
+    RAISE EXCEPTION 'MAIL_BOUNCE_INVALID';
+  END IF;
+
+  IF p_order_id IS NOT NULL THEN
+    SELECT o."bouncedMails", o."mailsReached" INTO v_list, v_reached
+    FROM cartlify.orders AS o WHERE o.id = p_order_id FOR UPDATE;
+  ELSE
+    SELECT r."bouncedMails", r."mailsReached" INTO v_list, v_reached
+    FROM cartlify.returns AS r WHERE r.id = p_return_id FOR UPDATE;
+  END IF;
+  IF v_list IS NULL THEN
+    RETURN 'unknown';
+  END IF;
+
+  IF p_event = 'bounced' THEN
+    IF EXISTS (
+      SELECT 1 FROM jsonb_array_elements(v_list) AS e
+      WHERE e.value ->> 'mail' = p_mail
+        AND ((e.value ->> 'at')::timestamptz AT TIME ZONE 'UTC') >= p_at
+    ) OR EXISTS (
+      SELECT 1 FROM jsonb_each_text(v_reached) AS m
+      WHERE m.key IN (p_mail, '*') AND (m.value::timestamptz AT TIME ZONE 'UTC') >= p_at
+    ) THEN
+      RETURN 'unchanged';
+    END IF;
+    v_next := COALESCE((
+      SELECT jsonb_agg(e.value ORDER BY e.ordinality)
+      FROM jsonb_array_elements(v_list) WITH ORDINALITY AS e (value, ordinality)
+      WHERE e.value ->> 'mail' <> p_mail
+    ), '[]'::jsonb) || jsonb_build_array(jsonb_build_object(
+      'mail', p_mail, 'at', v_at, 'reason', left(p_reason, 300)
+    ));
+  ELSE
+    v_next := COALESCE((
+      SELECT jsonb_agg(e.value ORDER BY e.ordinality)
+      FROM jsonb_array_elements(v_list) WITH ORDINALITY AS e (value, ordinality)
+      WHERE NOT (
+        e.value ->> 'mail' = p_mail
+        AND ((e.value ->> 'at')::timestamptz AT TIME ZONE 'UTC') <= p_at
+      )
+    ), '[]'::jsonb);
+    -- the latest delivery of the kind, kept for a bounce that comes after it
+    IF v_reached ? p_mail
+       AND ((v_reached ->> p_mail)::timestamptz AT TIME ZONE 'UTC') >= p_at THEN
+      v_marks := v_reached;
+    ELSE
+      v_marks := v_reached || jsonb_build_object(p_mail, v_at);
+    END IF;
+    IF p_order_id IS NOT NULL THEN
+      UPDATE cartlify.orders AS o SET "mailsReached" = v_marks
+      WHERE o.id = p_order_id AND o."mailsReached" IS DISTINCT FROM v_marks;
+    ELSE
+      UPDATE cartlify.returns AS r SET "mailsReached" = v_marks
+      WHERE r.id = p_return_id AND r."mailsReached" IS DISTINCT FROM v_marks;
+    END IF;
+    IF v_next = v_list THEN
+      RETURN 'unchanged';
+    END IF;
+  END IF;
+
+  IF p_order_id IS NOT NULL THEN
+    UPDATE cartlify.orders AS o SET "bouncedMails" = v_next WHERE o.id = p_order_id;
+  ELSE
+    UPDATE cartlify.returns AS r SET "bouncedMails" = v_next WHERE r.id = p_return_id;
+  END IF;
+  RETURN 'applied';
+END;
+$$;
+
+-- An admin reached the buyer of an order another way about the mails that did not arrive: the order
+-- and its statements forget them. Admin and root (MAIL_BOUNCE_FORBIDDEN); an order that is not there
+-- is ORDER_NOT_FOUND. The answer is what was forgotten, each with its statement (null: the order),
+-- for the line of the admin log; an empty list when there was nothing.
+CREATE OR REPLACE FUNCTION cartlify.clear_bounced_mails (p_order_id integer) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_gone jsonb;
+  v_at   text := to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+BEGIN
+  IF NOT cartlify.is_admin() OR cartlify.current_actor_id() IS NULL THEN
+    RAISE EXCEPTION 'MAIL_BOUNCE_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM cartlify.orders AS o WHERE o.id = p_order_id) THEN
+    RAISE EXCEPTION 'ORDER_NOT_FOUND';
+  END IF;
+
+  SELECT COALESCE(jsonb_agg(x.entry ORDER BY x.at, x.entry ->> 'mail'), '[]'::jsonb)
+  INTO v_gone
+  FROM (
+    SELECT e.value || jsonb_build_object('returnId', NULL) AS entry, e.value ->> 'at' AS at
+    FROM cartlify.orders AS o
+    CROSS JOIN LATERAL jsonb_array_elements(o."bouncedMails") AS e
+    WHERE o.id = p_order_id
+    UNION ALL
+    SELECT e.value || jsonb_build_object('returnId', r.id), e.value ->> 'at'
+    FROM cartlify.returns AS r
+    CROSS JOIN LATERAL jsonb_array_elements(r."bouncedMails") AS e
+    WHERE r."orderId" = p_order_id
+  ) AS x;
+
+  -- the moment of the admin is kept: a bounce of before it, told late or again, is no news
+  UPDATE cartlify.orders AS o
+  SET "bouncedMails" = '[]'::jsonb,
+    "mailsReached" = o."mailsReached" || jsonb_build_object('*', v_at)
+  WHERE o.id = p_order_id;
+  UPDATE cartlify.returns AS r
+  SET "bouncedMails" = '[]'::jsonb,
+    "mailsReached" = r."mailsReached" || jsonb_build_object('*', v_at)
+  WHERE r."orderId" = p_order_id;
+
+  RETURN v_gone;
+END;
+$$;
+
+-- Keeps the link of the payment page open for the reservation of an order (provider:id), beside
+-- the one of Redis, or forgets it (null): the sweep of the database closes the page from it when
+-- Redis lost its data. The page is the system's: the order may wait for its payment, the policies of
+-- the app reach no such row. System only (ORDER_PAYMENT_PAGE_FORBIDDEN). The answer is whether the
+-- order is there.
+CREATE OR REPLACE FUNCTION cartlify.set_order_payment_page (p_order_id integer, p_link text) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  IF NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'ORDER_PAYMENT_PAGE_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  UPDATE cartlify.orders AS o
+  SET "paymentPage" = NULLIF(btrim(COALESCE(p_link, '')), '')
+  WHERE o.id = p_order_id
+    AND o."paymentPage" IS DISTINCT FROM NULLIF(btrim(COALESCE(p_link, '')), '');
+
+  RETURN EXISTS (SELECT 1 FROM cartlify.orders AS o WHERE o.id = p_order_id);
+END;
+$$;
+
+-- Marks the reminder of a pickup ready at the shop and not collected (pickups.service.ts, decision 14
+-- of the check of the logic): once, on a pickup still ready, at the moment the worker gives (never of
+-- the future of the database). The refusal of the system comes as many days after it. System only
+-- (ORDER_PICKUP_FORBIDDEN). The answer is whether it was marked now: the caller mails the buyer then.
+CREATE OR REPLACE FUNCTION cartlify.mark_pickup_reminded (p_order_id integer, p_at timestamp) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  IF NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'ORDER_PICKUP_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  UPDATE cartlify.orders AS o
+  SET "pickupRemindedAt" = LEAST(COALESCE(p_at, now() AT TIME ZONE 'UTC'), now() AT TIME ZONE 'UTC')
+  WHERE o.id = p_order_id AND o.status = 'shipped'
+    AND o."pickupReadyAt" IS NOT NULL AND o."pickupRemindedAt" IS NULL;
+
+  RETURN FOUND;
+END;
+$$;
+
+-- A pickup the shop cannot hand over (order_pickup_holds: a dispute, a refund by hand root has not
+-- decided on, a warning of fraud) gives the buyer no days to collect it (decision 3 of the third
+-- check): while it is held, its moment of readiness is the time of each run of the worker (never of
+-- the future of the database) and its reminder is gone, so once the hold goes the count starts anew
+-- (a new reminder after the days of the shop, the refusal as many days after it). System only
+-- (ORDER_PICKUP_FORBIDDEN). The answer is how many pickups it moved.
+CREATE OR REPLACE FUNCTION cartlify.restart_held_pickups (p_at timestamp) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_at    timestamp := LEAST(COALESCE(p_at, now() AT TIME ZONE 'UTC'), now() AT TIME ZONE 'UTC');
+  v_count integer;
+BEGIN
+  IF NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'ORDER_PICKUP_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  UPDATE cartlify.orders AS o
+  SET "pickupReadyAt" = v_at,
+      "pickupRemindedAt" = NULL
+  WHERE o.status = 'shipped'
+    AND o."pickupReadyAt" IS NOT NULL
+    AND (o."pickupReadyAt" < v_at OR o."pickupRemindedAt" IS NOT NULL)
+    AND cardinality(cartlify.order_pickup_holds(o.id)) > 0;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
+END;
+$$;
+
+-- Marks the mail of the payment of an order sent (sendOrderPaidEmail): once, on a paid order, the
+-- worker of the money sends it again until then. The order may be cancelled meanwhile, the policies
+-- of the app reach no such row. System only (ORDER_PAID_MAIL_FORBIDDEN). The answer is whether it
+-- was marked now.
+CREATE OR REPLACE FUNCTION cartlify.mark_order_paid_mail (p_order_id integer) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  IF NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'ORDER_PAID_MAIL_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  UPDATE cartlify.orders AS o
+  SET "paidMailAt" = now() AT TIME ZONE 'UTC'
+  WHERE o.id = p_order_id AND o."paidAt" IS NOT NULL AND o."paidMailAt" IS NULL;
+
+  RETURN FOUND;
+END;
+$$;
+
+-- Gives up the mails of the payment that did not go for as long as the worker tries (p_days from
+-- the payment, a week): each such order of an account that lives is marked once (paidMailFailedAt),
+-- at most p_limit a call, and the caller writes its line mail.failed of the system log. System only
+-- (ORDER_PAID_MAIL_FORBIDDEN). The answer is the ids of the orders marked now.
+CREATE OR REPLACE FUNCTION cartlify.give_up_order_paid_mails (p_days integer, p_limit integer) RETURNS SETOF integer LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  IF NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'ORDER_PAID_MAIL_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
+  UPDATE cartlify.orders AS o
+  SET "paidMailFailedAt" = now() AT TIME ZONE 'UTC'
+  WHERE o.id IN (
+    SELECT g.id
+    FROM cartlify.orders AS g
+    JOIN cartlify.users AS u ON u.id = g."userId"
+    WHERE g."paidAt" IS NOT NULL AND g."paidMailAt" IS NULL AND g."paidMailFailedAt" IS NULL
+      AND u."deletedAt" IS NULL
+      AND g."paidAt" < (now() AT TIME ZONE 'UTC') - make_interval(days => GREATEST(p_days, 1))
+    ORDER BY g.id
+    LIMIT GREATEST(p_limit, 1)
+    FOR UPDATE OF g SKIP LOCKED
+  )
+  RETURNING o.id;
 END;
 $$;
 
@@ -3277,18 +4181,26 @@ BEGIN
   -- Where the order stands as to its statements (refresh_return_state) is a summary, no change of
   -- the order: it keeps its time (a shipped order keeps the time it was sent, the alerts count
   -- from it)
-  IF to_jsonb(NEW) - 'returnStatus' - 'updatedAt' = to_jsonb(OLD) - 'returnStatus' - 'updatedAt' THEN
+  IF to_jsonb(NEW) - 'returnStatus' - 'pickupReadyAt' - 'pickupRemindedAt' - 'bouncedMails' - 'mailsReached' - 'statusMails' - 'updatedAt'
+     = to_jsonb(OLD) - 'returnStatus' - 'pickupReadyAt' - 'pickupRemindedAt' - 'bouncedMails' - 'mailsReached' - 'statusMails' - 'updatedAt' THEN
     NEW."updatedAt" := OLD."updatedAt";
   ELSE
     NEW."updatedAt" := now() AT TIME ZONE 'UTC';
   END IF;
 
-  -- the time of the delivery: the step to delivered stamps it, or keeps the day given (the carrier
-  -- delivered it before the admin marked it; the latest delivery of the parcels of the delivery
-  -- provider, deliveryEvents.service.ts): not before the send of a parcel that reached the buyer
-  -- or is on its way (one going back, back at the shop or lost reached nobody; paid, for a
-  -- pickup), never of the future (ORDER_DELIVERED_AT_INVALID). No other step writes it
-  IF NEW.status = 'delivered' AND OLD.status IS DISTINCT FROM 'delivered' THEN
+  -- the time of the delivery: the step to delivered stamps it, or keeps the moment given (the
+  -- latest delivery of the parcels delivered, follow_order_parcels; the moment an admin gives for a
+  -- pickup collected): not before the send of a parcel that reached the buyer or is on its way (one
+  -- going back, back at the shop or lost reached nobody; paid, for a pickup), never of the future
+  -- (ORDER_DELIVERED_AT_INVALID). No other step writes it, but the parcels of a delivered order
+  -- dated anew (a delivery of the carrier over the one an admin marked, follow_order_parcels)
+  IF NEW.status = 'delivered' AND (
+    OLD.status IS DISTINCT FROM 'delivered'
+    OR (
+      current_user = 'cartlify_owner' AND NEW."deliveredAt" IS NOT NULL
+      AND NEW."deliveredAt" IS DISTINCT FROM OLD."deliveredAt"
+    )
+  ) THEN
     IF NEW."deliveredAt" IS NULL THEN
       NEW."deliveredAt" := now() AT TIME ZONE 'UTC';
     ELSIF NEW."deliveredAt" > now() AT TIME ZONE 'UTC'
@@ -3296,7 +4208,7 @@ BEGIN
          (
            SELECT MAX(sh."shippedAt")
            FROM cartlify.order_shipments AS sh
-           WHERE sh."orderId" = NEW.id AND sh."returnId" IS NULL AND sh."rolledBackAt" IS NULL
+           WHERE sh."orderId" = NEW.id AND sh."returnId" IS NULL
              AND sh.state NOT IN ('returning', 'returned', 'lost')
          ),
          NEW."paidAt"
@@ -3309,8 +4221,26 @@ BEGIN
     NEW."deliveredAt" := NULL;
   END IF;
 
-  -- the time of the last step back of the shipping (shipped to paid, delivered to shipped): only
-  -- this trigger writes it; the bot leaves such an order to an admin
+  -- a pickup ready at the shop (paid to shipped, or the step back of one marked handed over by
+  -- mistake, delivered to shipped: ready again from that moment): when, for the reminder of the
+  -- buyer and the refusal of a pickup nobody collects (decision 14 of the check of the logic,
+  -- pickups.service.ts); any step away from shipped forgets the moment and the reminder
+  IF OLD.status IN ('paid', 'delivered') AND NEW.status = 'shipped' THEN
+    NEW."pickupReadyAt" := CASE
+      WHEN EXISTS (
+        SELECT 1 FROM cartlify.order_deliveries AS d
+        WHERE d."orderId" = NEW.id AND d.method = 'pickup'
+      ) THEN now() AT TIME ZONE 'UTC'
+    END;
+    NEW."pickupRemindedAt" := NULL;
+  ELSIF NEW.status IS DISTINCT FROM 'shipped' THEN
+    NEW."pickupReadyAt" := NULL;
+    NEW."pickupRemindedAt" := NULL;
+  END IF;
+
+  -- the time of the last step back of the shipping (a pickup taken back to paid, delivered to
+  -- shipped: a pickup an admin marked collected by mistake, an order a parcel of which is on its way
+  -- again): only this trigger writes it; the bot leaves such an order to an admin
   IF (OLD.status::text, NEW.status::text) IN (('shipped', 'paid'), ('delivered', 'shipped')) THEN
     NEW."stepBackAt" := now() AT TIME ZONE 'UTC';
   ELSE
@@ -4474,6 +5404,8 @@ BEGIN
     WHEN 'retentionNewsletterConsentDays' THEN p_policy."retentionNewsletterConsentDays"
     WHEN 'retentionNewsletterRecipientsDays' THEN p_policy."retentionNewsletterRecipientsDays"
     WHEN 'retentionTaxDocumentsDays' THEN p_policy."retentionTaxDocumentsDays"
+    WHEN 'retentionUnverifiedAccountsDays' THEN p_policy."retentionUnverifiedAccountsDays"
+    WHEN 'retentionBlockedEmailsDays' THEN p_policy."retentionBlockedEmailsDays"
     ELSE NULL
   END;
 END;
@@ -4497,7 +5429,7 @@ BEGIN
     'retentionLoginAddressesDays', 'retentionGuestDataDays', 'retentionDeletedChatsDays',
     'retentionReturnAddressesDays', 'retentionReturnPersonalDays', 'retentionRecipientDays',
     'retentionNewsletterConsentDays', 'retentionNewsletterRecipientsDays',
-    'retentionTaxDocumentsDays'
+    'retentionTaxDocumentsDays', 'retentionUnverifiedAccountsDays', 'retentionBlockedEmailsDays'
   ) THEN
     RAISE EXCEPTION 'RETENTION_FIELD_INVALID' USING ERRCODE = '22023';
   END IF;
@@ -4597,8 +5529,9 @@ $$;
 
 -- Removes the favorites and the chats of guests who have not come for as long as the term: a guest
 -- is gone when the newest of their favorites and chat messages is older. A guest who came lately
--- keeps all of it, an old favorite too; the messages go with their chats. Returns how many
--- favorites and chats went.
+-- keeps all of it, an old favorite too; the messages go with their chats. A chat handed over to a
+-- statement still open stays with it, as erase_person_data keeps it (item 2 after the last round of
+-- the logic), and goes once the statement is closed. Returns how many favorites and chats went.
 CREATE OR REPLACE FUNCTION cartlify.cleanup_guest_data () RETURNS TABLE (
   removed_favorites integer,
   removed_chats integer
@@ -4646,8 +5579,82 @@ BEGIN
 
   DELETE FROM cartlify.chat_threads AS t
   WHERE t."userId" IS NULL AND t."guestId" = ANY (v_guests)
-    AND t."lastMessageAt" <= v_now - make_interval(days => v_floor - 1);
+    AND t."lastMessageAt" <= v_now - make_interval(days => v_floor - 1)
+    AND NOT EXISTS (
+      SELECT 1 FROM cartlify.returns AS r WHERE r.id = t."closeReturnId" AND r."closedAt" IS NULL
+    );
   GET DIAGNOSTICS removed_chats = ROW_COUNT;
+
+  RETURN NEXT;
+END;
+$$;
+
+-- Makes anonymous the accounts registered and never confirmed for as long as the term counts from
+-- the registration: the email someone wrote (maybe of another person), a name and a password go the
+-- way a deletion takes them (the email deleted+<id> on the domain of the site, p_domain, the name
+-- Guest, no password, no phone, deletedAt), their sessions end, their subscriptions end, the lines of
+-- the journals about them lose their data. An account with an order (a cart too) is its owner's and
+-- stays. A blocked one goes the same way (decision 5 of the third check): the block and its reason
+-- stay, the note of root goes, and the keyed hash of its address the block wrote keeps the address
+-- closed for its own term (cleanup_blocked_emails, counted from now); one without the hash stays (its
+-- address would come free). The domain is no term: the server gives the one of the site. Returns how
+-- many went.
+CREATE OR REPLACE FUNCTION cartlify.cleanup_unverified_accounts (p_domain text) RETURNS TABLE (
+  removed_accounts integer
+) LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_now   timestamp := cartlify.retention_now();
+  v_floor integer := cartlify.retention_floor ('retentionUnverifiedAccountsDays');
+  v_id    integer;
+BEGIN
+  removed_accounts := 0;
+
+  IF COALESCE(btrim(p_domain), '') = '' THEN
+    RAISE EXCEPTION 'RETENTION_DOMAIN_REQUIRED' USING ERRCODE = '22023';
+  END IF;
+
+  IF v_floor IS NULL THEN
+    RETURN NEXT;
+    RETURN;
+  END IF;
+
+  FOR v_id IN
+    SELECT u.id
+    FROM cartlify.users AS u
+    WHERE u.role = 'USER'::cartlify."Role" AND u."isVerified" = false AND u."deletedAt" IS NULL
+      AND (u."blockedAt" IS NULL OR u."blockedEmailHash" IS NOT NULL)
+      AND u."createdAt" <= v_now - make_interval(days => v_floor - 1)
+      AND cartlify.retention_due ('retentionUnverifiedAccountsDays', u."createdAt", u."createdAt", v_now)
+      AND NOT EXISTS (SELECT 1 FROM cartlify.orders AS o WHERE o."userId" = u.id)
+    ORDER BY u.id
+    FOR UPDATE OF u SKIP LOCKED
+  LOOP
+    DELETE FROM cartlify.user_tokens AS t WHERE t."userId" = v_id;
+    PERFORM cartlify.newsletter_end_for_account (v_id);
+
+    UPDATE cartlify.users AS u
+    SET email = 'deleted+' || v_id || '@' || lower(btrim(p_domain)),
+      "passwordHash" = NULL,
+      "authProvider" = 'LOCAL',
+      "providerSub" = NULL,
+      "deletedAt" = v_now,
+      name = 'Guest',
+      "avatarUrl" = NULL,
+      "publicId" = NULL,
+      locale = NULL,
+      phone = NULL,
+      "blockNote" = NULL
+    WHERE u.id = v_id;
+
+    PERFORM cartlify.anonymize_account_log (v_id);
+    PERFORM cartlify.anonymize_admin_audit_person (v_id);
+    PERFORM cartlify.anonymize_person_access_search (v_id);
+
+    removed_accounts := removed_accounts + 1;
+  END LOOP;
 
   RETURN NEXT;
 END;
@@ -4655,7 +5662,8 @@ $$;
 
 -- Removes the chats, with their messages, of the accounts deleted as long ago as the term; a
 -- deletion keeps them for a while (an admin may still need the conversation). The term counts from
--- the deletion. Returns how many chats went.
+-- the deletion. A chat handed over to a statement still open stays with it, as erase_person_data
+-- keeps it, and goes once the statement is closed. Returns how many chats went.
 CREATE OR REPLACE FUNCTION cartlify.cleanup_deleted_accounts_chats () RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
 SET
   search_path = cartlify,
@@ -4674,40 +5682,36 @@ BEGIN
   WHERE u.id = t."userId"
     AND u."deletedAt" IS NOT NULL
     AND u."deletedAt" <= v_now - make_interval(days => v_floor - 1)
-    AND cartlify.retention_due ('retentionDeletedChatsDays', t."createdAt", u."deletedAt", v_now);
+    AND cartlify.retention_due ('retentionDeletedChatsDays', t."createdAt", u."deletedAt", v_now)
+    AND NOT EXISTS (
+      SELECT 1 FROM cartlify.returns AS r WHERE r.id = t."closeReturnId" AND r."closedAt" IS NULL
+    );
 
   GET DIAGNOSTICS v_count = ROW_COUNT;
   RETURN v_count;
 END;
 $$;
 
--- Empties the address and the browser of the closed statements of return whose term has passed;
--- the statement stays whole. The journals go with it: the lines of the buyer in the journal of the
--- statements, and the lines of the stock log and of the money journal that the buyer or the form
--- caused for the statement (the request was theirs) lose the address and the browser too, the lines
--- of the admins keep theirs.
--- The term counts from the closing of the statement. Returns how many statements it emptied.
-CREATE OR REPLACE FUNCTION cartlify.cleanup_return_addresses () RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+-- Empties the address and the browser of the statements of return named: the statement stays
+-- whole. The journals go with it: the lines of the buyer in the journal of the statements, and the
+-- lines of the stock log and of the money journal that the buyer or the form caused for the
+-- statement (the request was theirs) lose the address and the browser too, the lines of the admins
+-- keep theirs. Returns how many statements had an address or a browser. Internal: the cleanup of
+-- the term (cleanup_return_addresses) and the erasure root makes on the word of the person
+-- (erase_person_data) call it; it runs as the owner they run as.
+CREATE OR REPLACE FUNCTION cartlify.return_addresses_clear (p_ids integer[]) RETURNS integer LANGUAGE plpgsql
 SET
   search_path = cartlify,
   pg_temp AS $$
 DECLARE
-  v_now   timestamp := cartlify.retention_now();
-  v_floor integer := cartlify.retention_floor ('retentionReturnAddressesDays');
   v_count integer;
 BEGIN
-  IF v_floor IS NULL THEN
-    RETURN 0;
-  END IF;
-
   UPDATE cartlify.returns AS r
   SET
     ip = NULL,
     "userAgent" = NULL
-  WHERE r."closedAt" IS NOT NULL
-    AND r."closedAt" <= v_now - make_interval(days => v_floor - 1)
-    AND (r.ip IS NOT NULL OR r."userAgent" IS NOT NULL)
-    AND cartlify.retention_due ('retentionReturnAddressesDays', r."createdAt", r."closedAt", v_now);
+  WHERE r.id = ANY (p_ids)
+    AND (r.ip IS NOT NULL OR r."userAgent" IS NOT NULL);
 
   GET DIAGNOSTICS v_count = ROW_COUNT;
 
@@ -4718,64 +5722,43 @@ BEGIN
   SET
     ip = NULL,
     "userAgent" = NULL
-  FROM cartlify.returns AS r
-  WHERE l."returnId" = r.id
-    AND r."closedAt" IS NOT NULL
-    AND r."closedAt" <= v_now - make_interval(days => v_floor - 1)
-    AND (l.ip IS NOT NULL OR l."userAgent" IS NOT NULL)
-    AND cartlify.retention_due ('retentionReturnAddressesDays', r."createdAt", r."closedAt", v_now);
+  WHERE l."returnId" = ANY (p_ids)
+    AND (l.ip IS NOT NULL OR l."userAgent" IS NOT NULL);
 
   UPDATE cartlify.stock_log AS l
   SET
     ip = NULL,
     "userAgent" = NULL
   FROM cartlify.return_items AS i
-  JOIN cartlify.returns AS r ON r.id = i."returnId"
   WHERE l."returnItemId" = i.id
-    AND r."closedAt" IS NOT NULL
-    AND r."closedAt" <= v_now - make_interval(days => v_floor - 1)
+    AND i."returnId" = ANY (p_ids)
     AND l."actorRole" IS DISTINCT FROM 'ADMIN'
     AND l."actorRole" IS DISTINCT FROM 'ROOT'
-    AND (l.ip IS NOT NULL OR l."userAgent" IS NOT NULL)
-    AND cartlify.retention_due ('retentionReturnAddressesDays', r."createdAt", r."closedAt", v_now);
+    AND (l.ip IS NOT NULL OR l."userAgent" IS NOT NULL);
 
   UPDATE cartlify.money_log AS l
   SET
     ip = NULL,
     "userAgent" = NULL
-  FROM cartlify.returns AS r
-  WHERE l."returnId" = r.id
-    AND r."closedAt" IS NOT NULL
-    AND r."closedAt" <= v_now - make_interval(days => v_floor - 1)
+  WHERE l."returnId" = ANY (p_ids)
     AND l."actorRole" IS DISTINCT FROM 'ADMIN'
     AND l."actorRole" IS DISTINCT FROM 'ROOT'
-    AND (l.ip IS NOT NULL OR l."userAgent" IS NOT NULL)
-    AND cartlify.retention_due ('retentionReturnAddressesDays', r."createdAt", r."closedAt", v_now);
+    AND (l.ip IS NOT NULL OR l."userAgent" IS NOT NULL);
 
   RETURN v_count;
 END;
 $$;
 
--- Makes the personal data of the closed statements of return anonymous once their term has passed:
--- the name and the email of the statement become the made-up ones the copy of prod has
--- (Recipient Customer, return+<id>@example.com), the words of the buyer, the link of the parcel and
--- the note of the root go, the number of the parcel is made up, the notes of the rows (the reason
--- money was lowered) and the notes of the lines of the money journal of the statement (the way money
--- was sent outside the app, with the way back paid back) become made up, and the words of
--- the provider about a failed transfer go. So do, by the same term from the moment the line was
--- written, the notes of the money outside the app tied to no statement: a refund of a late payment,
--- made by hand or a compensation that root sent another way. The notes in the lines of the statement
--- in the journal of the statements, and in the lines of the admin log that name it (a decision on
--- what held its order), become the word anonymized. The money, the goods, the dates and the reasons stay:
--- the reports stand on them. The term counts from the closing of the statement. Returns how many
--- statements it made anonymous.
-CREATE OR REPLACE FUNCTION cartlify.cleanup_return_personal () RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+-- Empties the address and the browser of the closed statements of return whose term has passed
+-- (return_addresses_clear). The term counts from the closing of the statement. Returns how many
+-- statements it emptied.
+CREATE OR REPLACE FUNCTION cartlify.cleanup_return_addresses () RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
 SET
   search_path = cartlify,
   pg_temp AS $$
 DECLARE
   v_now   timestamp := cartlify.retention_now();
-  v_floor integer := cartlify.retention_floor ('retentionReturnPersonalDays');
+  v_floor integer := cartlify.retention_floor ('retentionReturnAddressesDays');
   v_ids   integer[];
 BEGIN
   IF v_floor IS NULL THEN
@@ -4787,9 +5770,31 @@ BEGIN
   FROM cartlify.returns AS r
   WHERE r."closedAt" IS NOT NULL
     AND r."closedAt" <= v_now - make_interval(days => v_floor - 1)
-    AND r."contactEmail" <> 'return+' || r.id || '@example.com'
-    AND cartlify.retention_due ('retentionReturnPersonalDays', r."createdAt", r."closedAt", v_now);
+    AND cartlify.retention_due ('retentionReturnAddressesDays', r."createdAt", r."closedAt", v_now);
 
+  RETURN cartlify.return_addresses_clear (v_ids);
+END;
+$$;
+
+-- Makes the personal data of the statements of return named anonymous: the name and the email of
+-- the statement become the made-up ones the copy of prod has (Recipient Customer,
+-- return+<id>@example.com), the words of the buyer, the link of the parcel and the note of the root
+-- go, the number of the parcel is made up, the notes of the rows (the reason money was lowered) and
+-- the notes of the lines of the money journal of the statement (the way money was sent outside the
+-- app, with the way back paid back) become made up, and the words of the provider about a failed
+-- transfer go. The notes in the lines of the statement in the journal of the statements, and in the
+-- lines of the admin log that name it (a decision on what held its order), become the word
+-- anonymized. The money, the goods, the dates and the reasons stay: the reports stand on them, and
+-- the lines of the money journal and the tax documents are what the law keeps. Internal: the cleanup
+-- of the term (cleanup_return_personal) and the erasure root makes on the word of the person
+-- (erase_person_data) call it, with closed statements only; it runs as the owner they run as.
+CREATE OR REPLACE FUNCTION cartlify.return_personal_clear (p_ids integer[]) RETURNS void LANGUAGE plpgsql
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_ids integer[] := p_ids;
+BEGIN
   UPDATE cartlify.returns AS r
   SET
     "contactName" = 'Recipient Customer',
@@ -4835,6 +5840,36 @@ BEGIN
     "failureText" = NULL
   WHERE l."returnId" = ANY (v_ids)
     AND (l.note IS NOT NULL OR l."failureText" IS NOT NULL);
+END;
+$$;
+
+-- Makes the personal data of the closed statements of return anonymous once their term has passed
+-- (return_personal_clear). So do, by the same term from the moment the line was written, the notes
+-- of the money outside the app tied to no statement: a refund of a late payment, made by hand or a
+-- compensation that root sent another way. The term counts from the closing of the statement.
+-- Returns how many statements it made anonymous.
+CREATE OR REPLACE FUNCTION cartlify.cleanup_return_personal () RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_now   timestamp := cartlify.retention_now();
+  v_floor integer := cartlify.retention_floor ('retentionReturnPersonalDays');
+  v_ids   integer[];
+BEGIN
+  IF v_floor IS NULL THEN
+    RETURN 0;
+  END IF;
+
+  SELECT coalesce(array_agg(r.id), ARRAY[]::integer[])
+  INTO v_ids
+  FROM cartlify.returns AS r
+  WHERE r."closedAt" IS NOT NULL
+    AND r."closedAt" <= v_now - make_interval(days => v_floor - 1)
+    AND r."contactEmail" <> 'return+' || r.id || '@example.com'
+    AND cartlify.retention_due ('retentionReturnPersonalDays', r."createdAt", r."closedAt", v_now);
+
+  PERFORM cartlify.return_personal_clear (v_ids);
 
   -- the money of a refund of a late payment, made by hand or a compensation that root sent another
   -- way, and what the buyer gave back for a share of money already with them: its note is kept for
@@ -4853,6 +5888,154 @@ BEGIN
     AND cartlify.retention_due ('retentionReturnPersonalDays', l."createdAt", l."createdAt", v_now);
 
   RETURN cardinality(v_ids);
+END;
+$$;
+
+-- Root erases, on the word of a person without an account (a guest, a person whose account is
+-- deleted, a person who wrote the public form from an address of no account), what the shop keeps
+-- of them before the terms of the privacy policy end, the same way the cleanups of the terms do:
+--   the statements of return found by the email of their contact (p_email, trimmed and in lower
+--   case) or the one statement named (p_return_id) lose their personal data and their addresses
+--   (return_personal_clear, return_addresses_clear); a statement still open keeps them, it is being
+--   worked and its mails go to its contact: it is counted as open, and erased later the same way;
+--   the chats of a guest go with their messages, and the favorites of that guest (cleanup_guest_data):
+--   the chats handed over to the statements found and every other chat of the same guest, or the
+--   chat named (p_chat_id) with every chat of its guest; a chat of a deleted account named, or
+--   handed over to a statement found, goes with every chat of that account, and so do the favorites
+--   of the guest. A chat handed over to a statement still open stays with it (item 11 of the last
+--   round of the logic): it is counted as kept, and goes when root asks again once the statement is
+--   closed; the other chats of its guest go now (item 2 after the last round of the logic).
+-- What the law keeps stays: the lines of the money journal (their notes are made up, as the cleanup
+-- makes them) and the tax documents with their buyer (cleanup_tax_document_buyers empties it after
+-- its own term). Exactly one of the three keys (PERSON_ERASE_KEY_INVALID). An email of a live
+-- account, a statement whose contact is the email of a live account, a chat of a live account are
+-- data of a person with an account (PERSON_HAS_ACCOUNT): the person deletes the account, or root
+-- deletes it. RETURN_NOT_FOUND, CHAT_NOT_FOUND for a key that names nothing. Root only, with an
+-- account (PERSON_ERASE_FORBIDDEN). Returns how many statements it made anonymous, how many it left
+-- because they are open, how many chats and favorites went, how many chats it kept for the open
+-- statements. Repeated, it erases nothing more.
+CREATE OR REPLACE FUNCTION cartlify.erase_person_data (
+  p_email text,
+  p_return_id integer,
+  p_chat_id uuid
+) RETURNS TABLE (
+  erased_returns integer,
+  open_returns integer,
+  removed_chats integer,
+  removed_favorites integer,
+  kept_chats integer
+) LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_email   text := lower(btrim(p_email));
+  v_ids     integer[] := ARRAY[]::integer[];
+  v_closed  integer[];
+  v_guests  uuid[];
+  v_users   integer[];
+  v_chat    record;
+BEGIN
+  IF NOT cartlify.is_root () OR cartlify.current_actor_id () IS NULL THEN
+    RAISE EXCEPTION 'PERSON_ERASE_FORBIDDEN';
+  END IF;
+
+  IF (CASE WHEN COALESCE(v_email, '') <> '' THEN 1 ELSE 0 END)
+     + (CASE WHEN p_return_id IS NOT NULL THEN 1 ELSE 0 END)
+     + (CASE WHEN p_chat_id IS NOT NULL THEN 1 ELSE 0 END) <> 1 THEN
+    RAISE EXCEPTION 'PERSON_ERASE_KEY_INVALID' USING ERRCODE = '22023';
+  END IF;
+
+  IF COALESCE(v_email, '') <> '' THEN
+    IF EXISTS (
+      SELECT 1 FROM cartlify.users AS u
+      WHERE lower(u.email) = v_email AND u."deletedAt" IS NULL
+    ) THEN
+      RAISE EXCEPTION 'PERSON_HAS_ACCOUNT';
+    END IF;
+
+    SELECT coalesce(array_agg(r.id ORDER BY r.id), ARRAY[]::integer[])
+    INTO v_ids
+    FROM cartlify.returns AS r
+    WHERE lower(r."contactEmail") = v_email;
+  ELSIF p_return_id IS NOT NULL THEN
+    IF NOT EXISTS (SELECT 1 FROM cartlify.returns AS r WHERE r.id = p_return_id) THEN
+      RAISE EXCEPTION 'RETURN_NOT_FOUND';
+    END IF;
+
+    IF EXISTS (
+      SELECT 1
+      FROM cartlify.returns AS r
+      JOIN cartlify.users AS u ON lower(u.email) = lower(r."contactEmail")
+      WHERE r.id = p_return_id AND u."deletedAt" IS NULL
+    ) THEN
+      RAISE EXCEPTION 'PERSON_HAS_ACCOUNT';
+    END IF;
+
+    v_ids := ARRAY[p_return_id];
+  ELSE
+    SELECT t."userId", t."guestId", (u.id IS NOT NULL AND u."deletedAt" IS NULL) AS live
+    INTO v_chat
+    FROM cartlify.chat_threads AS t
+    LEFT JOIN cartlify.users AS u ON u.id = t."userId"
+    WHERE t.id = p_chat_id;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'CHAT_NOT_FOUND';
+    END IF;
+
+    IF v_chat.live THEN
+      RAISE EXCEPTION 'PERSON_HAS_ACCOUNT';
+    END IF;
+  END IF;
+
+  -- the statements are taken in the order of their ids, as every step on a statement takes them
+  PERFORM 1 FROM cartlify.returns AS r WHERE r.id = ANY (v_ids) ORDER BY r.id FOR UPDATE;
+
+  SELECT
+    coalesce(array_agg(r.id ORDER BY r.id) FILTER (WHERE r."closedAt" IS NOT NULL), ARRAY[]::integer[]),
+    count(*) FILTER (WHERE r."closedAt" IS NULL)::integer,
+    count(*) FILTER (
+      WHERE r."closedAt" IS NOT NULL AND r."contactEmail" <> 'return+' || r.id || '@example.com'
+    )::integer
+  INTO v_closed, open_returns, erased_returns
+  FROM cartlify.returns AS r
+  WHERE r.id = ANY (v_ids);
+
+  PERFORM cartlify.return_personal_clear (v_closed);
+  PERFORM cartlify.return_addresses_clear (v_closed);
+
+  -- whose chats go: the guest or the deleted account of the chat named, or of the chats handed over
+  -- to the statements found, open or closed
+  SELECT
+    coalesce(array_agg(DISTINCT t."guestId") FILTER (WHERE t."userId" IS NULL AND t."guestId" IS NOT NULL), ARRAY[]::uuid[]),
+    coalesce(array_agg(DISTINCT t."userId") FILTER (WHERE u."deletedAt" IS NOT NULL), ARRAY[]::integer[])
+  INTO v_guests, v_users
+  FROM cartlify.chat_threads AS t
+  LEFT JOIN cartlify.users AS u ON u.id = t."userId"
+  WHERE t.id = p_chat_id OR t."closeReturnId" = ANY (v_ids);
+
+  -- a chat handed over to a statement still open stays with it
+  DELETE FROM cartlify.chat_threads AS t
+  WHERE ((t."userId" IS NULL AND t."guestId" = ANY (v_guests)) OR t."userId" = ANY (v_users))
+    AND NOT EXISTS (
+      SELECT 1 FROM cartlify.returns AS r WHERE r.id = t."closeReturnId" AND r."closedAt" IS NULL
+    );
+  GET DIAGNOSTICS removed_chats = ROW_COUNT;
+
+  SELECT count(*)::integer
+  INTO kept_chats
+  FROM cartlify.chat_threads AS t
+  JOIN cartlify.returns AS r ON r.id = t."closeReturnId" AND r."closedAt" IS NULL
+  WHERE r.id = ANY (v_ids)
+    OR (t."userId" IS NULL AND t."guestId" = ANY (v_guests))
+    OR t."userId" = ANY (v_users);
+
+  DELETE FROM cartlify.favorites AS f
+  WHERE f."userId" IS NULL AND f."guestId" = ANY (v_guests);
+  GET DIAGNOSTICS removed_favorites = ROW_COUNT;
+
+  RETURN NEXT;
 END;
 $$;
 
@@ -5442,6 +6625,29 @@ BEGIN
     RAISE EXCEPTION 'USER_UPDATE_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
 
+  -- the block of an account is root's alone (decision 17 of the check of the logic): the person never
+  -- lets themselves in again. The hash of the address of a blocked account is written by the block
+  -- (root) and emptied by root letting it in again or, once it is deleted, by the cleanup of its term
+  -- (cleanup_blocked_emails). The cleanup of the accounts never confirmed takes the note of root
+  -- with the rest of the person (cleanup_unverified_accounts), the block stays
+  IF (NEW."blockedAt", NEW."blockReason", NEW."blockNote")
+       IS DISTINCT FROM (OLD."blockedAt", OLD."blockReason", OLD."blockNote")
+     AND NOT cartlify.is_root()
+     AND NOT (
+       current_user = 'cartlify_owner'
+       AND OLD."isVerified" = false AND OLD."deletedAt" IS NULL AND NEW."deletedAt" IS NOT NULL
+       AND NEW."blockNote" IS NULL
+       AND (NEW."blockedAt", NEW."blockReason") IS NOT DISTINCT FROM (OLD."blockedAt", OLD."blockReason")
+     ) THEN
+    RAISE EXCEPTION 'USER_UPDATE_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW."blockedEmailHash" IS DISTINCT FROM OLD."blockedEmailHash"
+     AND NOT cartlify.is_root()
+     AND NOT (current_user = 'cartlify_owner' AND NEW."blockedEmailHash" IS NULL) THEN
+    RAISE EXCEPTION 'USER_UPDATE_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
   -- the counts of the removals go one up at a time, only with the removal (remove_user_avatar,
   -- reviews_after_delete), and the last login only later (account_log_after_insert); root included
   IF NEW."avatarRemovals" IS DISTINCT FROM OLD."avatarRemovals"
@@ -5481,6 +6687,44 @@ BEGIN
   END IF;
 
   IF cartlify.is_root() THEN
+    RETURN NEW;
+  END IF;
+
+  -- the change of the email by its links (auth_confirm_email_change, auth_undo_email_change): the
+  -- address waiting for its confirmation, or the one before it, and nothing else
+  IF current_user = 'cartlify_owner'
+     AND OLD."deletedAt" IS NULL
+     AND (NEW.email = OLD."pendingEmail" OR NEW.email = OLD."previousEmail")
+     AND v_changed <@ ARRAY['email', 'pendingEmail', 'previousEmail', 'updatedAt'] THEN
+    RETURN NEW;
+  END IF;
+
+  -- the cleanup of the addresses of a change once their links are over (cleanup_previous_emails)
+  IF current_user = 'cartlify_owner'
+     AND (NEW."previousEmail" IS NULL OR NEW."previousEmail" = OLD."previousEmail")
+     AND (NEW."pendingEmail" IS NULL OR NEW."pendingEmail" = OLD."pendingEmail")
+     AND v_changed <@ ARRAY['previousEmail', 'pendingEmail'] THEN
+    RETURN NEW;
+  END IF;
+
+  -- the cleanup of the hash of the address of a blocked account deleted long ago
+  -- (cleanup_blocked_emails), checked above
+  IF current_user = 'cartlify_owner' AND v_changed <@ ARRAY['blockedEmailHash'] THEN
+    RETURN NEW;
+  END IF;
+
+  -- the cleanup of the accounts never confirmed makes one anonymous the way a deletion does
+  -- (cleanup_unverified_accounts): its email on the domain of the site, the name Guest, nothing else
+  IF current_user = 'cartlify_owner'
+     AND OLD."isVerified" = false AND OLD."deletedAt" IS NULL AND NEW."deletedAt" IS NOT NULL
+     AND NEW.email LIKE 'deleted+' || OLD.id || '@%'
+     AND NEW.name = 'Guest' AND NEW."passwordHash" IS NULL AND NEW."providerSub" IS NULL
+     AND NEW."avatarUrl" IS NULL AND NEW."publicId" IS NULL AND NEW.phone IS NULL
+     AND NEW.locale IS NULL AND NEW."isVerified" = false
+     AND v_changed <@ ARRAY[
+       'email', 'passwordHash', 'authProvider', 'providerSub', 'deletedAt', 'name', 'avatarUrl',
+       'publicId', 'locale', 'phone', 'blockNote', 'updatedAt'
+     ] THEN
     RETURN NEW;
   END IF;
 
@@ -5872,7 +7116,9 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  IF current_user = 'cartlify_owner' AND v_changed <@ ARRAY['remaining'] THEN
+  -- the remaining units at every step of the stock; the cost and the last good day only by root's
+  -- correction (correct_product_batch)
+  IF current_user = 'cartlify_owner' AND v_changed <@ ARRAY['remaining', 'unitCost', 'expiresAt'] THEN
     RETURN NEW;
   END IF;
 
@@ -5954,9 +7200,10 @@ CREATE TRIGGER trg_review_votes_update_columns
 BEFORE UPDATE ON cartlify.review_votes FOR EACH ROW
 EXECUTE FUNCTION cartlify.review_votes_update_columns ();
 
--- Guard of orders: an admin or root takes the shipping steps, one on or one back (a step over
--- is not allowed), and the step to delivered and back carries deliveredAt, which the database
--- sets; the steps of the database change the total, the confirmation (with the term of the
+-- Guard of orders: an admin or root takes the shipping steps of a pickup, one on or one back (a
+-- step over is not allowed), and the step to delivered and back carries deliveredAt, which the
+-- database sets; an order sent by parcels (a manual one, one of a carrier) follows them only
+-- (follow_order_parcels); the steps of the database change the total, the confirmation (with the term of the
 -- contract it keeps) and the reservation, the payment, and the state of the order as to its
 -- statements of return with the cancel they bring (refresh_return_state). The owner
 -- changes nothing of an order with a plain update: where it goes is written in order_deliveries.
@@ -5968,6 +7215,53 @@ DECLARE
   );
 BEGIN
   IF (SELECT r.rolsuper FROM pg_roles AS r WHERE r.rolname = current_user) THEN
+    RETURN NEW;
+  END IF;
+
+  -- the labels not kept of an order (add_unkept_parcel, confirm_unkept_parcel), and nothing else
+  IF current_user = 'cartlify_owner' AND v_changed <@ ARRAY['unkeptParcels', 'updatedAt'] THEN
+    RETURN NEW;
+  END IF;
+
+  -- the mails of the buyer that did not arrive (apply_buyer_mail_event, clear_bounced_mails, the
+  -- change of the email of the account), and nothing else
+  IF current_user = 'cartlify_owner' AND v_changed <@ ARRAY['bouncedMails', 'mailsReached', 'updatedAt'] THEN
+    RETURN NEW;
+  END IF;
+
+  -- the count of a pickup held from its hand-over starts anew (restart_held_pickups)
+  IF cartlify.is_system() AND current_user = 'cartlify_owner' AND OLD.status = 'shipped'
+     AND OLD."pickupReadyAt" IS NOT NULL AND NEW."pickupReadyAt" IS NOT NULL
+     AND NEW."pickupRemindedAt" IS NULL
+     AND v_changed <@ ARRAY['pickupReadyAt', 'pickupRemindedAt', 'updatedAt'] THEN
+    RETURN NEW;
+  END IF;
+
+  -- the reminder of a pickup ready and not collected, once (mark_pickup_reminded)
+  IF cartlify.is_system() AND OLD.status = 'shipped' AND OLD."pickupReadyAt" IS NOT NULL
+     AND OLD."pickupRemindedAt" IS NULL AND NEW."pickupRemindedAt" IS NOT NULL
+     AND v_changed <@ ARRAY['pickupRemindedAt', 'updatedAt'] THEN
+    RETURN NEW;
+  END IF;
+
+  -- the payment page open for the reservation (orderTimeoutQueue.helper.ts): the system keeps its
+  -- link beside the one of Redis, and nothing else
+  IF cartlify.is_system() AND v_changed <@ ARRAY['paymentPage', 'updatedAt'] THEN
+    RETURN NEW;
+  END IF;
+
+  -- the mail of the payment the worker gave up, once (give_up_order_paid_mails)
+  IF current_user = 'cartlify_owner' AND cartlify.is_system() AND OLD."paidAt" IS NOT NULL
+     AND OLD."paidMailAt" IS NULL AND OLD."paidMailFailedAt" IS NULL
+     AND NEW."paidMailFailedAt" IS NOT NULL
+     AND v_changed <@ ARRAY['paidMailFailedAt', 'updatedAt'] THEN
+    RETURN NEW;
+  END IF;
+
+  -- the mail of the payment went (sendOrderPaidEmail, the worker of the money): the system marks it
+  -- once, and nothing else
+  IF cartlify.is_system() AND OLD."paidAt" IS NOT NULL AND OLD."paidMailAt" IS NULL
+     AND NEW."paidMailAt" IS NOT NULL AND v_changed <@ ARRAY['paidMailAt', 'updatedAt'] THEN
     RETURN NEW;
   END IF;
 
@@ -5996,13 +7290,41 @@ BEGIN
     END IF;
   END IF;
 
-  -- the steps of the shipping: paid to shipped to delivered, and one step back of each; a step
-  -- over (paid to delivered) is not one
+  -- an order sent by parcels follows them (follow_order_parcels): paid to shipped, shipped to
+  -- delivered with the moment of the latest delivery, delivered back to shipped, a delivered one
+  -- dated anew; nothing else
+  IF current_user = 'cartlify_owner'
+     AND (OLD.status::text, NEW.status::text) IN (
+       ('paid', 'shipped'), ('shipped', 'delivered'), ('delivered', 'shipped'),
+       ('delivered', 'delivered')
+     )
+     AND v_changed <@ ARRAY['status', 'deliveredAt', 'stepBackAt', 'statusMails', 'updatedAt'] THEN
+    RETURN NEW;
+  END IF;
+
+  -- the mails of the moves of an order the app sent (orderMoveMails.helper.ts), and the ones
+  -- follow_money_received owes nobody (an order made current again by money the buyer gave back): the
+  -- list emptied, nothing else
+  IF cartlify.current_actor_role() IN ('ADMIN', 'ROOT')
+     AND OLD."statusMails" <> '[]'::jsonb
+     AND NEW."statusMails" = '[]'::jsonb
+     AND v_changed <@ ARRAY['statusMails', 'updatedAt'] THEN
+    RETURN NEW;
+  END IF;
+
+  -- the steps of the shipping of a pickup: paid to shipped to delivered, and one step back of each;
+  -- a step over (paid to delivered) is not one. An order sent by parcels (a manual one, one of a
+  -- carrier) is never stepped so: it follows its parcels (above)
   IF cartlify.current_actor_role() IN ('ADMIN', 'ROOT')
      AND (OLD.status::text, NEW.status::text) IN (
        ('paid', 'shipped'), ('shipped', 'delivered'), ('shipped', 'paid'), ('delivered', 'shipped')
      )
-     AND v_changed <@ ARRAY['status', 'deliveredAt', 'stepBackAt', 'updatedAt'] THEN
+     AND EXISTS (
+       SELECT 1 FROM cartlify.order_deliveries AS d WHERE d."orderId" = OLD.id AND d.method = 'pickup'
+     )
+     AND v_changed <@ ARRAY[
+       'status', 'deliveredAt', 'stepBackAt', 'pickupReadyAt', 'pickupRemindedAt', 'updatedAt'
+     ] THEN
     RETURN NEW;
   END IF;
 
@@ -6059,7 +7381,17 @@ BEGIN
          AND NEW.status = 'cancelled'
          AND NEW."cancelledAt" IS NOT NULL
          AND NEW.holds = '[]'::jsonb
-         AND v_changed <@ ARRAY['status', 'cancelledAt', 'holds', 'updatedAt']
+         AND v_changed <@ ARRAY[
+           'status', 'cancelledAt', 'holds', 'pickupReadyAt', 'pickupRemindedAt', 'updatedAt'
+         ]
+       )
+       -- record_money_received: an order its returns cancelled that they no longer give back in
+       -- full is paid again, and follows its parcels (follow_order_parcels)
+       OR (
+         OLD.status = 'cancelled'
+         AND NEW.status = 'paid'
+         AND NEW."cancelledAt" IS NULL
+         AND v_changed <@ ARRAY['status', 'cancelledAt', 'updatedAt']
        )
        -- refresh_return_state: where the order stands as to its statements, nothing else
        OR v_changed <@ ARRAY['returnStatus', 'updatedAt']
@@ -6106,8 +7438,9 @@ EXECUTE FUNCTION cartlify.order_deliveries_before_update ();
 -- root corrects the person and the address of a paid order (the policy) and picks another carrier
 -- of the delivery provider, or sends an order of a carrier by hand (the method carrier to manual),
 -- never another method or the price, nor the country of an order whose tax the confirmation fixed
--- (the tax and its documents are of that country); the price and the tax are fixed by
--- confirm_order, a step of the database.
+-- (the tax and its documents are of that country); with such a change the app keeps the number of a
+-- parcel the provider may have made with the old data (staleParcelRef, with the carrier it was
+-- asked of: staleParcelCarrier) and empties it once the provider was asked; the price and the tax are fixed by confirm_order, a step of the database.
 CREATE OR REPLACE FUNCTION cartlify.order_deliveries_update_columns () RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   v_changed text[] := ARRAY(
@@ -6171,7 +7504,7 @@ BEGIN
      AND v_changed <@ ARRAY[
        'recipientFirstName', 'recipientLastName', 'recipientPhone', 'country', 'postalCode', 'city',
        'street', 'house', 'apartment', 'note', 'method', 'carrierName', 'carrierService',
-       'carrierConnection', 'updatedAt'
+       'carrierConnection', 'staleParcelRef', 'staleParcelCarrier', 'updatedAt'
      ]
      AND (NOT 'method' = ANY (v_changed) OR (OLD.method = 'carrier' AND NEW.method = 'manual'))
      AND (NOT 'country' = ANY (v_changed) OR OLD."taxRule" IS NULL) THEN
@@ -6189,26 +7522,62 @@ BEFORE UPDATE ON cartlify.order_deliveries FOR EACH ROW
 EXECUTE FUNCTION cartlify.order_deliveries_update_columns ();
 
 -- Stamps updatedAt of a shipment on every update (utc without a zone, as prisma writes it), and
--- owns two moments of a parcel of the delivery provider, as the guard of the orders owns the
--- delivery of an order. deliveredAt, only while the parcel stands delivered: the moment the step
--- gives (the event of the carrier, the day the admin gives with the step of the order), now when
--- none is (the same now as the order of the same transaction). revivedAt: the carrier took it
--- while it waited for its void (an event moved it out of void_pending): such a parcel sends its
--- order only by the hand of an admin (the alert parcels_ahead_of_order); forgotten once the parcel
--- is only made again (a step back). What else an update writes there is overwritten (db/06,
+-- owns two moments of a parcel, as the guard of the orders owns the delivery of an order.
+-- deliveredAt, only while the parcel stands delivered: the moment the step gives (the event of the
+-- carrier, the moment an admin gives with the step of the parcel), now when none is (the same now as
+-- the order of the same transaction). The mark of an admin (stateByHand) only with an end of the
+-- parcel an admin set (delivered, back at the shop, lost), and the moment of that step
+-- (stateByHandAt, now): an end the carrier tells writes over a different one of the admin only when
+-- it is later (deliveryEvents.service.ts; item 3 after the last round of the logic).
+-- revivedAt: the carrier took it while it waited for its void (an event moved it out of
+-- void_pending): the alert parcels_ahead_of_order keeps its order before the admin; forgotten once
+-- the parcel is only made again. What else an update writes there is overwritten (db/06,
 -- order_shipments_moments_chk).
 CREATE OR REPLACE FUNCTION cartlify.order_shipments_before_update () RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF NEW.state = 'delivered' AND OLD.state IS DISTINCT FROM 'delivered' THEN
-    NEW."deliveredAt" := COALESCE(NEW."deliveredAt", now() AT TIME ZONE 'UTC');
+  -- the moment of the delivery: the one given (an event of the carrier, an admin), now when none
+  -- (in milliseconds, as the column keeps it: now in microseconds would be rounded up when written,
+  -- a fraction of a millisecond in the future); never of the future nor before the send
+  -- (PARCEL_DELIVERED_AT_INVALID). An event of the carrier that delivers a parcel an admin marked
+  -- delivered writes its own moment over the one of the admin
+  IF NEW.state = 'delivered'
+     AND (OLD.state IS DISTINCT FROM 'delivered' OR (OLD."stateByHand" AND NOT NEW."stateByHand")) THEN
+    NEW."deliveredAt" := COALESCE(
+      NEW."deliveredAt", date_trunc('milliseconds', now() AT TIME ZONE 'UTC')
+    );
+    IF NEW."deliveredAt" > now() AT TIME ZONE 'UTC'
+       OR NEW."deliveredAt" < COALESCE(NEW."shippedAt", NEW."deliveredAt") THEN
+      RAISE EXCEPTION 'PARCEL_DELIVERED_AT_INVALID' USING ERRCODE = 'check_violation';
+    END IF;
   ELSIF NEW.state = 'delivered' THEN
     NEW."deliveredAt" := OLD."deliveredAt";
   ELSE
     NEW."deliveredAt" := NULL;
   END IF;
 
+  -- the mark of an admin goes with an end of the parcel only (a parcel on its way again, or moved
+  -- on by the carrier, is no step of an admin)
+  IF NEW.state NOT IN ('delivered', 'returned', 'lost') THEN
+    NEW."stateByHand" := false;
+  END IF;
+
+  IF NOT NEW."stateByHand" THEN
+    NEW."stateByHandAt" := NULL;
+  ELSIF NOT OLD."stateByHand" OR OLD.state IS DISTINCT FROM NEW.state THEN
+    NEW."stateByHandAt" := date_trunc('milliseconds', now() AT TIME ZONE 'UTC');
+  ELSE
+    NEW."stateByHandAt" := OLD."stateByHandAt";
+  END IF;
+
   IF OLD.state = 'void_pending' AND NEW.state NOT IN ('created', 'void_pending', 'voided') THEN
     NEW."revivedAt" := now() AT TIME ZONE 'UTC';
+  -- a voided parcel the carrier took after all stays voided and is marked once (the events of
+  -- the provider set the mark, the alert parcels_ahead_of_order holds it)
+  ELSIF OLD.state = 'voided' AND NEW.state = 'voided' THEN
+    NEW."revivedAt" := COALESCE(
+      OLD."revivedAt",
+      CASE WHEN NEW."revivedAt" IS NOT NULL THEN now() AT TIME ZONE 'UTC' END
+    );
   ELSIF NEW.state IN ('created', 'void_pending', 'voided') THEN
     NEW."revivedAt" := NULL;
   ELSE
@@ -6235,18 +7604,26 @@ BEFORE UPDATE ON cartlify.order_shipments FOR EACH ROW
 EXECUTE FUNCTION cartlify.order_shipments_before_update ();
 
 -- Guard of the parcels of an order. A send of the order: an admin or root corrects the carrier, the
--- number and the link, marks the send as no expense (the shop owes the carrier nothing for it), and
--- rolls it back once; a send that was rolled back is history, only that mark changes. A parcel of a
+-- number and the link; a send recorded by mistake is corrected by a step of its parcel. A parcel of a
 -- statement: only the functions of the owner change it, and only what the buyer told of it before it
 -- was confirmed (the carrier, the number, the link, the time, what they paid), the confirmation once,
 -- what the buyer paid as the admin set it from the receipt, and the made-up number and the empty
 -- link of the retention cleanup; never the order, the statement or the direction. A parcel of the
--- delivery provider: an admin or the system moves it on from made (sent with the time of its send,
--- delivered, back, lost), never back to made and never to voided, which only void_order_parcel does
+-- delivery provider: the system moves it on from made as the carrier tells (sent, delivered, back,
+-- lost), an admin only the ways of the step of a parcel (made to sent when the carrier took it and
+-- says nothing, sent to delivered and back, on its way back to back or lost, made to its void), never back to made
+-- and never to voided, which only void_order_parcel does
 -- (with its cost); the functions of the owner send it to its void and void it; a voided parcel stays
--- as it is. What a parcel cost the shop is in the money journal, not on the row. The moments of
--- a parcel of the provider (deliveredAt, revivedAt) move with its state only, as the trigger of the
--- updates writes them.
+-- as it is. A parcel an admin marked delivered (stateByHand: a send by hand, or a parcel of the
+-- provider the carrier says nothing more of) is the only delivered one that leaves its state: back to
+-- sent by an admin, or on by an event of the carrier; a send by hand moves between sent and
+-- delivered only. A parcel on its way back an admin marked back at the shop or lost (stateByHand: the
+-- carrier says nothing more of it) is moved on by a later end the carrier tells, or taken back to
+-- its way back by an admin while no statement has a result on its units (PARCEL_STATEMENT_SETTLED:
+-- the goods taken on the shelf, written off, their money decided; item 3 after the last round of
+-- the logic). The mark comes with a step of the state only. What a parcel cost the shop is in the money journal, not on the row. The moments of
+-- a parcel (deliveredAt, revivedAt) move with its state only, as the trigger of the updates writes
+-- them.
 CREATE OR REPLACE FUNCTION cartlify.order_shipments_update_columns () RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   v_changed text[] := ARRAY(
@@ -6258,23 +7635,73 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  -- an end an admin set taken back to the way back: not once a statement made since the parcel
+  -- went has a result on its units (the goods, the money)
+  IF OLD."returnId" IS NULL AND OLD.state IN ('returned', 'lost') AND NEW.state = 'returning'
+     AND OLD."stateByHand" AND NOT cartlify.is_system ()
+     AND EXISTS (
+       SELECT 1
+       FROM cartlify.shipment_boxes AS b
+       CROSS JOIN LATERAL jsonb_array_elements(b.items) AS e
+       JOIN cartlify.return_items AS i ON i."orderItemId" = (e.value ->> 'orderItemId')::integer
+       JOIN cartlify.returns AS r ON r.id = i."returnId"
+       WHERE b."shipmentId" = OLD.id
+         AND r."createdAt" >= COALESCE(OLD."shippedAt", r."createdAt")
+         AND (i.goods <> 'expected' OR i.money <> 'not_refunded')
+     ) THEN
+    RAISE EXCEPTION 'PARCEL_STATEMENT_SETTLED' USING ERRCODE = 'check_violation';
+  END IF;
+
   IF OLD."returnId" IS NULL
      AND cartlify.current_actor_role() IN ('ADMIN', 'ROOT')
      AND v_changed <@ ARRAY[
-       'carrier', 'trackingNumber', 'trackingUrl', 'expense', 'rolledBackAt', 'state', 'shippedAt',
-       'deliveredAt', 'revivedAt', 'updatedAt'
+       'carrier', 'trackingNumber', 'trackingUrl', 'state', 'shippedAt', 'deliveredAt',
+       'stateByHand', 'stateByHandAt', 'revivedAt', 'problemAt', 'problemEventAt', 'problemCode',
+       'problemClearedAt', 'updatedAt'
      ]
-     AND (OLD."rolledBackAt" IS NULL OR v_changed <@ ARRAY['expense', 'updatedAt'])
      AND OLD.state <> 'voided'
+     -- a delivered parcel leaves its state only when an admin marked it so
+     AND (OLD.state <> 'delivered' OR NEW.state = 'delivered' OR OLD."stateByHand")
+     -- a parcel back or lost goes back to its way back by an admin only when an admin ended it
      AND (
-       NOT (v_changed && ARRAY['state', 'shippedAt', 'deliveredAt', 'revivedAt'])
+       cartlify.is_system ()
+       OR NOT (OLD.state IN ('returned', 'lost') AND NEW.state = 'returning')
+       OR OLD."stateByHand"
+     )
+     -- a delivery of the carrier is no delivery of an admin
+     -- an end the carrier told is no end an admin set: the mark comes with the step only
+     AND (NOT NEW."stateByHand" OR OLD."stateByHand" OR OLD.state <> NEW.state)
+     -- a person steps a parcel only the ways the step of a parcel takes (stepParcel.service.ts,
+     -- item 1 of the last round of the logic): made to sent, sent to delivered and back, on its way
+     -- back to back or lost and such an end back, and made to its void (voidParcels.service.ts);
+     -- the events of the carrier (the system) move it as they tell
+     AND (
+       cartlify.is_system ()
+       OR NOT ('state' = ANY (v_changed))
+       OR (OLD.state::text, NEW.state::text) IN (
+         ('created', 'sent'), ('created', 'void_pending'), ('sent', 'delivered'), ('delivered', 'sent'),
+         ('returning', 'returned'), ('returning', 'lost'), ('returned', 'returning'),
+         ('lost', 'returning')
+       )
+     )
+     AND (
+       NOT (v_changed && ARRAY['state', 'shippedAt', 'deliveredAt', 'stateByHand', 'stateByHandAt', 'revivedAt'])
        OR (OLD."providerParcelId" IS NOT NULL AND NEW.state NOT IN ('created', 'voided'))
-       -- a step back of the order: a parcel sent is only made again, with no time of a send
+       -- a send by hand: delivered by an admin, and back to sent
        OR (
-         OLD."providerParcelId" IS NOT NULL AND OLD.state = 'sent' AND NEW.state = 'created'
-         AND NEW."shippedAt" IS NULL
+         OLD."providerParcelId" IS NULL
+         AND (OLD.state::text, NEW.state::text) IN (('sent', 'delivered'), ('delivered', 'sent'))
+         AND NOT (v_changed && ARRAY['shippedAt', 'revivedAt'])
        )
      ) THEN
+    RETURN NEW;
+  END IF;
+
+  -- the carrier took a voided parcel after all: the system marks it, once, and nothing else
+  IF OLD."returnId" IS NULL AND cartlify.is_system()
+     AND OLD.state = 'voided' AND NEW.state = 'voided'
+     AND OLD."revivedAt" IS NULL
+     AND v_changed <@ ARRAY['revivedAt', 'updatedAt'] THEN
     RETURN NEW;
   END IF;
 
@@ -6282,7 +7709,7 @@ BEGIN
      AND OLD."providerParcelId" IS NOT NULL
      AND OLD.state <> 'voided'
      AND NEW.state <> 'created'
-     AND v_changed <@ ARRAY['state', 'expense', 'shippedAt', 'updatedAt'] THEN
+     AND v_changed <@ ARRAY['state', 'shippedAt', 'updatedAt'] THEN
     RETURN NEW;
   END IF;
 
@@ -6321,6 +7748,278 @@ DROP TRIGGER IF EXISTS trg_order_shipments_update_columns ON cartlify.order_ship
 CREATE TRIGGER trg_order_shipments_update_columns
 BEFORE UPDATE ON cartlify.order_shipments FOR EACH ROW
 EXECUTE FUNCTION cartlify.order_shipments_update_columns ();
+
+-- Nothing goes to the buyer by the staff while something holds the order from its sending
+-- (orders.holds, item 1 of the last round of the logic): an admin or root makes no parcel of the
+-- delivery provider, records no send by hand and takes no parcel to sent by hand (ORDER_ON_HOLD),
+-- whatever the status of the order. The events of the carrier (the system) are facts: they move
+-- the parcel and the order stays paid while held (follow_order_parcels, the alert
+-- parcels_ahead_of_order). A hold that came after a parcel went takes nothing back. The row of the
+-- order is locked, as the step that follows the parcel locks it.
+CREATE OR REPLACE FUNCTION cartlify.order_shipments_hold_guard () RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_holds jsonb;
+BEGIN
+  IF cartlify.current_actor_role () IN ('ADMIN', 'ROOT')
+     AND NOT cartlify.is_system ()
+     AND (TG_OP = 'INSERT' OR (OLD.state = 'created' AND NEW.state = 'sent')) THEN
+    SELECT o.holds INTO v_holds FROM cartlify.orders AS o WHERE o.id = NEW."orderId" FOR UPDATE;
+    IF jsonb_array_length(COALESCE(v_holds, '[]'::jsonb)) > 0 THEN
+      RAISE EXCEPTION 'ORDER_ON_HOLD';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_order_shipments_hold_guard ON cartlify.order_shipments;
+
+CREATE TRIGGER trg_order_shipments_hold_guard
+BEFORE INSERT OR UPDATE OF state ON cartlify.order_shipments FOR EACH ROW
+WHEN (NEW."returnId" IS NULL AND NEW.direction = 'to_buyer')
+EXECUTE FUNCTION cartlify.order_shipments_hold_guard ();
+
+-- The status of an order sent by parcels follows them, the same for a manual order and one of a
+-- carrier (decision 6 of the final check of the logic): a paid order is shipped once a live parcel
+-- of it is gone (the carrier took it, or an admin recorded a send by hand), unless something holds
+-- it from its sending (orders.holds: it stays paid, the alert parcels_ahead_of_order, and follows
+-- once nothing holds it); a shipped order is delivered once every live parcel is over (delivered,
+-- back at the shop, lost), one at least delivered, no refusal of it is open, no parcel back or lost
+-- holds a unit no statement holds and no unit that travels waits for a parcel still to make or to
+-- send by hand (the boxes of the live parcels hold the units), at the latest delivery of the
+-- parcels delivered (the period of withdrawal counts from it); a delivered order a live parcel of which is not over (an admin took
+-- back the delivery he marked, an event of the carrier wrote over it) is shipped again. A live
+-- parcel is one to the buyer of the order, not waiting for its void nor voided. A
+-- pickup has no parcels: an admin steps it. A delivered order whose parcels were dated anew takes
+-- the latest moment. Each move writes the mail the buyer is owed for it (statusMails: shipped,
+-- delivered, delivery_corrected), whatever made it; the app sends them after the commit. Returns the status the order took, null when it did not move. Internal step:
+-- the triggers of the parcels, of the holds and of the statements call it; the app calls it for a
+-- statement of an admin that holds the units of a parcel that did not reach the buyer
+-- (createReturn.service.ts), to mail the buyer.
+CREATE OR REPLACE FUNCTION cartlify.follow_order_parcels (p_order_id integer) RETURNS cartlify."OrderStatus" LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_status cartlify."OrderStatus";
+  v_holds  jsonb;
+  v_any    boolean;
+  v_gone   boolean;
+  v_done   boolean;
+  v_from   cartlify."OrderStatus";
+BEGIN
+  SELECT o.status, o.holds
+  INTO v_status, v_holds
+  FROM cartlify.orders AS o
+  WHERE o.id = p_order_id
+  FOR UPDATE;
+
+  IF NOT FOUND OR v_status NOT IN ('paid', 'shipped', 'delivered') OR EXISTS (
+    SELECT 1 FROM cartlify.order_deliveries AS d WHERE d."orderId" = p_order_id AND d.method = 'pickup'
+  ) THEN
+    RETURN NULL;
+  END IF;
+  v_from := v_status;
+
+  SELECT
+    COUNT(*) > 0,
+    COALESCE(bool_or(s.state <> 'created'), false),
+    COALESCE(
+      bool_and(s.state IN ('delivered', 'returned', 'lost')) AND bool_or(s.state = 'delivered'),
+      false
+    )
+  INTO v_any, v_gone, v_done
+  FROM cartlify.order_shipments AS s
+  WHERE s."orderId" = p_order_id
+    AND s."returnId" IS NULL
+    AND s.direction = 'to_buyer'
+    AND s.state NOT IN ('void_pending', 'voided');
+
+  -- a refusal that is open, or a parcel back at the shop or lost with a unit no statement holds (a
+  -- row whose money was refused gives its units back): the admin tells what became of it first (the
+  -- alerts parcels_coming_back and parcels_lost)
+  v_done := v_done
+    AND NOT EXISTS (
+      SELECT 1 FROM cartlify.returns AS r
+      WHERE r."orderId" = p_order_id AND r.reason = 'refused' AND r."closedAt" IS NULL
+    )
+    AND NOT EXISTS (
+      SELECT 1
+      FROM cartlify.order_shipments AS s
+      JOIN cartlify.shipment_boxes AS b ON b."shipmentId" = s.id
+      CROSS JOIN LATERAL jsonb_array_elements(b.items) AS e
+      WHERE s."orderId" = p_order_id
+        AND s."returnId" IS NULL
+        AND s.direction = 'to_buyer'
+        AND s.state IN ('returned', 'lost')
+        AND (e.value ->> 'quantity')::integer
+          > cartlify.item_units_stated ((e.value ->> 'orderItemId')::integer)
+    )
+    -- a unit that travels (bought, less what came back with the statements) no live parcel holds:
+    -- the parcel of it is still to make (a carrier) or to send by hand (manual, an order made manual
+    -- after the carrier took a parcel of it)
+    AND NOT EXISTS (
+      SELECT 1
+      FROM cartlify.order_items AS oi
+      WHERE oi."orderId" = p_order_id
+        AND oi.quantity - (
+          SELECT COALESCE(SUM(i.quantity), 0)
+          FROM cartlify.return_items AS i
+          WHERE i."orderItemId" = oi.id AND i.goods IN ('to_stock', 'written_off', 'lost')
+        ) > (
+          SELECT COALESCE(SUM((e.value ->> 'quantity')::integer), 0)
+          FROM cartlify.order_shipments AS s
+          JOIN cartlify.shipment_boxes AS b ON b."shipmentId" = s.id
+          CROSS JOIN LATERAL jsonb_array_elements(b.items) AS e
+          WHERE s."orderId" = p_order_id
+            AND s."returnId" IS NULL
+            AND s.direction = 'to_buyer'
+            AND s.state NOT IN ('void_pending', 'voided')
+            AND (e.value ->> 'orderItemId')::integer = oi.id
+        )
+    );
+
+  IF v_status = 'paid' AND v_gone AND v_holds = '[]'::jsonb THEN
+    UPDATE cartlify.orders
+    SET status = 'shipped', "statusMails" = "statusMails" || '["shipped"]'::jsonb
+    WHERE id = p_order_id;
+    v_status := 'shipped';
+  END IF;
+
+  IF v_status = 'shipped' AND v_done THEN
+    UPDATE cartlify.orders
+    SET
+      status = 'delivered',
+      "statusMails" = "statusMails" || '["delivered"]'::jsonb,
+      "deliveredAt" = LEAST(
+        (
+          SELECT MAX(s."deliveredAt")
+          FROM cartlify.order_shipments AS s
+          WHERE s."orderId" = p_order_id
+            AND s."returnId" IS NULL
+            AND s.direction = 'to_buyer'
+            AND s.state = 'delivered'
+        ),
+        date_trunc('milliseconds', now() AT TIME ZONE 'UTC')
+      )
+    WHERE id = p_order_id;
+    v_status := 'delivered';
+  ELSIF v_status = 'delivered' AND v_any AND NOT v_done THEN
+    UPDATE cartlify.orders
+    SET status = 'shipped', "statusMails" = "statusMails" || '["delivery_corrected"]'::jsonb
+    WHERE id = p_order_id;
+    v_status := 'shipped';
+  ELSIF v_status = 'delivered' AND v_done THEN
+    -- the parcels dated anew (a delivery of the carrier over the one an admin marked): the order is
+    -- delivered at the latest of them, the period of withdrawal with it
+    UPDATE cartlify.orders AS o
+    SET "deliveredAt" = x.at
+    FROM (
+      SELECT LEAST(MAX(s."deliveredAt"), date_trunc('milliseconds', now() AT TIME ZONE 'UTC')) AS at
+      FROM cartlify.order_shipments AS s
+      WHERE s."orderId" = p_order_id
+        AND s."returnId" IS NULL
+        AND s.direction = 'to_buyer'
+        AND s.state = 'delivered'
+    ) AS x
+    WHERE o.id = p_order_id AND x.at IS NOT NULL AND o."deliveredAt" IS DISTINCT FROM x.at;
+  END IF;
+
+  RETURN CASE WHEN v_status IS DISTINCT FROM v_from THEN v_status END;
+END;
+$$;
+
+-- A parcel to the buyer of an order recorded or moved: its order follows (follow_order_parcels)
+CREATE OR REPLACE FUNCTION cartlify.order_shipments_follow_order () RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  PERFORM cartlify.follow_order_parcels (NEW."orderId");
+  RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_order_shipments_follow_order ON cartlify.order_shipments;
+
+CREATE TRIGGER trg_order_shipments_follow_order
+AFTER INSERT OR UPDATE OF state ON cartlify.order_shipments FOR EACH ROW
+WHEN (NEW."returnId" IS NULL AND NEW.direction = 'to_buyer')
+EXECUTE FUNCTION cartlify.order_shipments_follow_order ();
+
+-- A paid order nothing holds any more (root decided, the bank or the provider closed what held it):
+-- the parcels the carrier took meanwhile send it now (follow_order_parcels)
+CREATE OR REPLACE FUNCTION cartlify.orders_follow_parcels_unheld () RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  PERFORM cartlify.follow_order_parcels (NEW.id);
+  RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_orders_follow_parcels_unheld ON cartlify.orders;
+
+CREATE TRIGGER trg_orders_follow_parcels_unheld
+AFTER UPDATE OF holds ON cartlify.orders FOR EACH ROW
+WHEN (OLD.holds <> '[]'::jsonb AND NEW.holds = '[]'::jsonb AND NEW.status = 'paid')
+EXECUTE FUNCTION cartlify.orders_follow_parcels_unheld ();
+
+-- A statement of the order changed what its parcels wait for: one that holds the units of a parcel
+-- back at the shop or lost (made, or its money refused, which gives them back), a refusal closed.
+-- The order follows its parcels then (follow_order_parcels), at the end of the transaction, after
+-- every step of the statements in it (a statement of an admin follows them itself before, and mails
+-- the buyer); the move is a step of the statement in the journal of the statements
+CREATE OR REPLACE FUNCTION cartlify.returns_follow_parcels () RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_return integer;
+  v_order  integer;
+  v_from   cartlify."OrderStatus";
+  v_to     cartlify."OrderStatus";
+BEGIN
+  IF TG_TABLE_NAME = 'returns' THEN
+    v_return := NEW.id;
+    v_order := NEW."orderId";
+  ELSE
+    v_return := NEW."returnId";
+    SELECT r."orderId" INTO v_order FROM cartlify.returns AS r WHERE r.id = NEW."returnId";
+  END IF;
+
+  SELECT o.status INTO v_from FROM cartlify.orders AS o WHERE o.id = v_order;
+  v_to := cartlify.follow_order_parcels (v_order);
+  IF v_to IS NOT NULL THEN
+    PERFORM cartlify.log_return_step (
+      v_return,
+      'return.order_status',
+      cartlify.return_step_meta (jsonb_build_array(jsonb_build_array('status', v_from, v_to)))
+    );
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_returns_follow_parcels ON cartlify.returns;
+
+CREATE CONSTRAINT TRIGGER trg_returns_follow_parcels
+AFTER INSERT OR UPDATE OF "closedAt" ON cartlify.returns
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+EXECUTE FUNCTION cartlify.returns_follow_parcels ();
+
+DROP TRIGGER IF EXISTS trg_return_items_follow_parcels ON cartlify.return_items;
+
+CREATE CONSTRAINT TRIGGER trg_return_items_follow_parcels
+AFTER INSERT OR UPDATE OF money ON cartlify.return_items
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+EXECUTE FUNCTION cartlify.returns_follow_parcels ();
 
 -- A box of a parcel is written once: nothing of it changes, but the retention cleanup empties
 -- the link of its label and its number at the carrier (they lead to the recipient).
@@ -6393,7 +8092,7 @@ $$;
 -- Guard of the boxes, before a box is written: its parcel is a parcel to the buyer of an order
 -- (SHIPMENT_BOX_SHIPMENT_INVALID); every item of it is an item of that order
 -- (SHIPMENT_BOX_ITEM_INVALID); the live parcels of the order (not waiting for their void, not
--- voided, not taken back) never hold more units of an item than were bought
+-- voided) never hold more units of an item than were bought
 -- (SHIPMENT_BOX_ITEMS_EXCEED). The boxes of an order are written one after another (the order is
 -- locked). Items of a wrong shape are left to shipment_boxes_items_chk. The time is the database's.
 CREATE OR REPLACE FUNCTION cartlify.shipment_boxes_before_insert () RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
@@ -6441,7 +8140,6 @@ BEGIN
         WHERE s."orderId" = v_order_id
           AND s."returnId" IS NULL
           AND s.direction = 'to_buyer'
-          AND s."rolledBackAt" IS NULL
           AND s.state NOT IN ('void_pending', 'voided')
         UNION ALL
         SELECT NEW.items
@@ -6494,7 +8192,7 @@ EXECUTE FUNCTION cartlify.orders_after_cancel_void_parcels ();
 -- provider cannot ask), or an admin who made it wrong and makes it again. Only a parcel that is
 -- made or waits for its void (ORDER_PARCEL_STATE_INVALID); an admin, root or the system
 -- (ORDER_PARCEL_FORBIDDEN); ORDER_PARCEL_NOT_FOUND for a parcel of the provider there is not. The
--- shop owes the carrier nothing for it: no expense, its cost in the money journal corrected to
+-- shop owes the carrier nothing for it: its cost in the money journal corrected to
 -- nothing. The answer is { shipmentId, orderId, oldCost, changed }: oldCost the cost it had (text,
 -- two decimals; null while no line named it), changed a line was written.
 CREATE OR REPLACE FUNCTION cartlify.void_order_parcel (p_shipment_id integer) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
@@ -6664,8 +8362,9 @@ CREATE TRIGGER trg_chat_threads_update_columns
 BEFORE UPDATE ON cartlify.chat_threads FOR EACH ROW
 EXECUTE FUNCTION cartlify.chat_threads_update_columns ();
 
--- Guard of admin alert settings: an admin or root changes whether a kind of their alerts is on
--- and its numbers (the threshold, the window), never whose the row is or which kind.
+-- Guard of admin alert settings: an admin or root changes whether a kind of their alerts is on,
+-- its numbers (the threshold, the window) and its mails (mail; mailedCount and mailedAt, written by
+-- the pass of the alert mails in the context of the person), never whose the row is or which kind.
 CREATE OR REPLACE FUNCTION cartlify.admin_alert_settings_update_columns () RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   v_changed text[] := ARRAY(
@@ -6677,7 +8376,7 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  IF v_changed <@ ARRAY['subscribed', 'threshold', 'window'] THEN
+  IF v_changed <@ ARRAY['subscribed', 'threshold', 'window', 'mail', 'mailedCount', 'mailedAt'] THEN
     RETURN NEW;
   END IF;
 
@@ -6690,6 +8389,30 @@ DROP TRIGGER IF EXISTS trg_admin_alert_settings_update_columns ON cartlify.admin
 CREATE TRIGGER trg_admin_alert_settings_update_columns
 BEFORE UPDATE ON cartlify.admin_alert_settings FOR EACH ROW
 EXECUTE FUNCTION cartlify.admin_alert_settings_update_columns ();
+
+-- The people the pass of the alert mails works for (decision 20 of the check of the logic): an admin
+-- or root, not deleted, with a kind of alerts they get mails of. The system only; it reads the rows
+-- of every person, nothing but who they are.
+CREATE OR REPLACE FUNCTION cartlify.alert_mail_people () RETURNS TABLE (user_id integer, role text) LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+BEGIN
+  IF NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'ALERT_MAIL_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
+  SELECT u.id, u.role::text
+  FROM cartlify.users AS u
+  WHERE u.role IN ('ADMIN', 'ROOT') AND u."deletedAt" IS NULL
+    AND EXISTS (
+      SELECT 1 FROM cartlify.admin_alert_settings AS s
+      WHERE s."userId" = u.id AND s.mail <> 'none'
+    )
+  ORDER BY u.id;
+END;
+$$;
 
 -- Whether some root follows a kind of alerts with its number and its window written (an admin or
 -- root asks it after a write of the settings of the kind): the server counts what such a kind needs
@@ -7177,6 +8900,8 @@ BEGIN
           AND OLD."refundId" IS NULL
         )
         OR (c.col = 'bankReference' AND OLD."bankReference" IS NULL)
+        -- the fee the provider took on the line, once it settled it (record_money_fee)
+        OR (c.col IN ('fee', 'feeCurrency', 'feeAt') AND OLD.fee IS NULL)
         OR (
           c.col IN ('moneyUse', 'meta')
           AND OLD.purpose IN ('hand', 'dispute')
@@ -7687,6 +9412,10 @@ BEGIN
       v_valid := v_whole AND v_number > 0;
     WHEN 'withdrawalGraceDays' THEN
       v_valid := v_whole AND v_number BETWEEN 0 AND 30;
+    WHEN 'pickupKeepDays' THEN
+      -- the days a pickup waits after it is ready before the reminder, and as many after it before
+      -- the refusal of the system
+      v_valid := v_whole AND v_number BETWEEN 1 AND 60;
     WHEN 'newsletterLimitCount' THEN
       v_valid := v_whole AND v_number BETWEEN 1 AND 100;
     WHEN 'newsletterLimitDays' THEN
@@ -7705,7 +9434,7 @@ BEGIN
       v_valid := v_type = 'null' OR char_length(v_text) <= 30;
     WHEN 'sellerCountry', 'pickupCountry' THEN
       v_valid := v_type = 'null' OR v_text ~ '^[A-Z]{2}$';
-    WHEN 'vatPayer', 'invoiceYearly' THEN
+    WHEN 'vatPayer', 'vatPayerNext', 'invoiceYearly' THEN
       v_valid := v_type IN ('null', 'boolean');
     WHEN 'sellerTaxIdLabel' THEN
       v_valid := v_type = 'null' OR cartlify.texts_valid(p_value, 30);
@@ -7849,12 +9578,17 @@ BEGIN
   IF TG_OP = 'INSERT' THEN
     NEW."createdAt" := v_now;
     NEW."thresholdHeldAt" := NULL;
+    NEW."salesStoppedAt" := NULL;
+    NEW."salesStoppedFrom" := NULL;
   ELSE
     NEW.country := OLD.country;
     NEW."createdAt" := OLD."createdAt";
-    -- the moment is the database's: a write of root keeps it (hold_tax_threshold runs as the owner)
+    -- the moments are the database's: a write of root keeps them (hold_tax_threshold and
+    -- note_sales_stopped run as the owner)
     IF current_user <> 'cartlify_owner' THEN
       NEW."thresholdHeldAt" := OLD."thresholdHeldAt";
+      NEW."salesStoppedAt" := OLD."salesStoppedAt";
+      NEW."salesStoppedFrom" := OLD."salesStoppedFrom";
     END IF;
   END IF;
 
@@ -7878,6 +9612,8 @@ BEGIN
   IF NEW."thresholdAmount" IS NULL THEN
     NEW."thresholdHeldAt" := NULL;
     NEW."thresholdInitialFrom" := NULL;
+    NEW."salesStoppedAt" := NULL;
+    NEW."salesStoppedFrom" := NULL;
   ELSIF NEW."thresholdPeriod" = 'year' AND NEW."thresholdStartMonth" IS NULL THEN
     NEW."thresholdStartMonth" := 1;
   END IF;
@@ -8356,6 +10092,40 @@ BEGIN
   SET "thresholdHeldAt" = v_now
   WHERE c.country = ANY (v_countries);
   RETURN true;
+END;
+$$;
+
+-- A confirmation refused because a threshold passed where the shop is not registered stops the sales
+-- of the threshold (TAX_SALES_STOPPED): the first refusal of a period of the threshold (p_from, the
+-- start of the period; null for the last 12 months, where a stop counts for 12 months) is kept on
+-- every country of the threshold, for the alert tax_sales_stopped of root, whether Redis is there or
+-- not. A refusal of a period kept already changes nothing. Any actor of a confirmation: the app calls
+-- it in a transaction of its own (the one of the confirmation is rolled back with its refusal); it
+-- writes as the owner whoever confirms.
+CREATE OR REPLACE FUNCTION cartlify.note_sales_stopped (p_country text, p_from timestamp) RETURNS void LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_row cartlify.shop_countries%ROWTYPE;
+  v_now timestamp := (now() AT TIME ZONE 'UTC')::timestamp(3);
+BEGIN
+  IF cartlify.current_actor_role() IS NULL THEN
+    RAISE EXCEPTION 'TAX_THRESHOLD_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT * INTO v_row FROM cartlify.shop_countries AS c WHERE c.country = p_country;
+  IF NOT FOUND OR v_row."thresholdAmount" IS NULL THEN
+    RETURN;
+  END IF;
+
+  UPDATE cartlify.shop_countries AS c
+  SET "salesStoppedAt" = v_now, "salesStoppedFrom" = p_from
+  WHERE (c.country = v_row.country
+         OR (v_row."thresholdGroup" IS NOT NULL AND c."thresholdGroup" = v_row."thresholdGroup"))
+    AND (c."salesStoppedAt" IS NULL
+         OR c."salesStoppedFrom" IS DISTINCT FROM p_from
+         OR (p_from IS NULL AND c."salesStoppedAt" < v_now - interval '12 months'));
 END;
 $$;
 
@@ -10073,7 +11843,8 @@ SET
 DECLARE
   v_doc cartlify.tax_documents%ROWTYPE;
 BEGIN
-  IF NOT cartlify.is_admin() OR cartlify.current_actor_id() IS NULL THEN
+  -- root or an admin root allowed to handle the money: a receipt confirmed by hand stops its tries
+  IF NOT cartlify.money_manager () OR cartlify.current_actor_id () IS NULL THEN
     RAISE EXCEPTION 'RECEIPT_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
 
@@ -10129,7 +11900,6 @@ SET
         WHERE s."orderId" = p_order_id
           AND s."returnId" IS NULL
           AND s.direction = 'to_buyer'
-          AND s."rolledBackAt" IS NULL
           AND s.state NOT IN ('created', 'void_pending', 'voided')
       )
     )
@@ -10139,6 +11909,103 @@ SET
         SELECT 1 FROM cartlify.order_deliveries AS d WHERE d."orderId" = p_order_id AND d.method = 'pickup'
       )
     );
+$$;
+
+-- What the buyer gave the shop back outside the app for a row of a statement (record_money_received:
+-- the share of the row in the goods line, with the corrections of it). Internal step.
+CREATE OR REPLACE FUNCTION cartlify.return_row_received (p_item_id integer) RETURNS numeric LANGUAGE sql STABLE
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+  SELECT COALESCE(SUM((m.value ->> 'amount')::numeric), 0)
+  FROM cartlify.return_items AS i
+  JOIN cartlify.money_log AS l ON l."returnId" = i."returnId"
+  CROSS JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(l.meta) = 'array' THEN l.meta ELSE '[]'::jsonb END
+  ) AS m (value)
+  WHERE i.id = p_item_id
+    AND l.event IN ('money.received', 'money.correction')
+    AND l.purpose = 'return'
+    AND (m.value ->> 'returnItemId')::integer = p_item_id
+$$;
+
+-- How many units of a row of q units costing p_amount the money p_received pays all of, by the
+-- shares of the units (return_row_shares_of): each unit but the last its part of the sum rounded to
+-- the money of the shop, the last what is left (10.00 for three units: 3.33, 3.33, 3.34). The first k
+-- units are paid once the money reaches the shares of k units (6.66 two of the three), all of them
+-- once it reaches the sum. A unit whose share rounds to nothing is paid only with the whole sum.
+-- What money the buyer gave back covers (item_units_stated, refresh_return_state; item 1 after the
+-- last round of the logic). Internal step.
+CREATE OR REPLACE FUNCTION cartlify.return_row_units_covered (
+  p_quantity integer,
+  p_amount numeric,
+  p_received numeric
+) RETURNS integer LANGUAGE sql STABLE
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+  SELECT CASE
+    WHEN p_quantity <= 0 OR p_received <= 0 THEN 0
+    WHEN p_received >= p_amount THEN p_quantity
+    WHEN round(p_amount / p_quantity, cartlify.money_digits ()) <= 0 THEN 0
+    ELSE LEAST(
+      p_quantity - 1,
+      floor(p_received / round(p_amount / p_quantity, cartlify.money_digits ()))::integer
+    )
+  END
+$$;
+
+-- The units of an item of an order its statements hold (item 2 of the last round of the logic): a
+-- row whose money was refused gives its units back, and a row whose goods never came to the shop and
+-- whose money the buyer gave back outside the app (return_row_received) gives back the units that
+-- money covers (return_row_units_covered), the units of the part left held. Every count of the units already stated (a new
+-- statement, the results of the goods, the status of the order by its parcels, the alerts and the
+-- cancels of the app, the page of withdrawal) reads it; the units of one statement left out when it
+-- is given, and with p_over_manual an open row of a statement of the form without the code no admin
+-- accepted yet (its goods still expected, no money back: a statement of the account or of the code
+-- takes those units over, create_return). Internal step; the app reads it too.
+CREATE OR REPLACE FUNCTION cartlify.item_units_stated (
+  p_order_item_id integer,
+  p_except_return_id integer DEFAULT NULL,
+  p_over_manual boolean DEFAULT false
+) RETURNS integer LANGUAGE sql STABLE SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+  SELECT COALESCE(SUM(
+    CASE
+      WHEN i.goods = 'not_arrived' AND i.money = 'refunded' AND i.amount > 0 THEN
+        i.quantity - cartlify.return_row_units_covered (i.quantity, i.amount, cartlify.return_row_received (i.id))
+      ELSE i.quantity
+    END
+  ), 0)::integer
+  FROM cartlify.return_items AS i
+  WHERE i."orderItemId" = p_order_item_id AND i.money <> 'refused'
+    AND (p_except_return_id IS NULL OR i."returnId" <> p_except_return_id)
+    AND NOT (
+      p_over_manual
+      AND i.goods = 'expected'
+      AND i.money = 'not_refunded'
+      AND EXISTS (
+        SELECT 1 FROM cartlify.returns AS r
+        WHERE r.id = i."returnId" AND r.source = 'form_manual'
+          AND r."closedAt" IS NULL AND r."acceptedAt" IS NULL
+      )
+    )
+$$;
+
+-- What the buyer gave the shop back outside the app of the delivery that went back with the
+-- statements of an order (the lines of the part delivery, with the corrections of them). Internal step.
+CREATE OR REPLACE FUNCTION cartlify.return_delivery_received (p_order_id integer) RETURNS numeric LANGUAGE sql STABLE
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+  SELECT COALESCE(SUM(l.amount), 0)
+  FROM cartlify.money_log AS l
+  WHERE l."orderId" = p_order_id
+    AND l.purpose = 'return'
+    AND l.part = 'delivery'
+    AND (l.event = 'money.received' OR (l.event = 'money.correction' AND l.method IS NOT NULL))
 $$;
 
 -- Refreshes what the statements of an order say about it. A statement is over when none of its rows
@@ -10151,7 +12018,12 @@ $$;
 -- The state of the order is one value for the whole order: none, open or open_partial while a
 -- statement is open (partial when part of the money went back), then full when every unit of every
 -- item went back with its money and the delivery (a line of the money journal that sent it,
--- return_delivery_sent, or money already with the buyer that paid it), partial when some did, declined when none did. A paid order whose every unit
+-- return_delivery_sent, or money already with the buyer that paid it), partial when some did, declined when none did.
+-- What the buyer gave back outside the app is no return (decision 7 of the final check of the
+-- logic): a row whose money came back whole (return_row_received) went back with no money, and of
+-- one whose money came back in part the units that money covers did not go back
+-- (return_row_units_covered, item 1 after the last round of the logic); the delivery that came back
+-- (return_delivery_received) did not go back. A paid order whose every unit
 -- is back (on the shelf, written off or lost) becomes cancelled, and so does a shipped one whose
 -- statements are all closed with all the money and the delivery back (the buyer refused the parcel):
 -- a cancelled order is not sent, so what held it (orders.holds) goes with the cancel. A statement it
@@ -10214,7 +12086,10 @@ BEGIN
       FROM cartlify.return_items AS i
       JOIN cartlify.returns AS r ON r.id = i."returnId"
       WHERE r."orderId" = p_order_id AND i.money = 'refunded'
+        AND cartlify.return_row_received (i.id) < i.amount
     )
+    -- the delivery the buyer still has of it
+    OR cartlify.return_delivery_sent (p_order_id) - cartlify.return_delivery_received (p_order_id) > 0
   INTO v_any, v_open, v_money;
 
   -- every unit of every item of the order came back with its money
@@ -10224,7 +12099,9 @@ BEGIN
     WHERE oi."orderId" = p_order_id
       AND oi.quantity > COALESCE(
         (
-          SELECT SUM(i.quantity)
+          SELECT SUM(
+            i.quantity - cartlify.return_row_units_covered (i.quantity, i.amount, cartlify.return_row_received (i.id))
+          )
           FROM cartlify.return_items AS i
           WHERE i."orderItemId" = oi.id AND i.money = 'refunded'
         ),
@@ -10238,7 +12115,7 @@ BEGIN
   IF v_full AND COALESCE(
     (SELECT d.price FROM cartlify.order_deliveries AS d WHERE d."orderId" = p_order_id), 0
   ) > 0 THEN
-    v_full := cartlify.return_delivery_sent (p_order_id) + COALESCE((
+    v_full := cartlify.return_delivery_sent (p_order_id) - cartlify.return_delivery_received (p_order_id) + COALESCE((
       SELECT SUM(s.amount)
       FROM cartlify.return_row_shares_of (p_order_id, false) AS s
       JOIN cartlify.return_items AS i ON i.id = s.return_item_id
@@ -10350,7 +12227,6 @@ BEGIN
     AND s."providerParcelId" IS NOT NULL
     AND s."returnId" IS NULL
     AND s.direction = 'to_buyer'
-    AND s."rolledBackAt" IS NULL
     AND EXISTS (
       SELECT 1
       FROM cartlify.shipment_boxes AS b
@@ -10365,9 +12241,11 @@ $$;
 -- The results that bring back at once the units of the rows of a statement that wait for their goods
 -- while those goods are still on the shelf of the shop: a list for apply_return_results ({ itemId,
 -- quantity, goods: to_stock }), NULL for none. Every unit of the rows when the goods of the order
--- were never handed over (order_goods_on_shelf); with p_in_part, a paid order the carrier took a part
--- of (decision 16 of the delivery) gives back the units still on the shelf, the ones of the parcels
--- it has not taken and the ones in no parcel, the units of the rows of the other statements of the
+-- were never handed over (order_goods_on_shelf); with p_in_part, an order the carrier took a part of
+-- (decision 16 of the delivery; an order of a carrier shipped with its first parcel, or a paid one
+-- something holds; a send by hand lays every unit out at once) gives back the units still on the
+-- shelf, the ones of the parcels it has not taken and the ones in
+-- no parcel, the units of the rows of the other statements of the
 -- item counted on the shelf first, as they were. Internal step: the functions of the statements call
 -- it under the lock of the order with the status they read; the app has no execute right (db/01).
 CREATE OR REPLACE FUNCTION cartlify.return_shelf_results (
@@ -10387,7 +12265,16 @@ SET
   CROSS JOIN LATERAL (
     SELECT CASE
       WHEN cartlify.order_goods_on_shelf (r."orderId", p_status) THEN i.quantity
-      WHEN p_in_part AND p_status = 'paid' THEN LEAST(
+      WHEN p_in_part AND (
+        p_status = 'paid'
+        OR (
+          p_status = 'shipped'
+          AND EXISTS (
+            SELECT 1 FROM cartlify.order_deliveries AS d
+            WHERE d."orderId" = r."orderId" AND d.method = 'carrier'
+          )
+        )
+      ) THEN LEAST(
         i.quantity,
         oi.quantity
           - (
@@ -10398,15 +12285,10 @@ SET
             WHERE s."orderId" = r."orderId"
               AND s."returnId" IS NULL
               AND s.direction = 'to_buyer'
-              AND s."rolledBackAt" IS NULL
               AND s.state NOT IN ('created', 'void_pending', 'voided')
               AND (e.value ->> 'orderItemId')::integer = oi.id
           )
-          - (
-            SELECT COALESCE(SUM(o.quantity), 0)
-            FROM cartlify.return_items AS o
-            WHERE o."orderItemId" = oi.id AND o.money <> 'refused' AND o."returnId" <> r.id
-          )
+          - cartlify.item_units_stated (oi.id, r.id)
       )
       ELSE 0
     END AS units
@@ -10588,13 +12470,13 @@ BEGIN
       (
         SELECT MAX(sh."shippedAt")
         FROM cartlify.order_shipments AS sh
-        WHERE sh."orderId" = p_order_id AND sh."returnId" IS NULL AND sh."rolledBackAt" IS NULL
+        WHERE sh."orderId" = p_order_id AND sh."returnId" IS NULL
           AND sh.state = ANY (v_back)
       ),
       (
         SELECT MAX(sh."shippedAt")
         FROM cartlify.order_shipments AS sh
-        WHERE sh."orderId" = p_order_id AND sh."returnId" IS NULL AND sh."rolledBackAt" IS NULL
+        WHERE sh."orderId" = p_order_id AND sh."returnId" IS NULL
       ),
       v_paid_at
     ) THEN
@@ -10611,17 +12493,33 @@ BEGIN
     IF p_basis <> 'other' THEN
       RAISE EXCEPTION 'RETURN_REASON_INVALID';
     END IF;
-    -- the shop cancels units still on the shelf of a paid order the carrier took a part of too: its
-    -- units are checked once the rows are there
-    IF NOT v_on_shelf AND NOT (p_reason = 'shop_cancel' AND v_status = 'paid') THEN
+    -- the shop cancels units still on the shelf of an order the carrier took a part of too (an
+    -- order of a carrier shipped with its first parcel, or a paid one something holds): its units
+    -- are checked once the rows are there
+    IF NOT v_on_shelf AND NOT (
+      p_reason = 'shop_cancel'
+      AND (
+        v_status = 'paid'
+        OR (
+          v_status = 'shipped'
+          AND EXISTS (
+            SELECT 1 FROM cartlify.order_deliveries AS d
+            WHERE d."orderId" = p_order_id AND d.method = 'carrier'
+          )
+        )
+      )
+    ) THEN
       RAISE EXCEPTION 'RETURN_ORDER_NOT_RETURNABLE';
     END IF;
   ELSIF p_reason = 'refused' THEN
     IF p_basis <> 'withdrawal' THEN
       RAISE EXCEPTION 'RETURN_REASON_INVALID';
     END IF;
-    -- a sent order, or a paid one the carrier took a parcel of (decision 16 of the delivery)
-    IF v_status NOT IN ('paid', 'shipped') OR v_on_shelf THEN
+    -- a sent order, or a paid one the carrier took a parcel of (decision 16 of the delivery), or a
+    -- pickup ready at the shop nobody collected, whose refusal the system registers (decision 14 of
+    -- the check of the logic): its goods are on the shelf and come back at once
+    IF v_status NOT IN ('paid', 'shipped')
+       OR (v_on_shelf AND NOT (v_status = 'shipped' AND p_source = 'system')) THEN
       RAISE EXCEPTION 'RETURN_ORDER_NOT_RETURNABLE';
     END IF;
   ELSIF p_reason = 'not_delivered' THEN
@@ -10650,11 +12548,7 @@ BEGIN
     FROM cartlify.order_items AS oi
     CROSS JOIN LATERAL (
       SELECT LEAST(
-        oi.quantity - (
-          SELECT COALESCE(SUM(i.quantity), 0)
-          FROM cartlify.return_items AS i
-          WHERE i."orderItemId" = oi.id AND i.money <> 'refused'
-        ),
+        oi.quantity - cartlify.item_units_stated (oi.id),
         (
           SELECT COALESCE(SUM((e.value ->> 'quantity')::integer), 0)
           FROM cartlify.order_shipments AS s
@@ -10663,7 +12557,6 @@ BEGIN
           WHERE s."orderId" = p_order_id
             AND s."returnId" IS NULL
             AND s.direction = 'to_buyer'
-            AND s."rolledBackAt" IS NULL
             AND s.state = ANY (v_back)
             AND (e.value ->> 'orderItemId')::integer = oi.id
         )
@@ -10677,11 +12570,7 @@ BEGIN
     )
     INTO p_items
     FROM cartlify.order_items AS oi
-    CROSS JOIN LATERAL (
-      SELECT COALESCE(SUM(i.quantity), 0) AS taken
-      FROM cartlify.return_items AS i
-      WHERE i."orderItemId" = oi.id AND i.money <> 'refused'
-    ) AS t
+    CROSS JOIN LATERAL (SELECT cartlify.item_units_stated (oi.id) AS taken) AS t
     WHERE oi."orderId" = p_order_id AND oi.quantity > t.taken;
   END IF;
 
@@ -10727,10 +12616,7 @@ BEGIN
         RAISE EXCEPTION 'RETURN_ITEM_NOT_FOUND';
       END IF;
 
-      SELECT COALESCE(SUM(i.quantity), 0)
-      INTO v_taken
-      FROM cartlify.return_items AS i
-      WHERE i."orderItemId" = v_item.id AND i.money <> 'refused';
+      v_taken := cartlify.item_units_stated (v_item.id);
 
       -- a form without the code holds units until an admin checks it: the buyer who states them
       -- from the account or with the code takes them, the form gives them up (stated_again)
@@ -10739,10 +12625,7 @@ BEGIN
           p_order_id, v_item.id, v_item.quantity - (v_oi.quantity - v_taken), COALESCE(v_actor, v_owner)
         );
 
-        SELECT COALESCE(SUM(i.quantity), 0)
-        INTO v_taken
-        FROM cartlify.return_items AS i
-        WHERE i."orderItemId" = v_item.id AND i.money <> 'refused';
+        v_taken := cartlify.item_units_stated (v_item.id);
       END IF;
 
       IF v_item.quantity > v_oi.quantity - v_taken THEN
@@ -10807,7 +12690,7 @@ BEGIN
   JOIN cartlify.order_items AS oi ON oi.id = (e.value ->> 'orderItemId')::integer
   ORDER BY oi.id;
 
-  -- a cancel by the shop of a paid order the carrier took a part of names only units still on the
+  -- a cancel by the shop of an order the carrier took a part of names only units still on the
   -- shelf: a unit on its way is the buyer's to refuse (refused) or a parcel lost (not_delivered)
   IF p_reason = 'shop_cancel' AND NOT v_on_shelf AND (
     SELECT COALESCE(SUM((e.value ->> 'quantity')::integer), 0)
@@ -10906,6 +12789,9 @@ BEGIN
     WHERE i."returnId" = v_return_id;
   ELSIF p_source IN ('account', 'form_code', 'admin') THEN
     v_results := cartlify.return_shelf_results (v_return_id, v_status, p_source <> 'admin');
+  -- the refusal of a pickup nobody collected, the system's (decision 14 of the check of the logic)
+  ELSIF p_source = 'system' AND p_reason = 'refused' AND v_on_shelf THEN
+    v_results := cartlify.return_shelf_results (v_return_id, v_status, false);
   END IF;
 
   IF v_results IS NOT NULL THEN
@@ -11167,6 +13053,13 @@ DECLARE
   v_given_marks boolean;
   v_marked   integer[] := ARRAY[]::integer[];
   v_said     jsonb := '[]'::jsonb;
+  -- the actor is an admin without the right of the money (or of an account deleted): the money of
+  -- the goods put back on the shelf waits for root or an admin with the right, whatever the right
+  -- of the account becomes later (CLAUDE.md, the right of the money, 3)
+  v_hold     boolean := EXISTS (
+    SELECT 1 FROM cartlify.users AS u
+    WHERE u.id = p_actor AND u.role = 'ADMIN' AND NOT (u."canManageMoney" AND u."deletedAt" IS NULL)
+  );
 BEGIN
   v_order_id := cartlify.lock_return_order (p_return_id);
   SELECT o.status INTO v_status FROM cartlify.orders AS o WHERE o.id = v_order_id;
@@ -11217,11 +13110,7 @@ BEGIN
       i."orderItemId" AS item_id,
       cartlify.money_item_units_left (v_order_id, i."orderItemId") AS units_left,
       -- a choice: a unit of the item may still come in another statement, or waits in another row
-      oi.quantity > (
-        SELECT COALESCE(SUM(x.quantity), 0)
-        FROM cartlify.return_items AS x
-        WHERE x."orderItemId" = i."orderItemId" AND x.money <> 'refused'
-      )
+      oi.quantity > cartlify.item_units_stated (i."orderItemId")
       OR (
         SELECT COALESCE(SUM(x.quantity), 0)
         FROM cartlify.return_items AS x
@@ -11362,13 +13251,16 @@ BEGIN
       WHERE i.id = v_row.id;
       INSERT INTO cartlify.return_items (
         "returnId", "orderItemId", quantity, goods, "notAcceptedReason", money, amount, "amountNote",
-        "paidUnits", "splitFromId", "goodsSetAt", "goodsSetById", "createdAt", "updatedAt"
+        "paidUnits", "splitFromId", "goodsSetAt", "goodsSetById", "moneyAwaitsManager", "createdAt",
+        "updatedAt"
       )
       VALUES (
         p_return_id, v_row."orderItemId", v_quantity, v_goods, v_reason,
         CASE WHEN v_refused THEN 'refused'::cartlify."ReturnMoney" ELSE v_row.money END,
         v_part, v_row."amountNote", v_paid, v_row.id,
-        v_now, v_actor, v_row."createdAt", v_now
+        v_now, v_actor,
+        v_hold AND v_goods = 'to_stock' AND v_row.money IN ('not_refunded', 'failed'),
+        v_row."createdAt", v_now
       )
       RETURNING id INTO v_target;
     ELSE
@@ -11378,7 +13270,8 @@ BEGIN
           money = CASE WHEN v_refused THEN 'refused' ELSE i.money END,
           "paidUnits" = v_paid,
           "goodsSetAt" = v_now,
-          "goodsSetById" = v_actor
+          "goodsSetById" = v_actor,
+          "moneyAwaitsManager" = v_hold AND v_goods = 'to_stock' AND i.money IN ('not_refunded', 'failed')
       WHERE i.id = v_row.id;
       v_target := v_row.id;
     END IF;
@@ -11500,8 +13393,8 @@ BEGIN
 END;
 $$;
 
--- An admin or root took an order back from shipped to paid (the step of its status, in the same
--- transaction, after its parcels went back): the goods are on the shelf again, so the units the open
+-- An admin or root took a pickup back from ready to paid (the step of its status, in the same
+-- transaction; an order sent by parcels never goes back to paid): the goods are on the shelf again, so the units the open
 -- statements of the order wait for come back at once in the name of the admin (return_shelf_results,
 -- apply_return_results: a line return.receive of each statement), the parcels only made that hold
 -- their items wait for their void, and their money goes back after the commit, as for a statement of
@@ -11609,6 +13502,171 @@ BEGIN
   END IF;
 
   PERFORM cartlify.apply_return_results (p_return_id, p_results, v_actor, true);
+END;
+$$;
+
+-- Takes back a result of the goods of a row of a statement set by mistake (a foreign thing taken to
+-- the shelf, goods refused that were fine), for root only (RETURN_FORBIDDEN): the row waits for its
+-- goods again. Only while nothing followed the result: the statement is open, or closed by this very
+-- result (the last row refused, in the step that closed it: the statement opens again, return.reopen,
+-- as after a refund the bank sent back), never one closed another way (RETURN_ALREADY_CLOSED), on an
+-- order not cancelled (RETURN_ORDER_NOT_RETURNABLE), the result is to_stock, not_accepted or
+-- not_arrived (RETURN_RESULT_FINAL: goods written off or lost went out of the stock for good, goods
+-- not accepted already on their way back to the buyer, a row closed with a code), no money of the row
+-- moved and no money already with the buyer pays it (RETURN_ITEM_MONEY_SETTLED); a row that waits
+-- has no result to take back (RETURN_RESULT_NOT_SET). Goods taken to the shelf leave it through the
+-- batches they came into, as the line stock.return of the row says, a line stock.return_undo of the
+-- stock journal with the row (RETURN_STOCK_MOVED when the units are no longer there to take: sold or
+-- written off since, or reserved by an order that waits for its payment). Money refused with the goods is owed again. A line of the journal of the
+-- statements (return.result_undo) says what the result was; the state of the statements is refreshed.
+CREATE OR REPLACE FUNCTION cartlify.undo_return_result (p_item_id integer) RETURNS void LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_return   integer;
+  v_order    integer;
+  v_row      record;
+  v_line     record;
+  e          jsonb;
+  v_take     integer;
+  v_left     integer;
+  a          record;
+  v_stock    integer;
+  v_closed   timestamp;
+  v_code     text;
+BEGIN
+  IF NOT cartlify.is_root () OR cartlify.current_actor_id () IS NULL THEN
+    RAISE EXCEPTION 'RETURN_FORBIDDEN';
+  END IF;
+
+  SELECT i."returnId" INTO v_return FROM cartlify.return_items AS i WHERE i.id = p_item_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'RETURN_ITEM_NOT_FOUND';
+  END IF;
+
+  v_order := cartlify.lock_return_order (v_return);
+
+  IF (SELECT o.status FROM cartlify.orders AS o WHERE o.id = v_order) = 'cancelled' THEN
+    RAISE EXCEPTION 'RETURN_ORDER_NOT_RETURNABLE';
+  END IF;
+  SELECT r."closedAt", r."closeCode"::text INTO v_closed, v_code
+  FROM cartlify.returns AS r WHERE r.id = v_return;
+
+  SELECT i.*, oi."variantId" AS "variantId"
+  INTO v_row
+  FROM cartlify.return_items AS i
+  JOIN cartlify.order_items AS oi ON oi.id = i."orderItemId"
+  WHERE i.id = p_item_id
+  FOR UPDATE OF i;
+
+  IF v_row.goods = 'expected' THEN
+    RAISE EXCEPTION 'RETURN_RESULT_NOT_SET';
+  END IF;
+  -- a closed statement: only the result that closed it (set in the step that closed it, no code)
+  IF v_closed IS NOT NULL
+     AND (v_code IS NOT NULL OR v_row."goodsSetAt" IS DISTINCT FROM v_closed) THEN
+    RAISE EXCEPTION 'RETURN_ALREADY_CLOSED';
+  END IF;
+  IF v_row.goods NOT IN ('to_stock', 'not_accepted', 'not_arrived')
+     OR v_row."backShipmentId" IS NOT NULL
+     OR v_row."refusedCode" IS NOT NULL THEN
+    RAISE EXCEPTION 'RETURN_RESULT_FINAL';
+  END IF;
+  IF v_row.money NOT IN ('not_refunded', 'refused')
+     OR v_row."paidUnits" > 0
+     OR cartlify.return_row_paid (p_item_id) <> 0 THEN
+    RAISE EXCEPTION 'RETURN_ITEM_MONEY_SETTLED';
+  END IF;
+
+  IF v_row.goods = 'to_stock' THEN
+    -- the units free to leave the shelf: the ones an order that waits for its payment reserved stay
+    SELECT v.stock - v."reservedStock" INTO v_stock
+    FROM cartlify.product_variants AS v WHERE v.id = v_row."variantId" FOR UPDATE;
+
+    -- the batches the units came into: the line stock.return of the row (one, a result is set once)
+    SELECT l.id, c -> 'new' AS batches
+    INTO v_line
+    FROM cartlify.stock_log AS l
+    CROSS JOIN LATERAL jsonb_array_elements(l.meta) AS c
+    WHERE l."returnItemId" = p_item_id AND l.event = 'stock.return' AND c ->> 'field' = 'batches'
+    ORDER BY l.id DESC
+    LIMIT 1;
+
+    IF v_line.id IS NULL OR v_stock < v_row.quantity THEN
+      RAISE EXCEPTION 'RETURN_STOCK_MOVED';
+    END IF;
+
+    FOR e IN SELECT x.value FROM jsonb_array_elements(v_line.batches) AS x LOOP
+      v_take := (e ->> 'quantity')::integer;
+
+      UPDATE cartlify.product_batches AS b
+      SET remaining = b.remaining - v_take
+      WHERE b.id = (e ->> 'batchId')::integer AND b.remaining >= v_take;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'RETURN_STOCK_MOVED';
+      END IF;
+
+      -- the allocations of the order on the batch take the units back, the latest first
+      v_left := v_take;
+      FOR a IN
+        SELECT al.id, al.returned
+        FROM cartlify.order_batch_allocations AS al
+        WHERE al."orderId" = v_order AND al."variantId" = v_row."variantId"
+          AND al."batchId" = (e ->> 'batchId')::integer AND al.returned > 0
+        ORDER BY al.id DESC
+        FOR UPDATE
+      LOOP
+        EXIT WHEN v_left = 0;
+        UPDATE cartlify.order_batch_allocations AS al
+        SET returned = al.returned - LEAST(a.returned, v_left)
+        WHERE al.id = a.id;
+        v_left := v_left - LEAST(a.returned, v_left);
+      END LOOP;
+    END LOOP;
+
+    UPDATE cartlify.product_variants AS v
+    SET "stock" = v."stock" - v_row.quantity
+    WHERE v.id = v_row."variantId"
+    RETURNING v."stock" INTO v_stock;
+
+    PERFORM cartlify.log_stock_change (
+      v_row."variantId", 'stock.return_undo', -v_row.quantity, v_stock,
+      jsonb_build_array(jsonb_build_object('field', 'batches', 'old', NULL, 'new', v_line.batches)),
+      NULL, NULL, v_order, p_item_id
+    );
+  END IF;
+
+  UPDATE cartlify.return_items AS i
+  SET goods = 'expected',
+      "notAcceptedReason" = NULL,
+      money = 'not_refunded',
+      "goodsSetAt" = NULL,
+      "goodsSetById" = NULL,
+      "moneyAwaitsManager" = false
+  WHERE i.id = p_item_id;
+
+  -- the statement this result closed opens again: its row waits for its goods
+  IF v_closed IS NOT NULL THEN
+    UPDATE cartlify.returns AS r
+    SET "closedAt" = NULL, "closedById" = NULL
+    WHERE r.id = v_return;
+    PERFORM cartlify.log_return_step (v_return, 'return.reopen', '[]'::jsonb);
+  END IF;
+
+  PERFORM cartlify.log_return_step (
+    v_return,
+    'return.result_undo',
+    cartlify.return_step_meta (
+      jsonb_build_array(
+        jsonb_build_array('itemId', p_item_id),
+        jsonb_build_array('goods', v_row.goods, 'expected'),
+        jsonb_build_array('notAcceptedReason', v_row."notAcceptedReason"),
+        jsonb_build_array('quantity', v_row.quantity)
+      )
+    )
+  );
+  PERFORM cartlify.refresh_return_state (v_order, ARRAY[v_return]);
 END;
 $$;
 
@@ -12187,9 +14245,28 @@ END;
 $$;
 
 -- Stamps updatedAt of a statement and of a row on every update (utc without a zone, as prisma writes
--- it).
+-- it). The contact of a statement that follows the email of its account (returns_follow_email) is no
+-- change of it: the statement keeps its time.
 CREATE OR REPLACE FUNCTION cartlify.returns_before_update () RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  -- a statement whose email changed forgets the mails that did not arrive at the one before, and a
+  -- bounce of that one told late is no news
+  IF TG_TABLE_NAME = 'returns'
+     AND (to_jsonb(NEW) -> 'contactEmail') IS DISTINCT FROM (to_jsonb(OLD) -> 'contactEmail') THEN
+    NEW."bouncedMails" := '[]'::jsonb;
+    NEW."mailsReached" := OLD."mailsReached"
+      || jsonb_build_object('*', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
+  END IF;
+
+  -- the email that follows the account and the mails that did not arrive are no step of the
+  -- statement: it keeps its time
+  IF to_jsonb(NEW) - 'updatedAt' <> to_jsonb(OLD) - 'updatedAt'
+     AND to_jsonb(NEW) - 'contactEmail' - 'bouncedMails' - 'mailsReached' - 'updatedAt'
+       = to_jsonb(OLD) - 'contactEmail' - 'bouncedMails' - 'mailsReached' - 'updatedAt' THEN
+    NEW."updatedAt" := OLD."updatedAt";
+    RETURN NEW;
+  END IF;
+
   NEW."updatedAt" := now() AT TIME ZONE 'UTC';
 
   RETURN NEW;
@@ -12211,7 +14288,9 @@ EXECUTE FUNCTION cartlify.returns_before_update ();
 -- Guard of the statements: only the system functions that run as the owner change the closing, the acceptance of a statement of the form (once), the sum the buyer has had back (the
 -- trigger of the money journal) and, as the retention cleanups do, the personal columns, which then
 -- only take the made-up values (the name, the email, an empty description, address and browser);
--- nothing else of a statement changes (the statement is what the buyer said, when and from where).
+-- the contact email also follows the email of the account of the order when that changes
+-- (returns_follow_email); nothing else of a statement changes (the statement is what the buyer said,
+-- when and from where).
 CREATE OR REPLACE FUNCTION cartlify.returns_update_columns () RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   v_changed text[] := ARRAY(
@@ -12227,7 +14306,7 @@ BEGIN
      AND v_changed <@ ARRAY[
        'closedAt', 'closedById', 'closeCode', 'closeNote',
        'contactName', 'contactEmail', 'description', 'ip', 'userAgent', 'acceptedAt',
-       'acceptedById', 'refundedTotal', 'updatedAt'
+       'acceptedById', 'refundedTotal', 'bouncedMails', 'mailsReached', 'updatedAt'
      ]
      -- an admin accepts a statement of the form without the code once
      AND (NOT (v_changed && ARRAY['acceptedAt', 'acceptedById']) OR OLD."acceptedAt" IS NULL)
@@ -12235,6 +14314,11 @@ BEGIN
      AND (
        NOT ('contactEmail' = ANY (v_changed))
        OR NEW."contactEmail" = 'return+' || NEW.id || '@example.com'
+       OR NEW."contactEmail" = (
+         SELECT u.email FROM cartlify.orders AS o
+         JOIN cartlify.users AS u ON u.id = o."userId"
+         WHERE o.id = NEW."orderId"
+       )
      )
      AND (NOT ('description' = ANY (v_changed)) OR NEW.description IS NULL)
      AND (NOT ('ip' = ANY (v_changed)) OR NEW.ip IS NULL)
@@ -12270,7 +14354,8 @@ BEGIN
   IF current_user = 'cartlify_owner'
      AND v_changed <@ ARRAY[
        'quantity', 'goods', 'notAcceptedReason', 'money', 'amount', 'amountNote', 'refusedCode',
-       'goodsSetAt', 'goodsSetById', 'paidUnits', 'paidDelivery', 'backShipmentId', 'returnId', 'updatedAt'
+       'goodsSetAt', 'goodsSetById', 'moneyAwaitsManager', 'paidUnits', 'paidDelivery', 'backShipmentId',
+       'returnId', 'updatedAt'
      ] THEN
     RETURN NEW;
   END IF;
@@ -12316,6 +14401,108 @@ EXECUTE FUNCTION cartlify.order_batch_allocations_update_columns ();
 ------------------------------------------------------------
 -- MONEY: THE JOURNAL, THE PAYMENT, THE REFUNDS OF A PAYMENT
 ------------------------------------------------------------
+
+-- Writes the fee the provider of the payments took on a line of the money journal, once it settled
+-- it (decision 9 of the check of the logic, followMoneyFees): the fee of a payment, of a late payment
+-- (a charge of the card too: the provider keeps its fee when the money goes back), of a refund
+-- (Stripe keeps none, nor gives back the one of the payment), of a dispute taken (money.
+-- dispute_withdrawn, the fee of the dispute and of its evidence) and given back (money.
+-- dispute_reinstated, below 0); above 0 taken, below 0 given back. p_currency null: the money of the
+-- shop, rounded to its digits; another currency is kept as it came, with its code, and is no money of
+-- the reports (the alert payment_fees_foreign). Once, on a line of those events (MONEY_FEE_LINE_INVALID),
+-- with the sign of its event (MONEY_FEE_INVALID); the time it was written is the period of the
+-- reports. The fee is of one move on the balance, and one move may be several lines (a payment: the
+-- goods and the delivery; a transfer of a statement: its parts, one refund of the provider): the
+-- fee is shared among the lines of the move by their sums (the payment, the late payment: of the same
+-- payment; a refund: of the same refund of the provider; a move of a dispute: of the same move on the
+-- balance), each share rounded, the larger line (the first of the larger ones) taking what rounding
+-- leaves, so the lines hold the fee once to the cent (the reports add the fees of every line). A
+-- move whose line has its fee already is written once only. System only (MONEY_FEE_FORBIDDEN). The
+-- answer is whether it was written now.
+CREATE OR REPLACE FUNCTION cartlify.record_money_fee (p_line_id integer, p_fee numeric, p_currency text) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_event  text;
+  v_line   record;
+  v_fee    numeric;
+  v_digits integer;
+  v_ids    integer[];
+  v_weight numeric;
+  v_given  numeric := 0;
+  v_share  record;
+BEGIN
+  IF NOT cartlify.is_system() THEN
+    RAISE EXCEPTION 'MONEY_FEE_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT l.event, l."paymentId", l."refundId", l."balanceTxId"
+  INTO v_line
+  FROM cartlify.money_log AS l
+  WHERE l.id = p_line_id;
+  v_event := v_line.event;
+  IF v_event IS NULL
+     OR v_event NOT IN (
+       'money.payment', 'money.late_payment', 'money.refund', 'money.dispute_withdrawn',
+       'money.dispute_reinstated'
+     ) THEN
+    RAISE EXCEPTION 'MONEY_FEE_LINE_INVALID';
+  END IF;
+
+  IF p_fee IS NULL OR abs(p_fee) > 99999999.99
+     OR (v_event = 'money.dispute_reinstated' AND p_fee > 0)
+     OR (v_event <> 'money.dispute_reinstated' AND p_fee < 0) THEN
+    RAISE EXCEPTION 'MONEY_FEE_INVALID';
+  END IF;
+
+  v_digits := CASE WHEN p_currency IS NULL THEN cartlify.money_digits() ELSE 2 END;
+  v_fee := round(p_fee, v_digits);
+
+  -- the lines of the move, in one order for every caller, locked
+  SELECT array_agg(l.id ORDER BY l.id)
+  INTO v_ids
+  FROM cartlify.money_log AS l
+  WHERE l.id = p_line_id
+     OR (
+       l.event = v_event
+       AND CASE
+         WHEN v_event IN ('money.payment', 'money.late_payment') THEN l."paymentId" = v_line."paymentId"
+         WHEN v_event = 'money.refund' THEN l."refundId" = v_line."refundId"
+         ELSE l."balanceTxId" = v_line."balanceTxId"
+       END
+     );
+  PERFORM 1 FROM cartlify.money_log AS l WHERE l.id = ANY (v_ids) ORDER BY l.id FOR UPDATE;
+
+  -- the move has its fee already
+  IF EXISTS (SELECT 1 FROM cartlify.money_log AS l WHERE l.id = ANY (v_ids) AND l.fee IS NOT NULL) THEN
+    RETURN false;
+  END IF;
+
+  SELECT COALESCE(SUM(abs(l.amount)), 0) INTO v_weight FROM cartlify.money_log AS l WHERE l.id = ANY (v_ids);
+
+  -- the smaller lines by their sums, the largest one (the first of the largest) last with the rest
+  FOR v_share IN
+    SELECT l.id,
+           row_number() OVER (ORDER BY abs(l.amount) DESC, l.id) = 1 AS largest,
+           CASE WHEN v_weight = 0 THEN 0 ELSE round(v_fee * abs(l.amount) / v_weight, v_digits) END AS part
+    FROM cartlify.money_log AS l
+    WHERE l.id = ANY (v_ids)
+    ORDER BY (row_number() OVER (ORDER BY abs(l.amount) DESC, l.id) = 1), l.id
+  LOOP
+    UPDATE cartlify.money_log AS l
+    SET fee = CASE WHEN v_share.largest THEN v_fee - v_given ELSE v_share.part END,
+        "feeCurrency" = CASE WHEN p_currency IS NULL THEN NULL ELSE lower(left(btrim(p_currency), 3)) END,
+        "feeAt" = now() AT TIME ZONE 'UTC'
+    WHERE l.id = v_share.id;
+    IF NOT v_share.largest THEN
+      v_given := v_given + v_share.part;
+    END IF;
+  END LOOP;
+
+  RETURN true;
+END;
+$$;
 
 -- Writes a line of the money journal and returns its id. p_line is an object of the columns of the
 -- line (event, purpose, part, amount, currency, orderId, userId, returnId, orderShipmentId, disputeId, coversId, provider, paymentId, refundId, transferKey, balanceTxId,
@@ -12486,6 +14673,15 @@ BEGIN
     RETURN jsonb_build_object(
       'id', v_line.id, 'created', false, 'orderId', v_line."orderId", 'userId', v_line."userId"
     );
+  END IF;
+
+  -- another delivery of the event at the same moment paid the order with it (pay_order takes the
+  -- same lock): the payment is the order's, nothing goes back
+  IF EXISTS (
+    SELECT 1 FROM cartlify.orders AS o
+    WHERE o."paymentId" = p_payment_id AND o."paymentProvider" = p_provider
+  ) THEN
+    RAISE EXCEPTION 'LATE_PAYMENT_ORDER_PAID';
   END IF;
 
   SELECT o.id, o."userId" INTO v_order_id, v_user_id FROM cartlify.orders AS o WHERE o.id = p_order_id;
@@ -12873,8 +15069,9 @@ BEGIN
 
         -- the rows the goods line paid a part of and that another part paid since (they name its
         -- line, or wait for the rest naming none): the money of this part is back with the shop, so
-        -- they owe it again
-        SELECT COALESCE(array_agg(i.id ORDER BY i.id), ARRAY[]::integer[]), COALESCE(bool_or(i.money = 'refunded'), false)
+        -- they owe it again; goods paid ahead that never arrived owe nothing, as above
+        SELECT COALESCE(array_agg(i.id ORDER BY i.id), ARRAY[]::integer[]),
+               COALESCE(bool_or(i.money = 'refunded' AND i.goods <> 'not_arrived'), false)
         INTO v_taken, v_sent_back_rows
         FROM cartlify.return_items AS i
         WHERE i.id IN (
@@ -12887,7 +15084,7 @@ BEGIN
           AND i.money IN ('refunded', 'not_refunded')
           AND cartlify.return_row_owed (i.id) > 0;
         UPDATE cartlify.return_items AS i
-        SET money = 'failed'
+        SET money = CASE WHEN i.goods = 'not_arrived' THEN 'refused'::cartlify."ReturnMoney" ELSE 'failed'::cartlify."ReturnMoney" END
         WHERE i.id = ANY (v_taken);
 
         v_row_ids := v_row_ids || v_taken;
@@ -13430,7 +15627,7 @@ BEGIN
         (SELECT o.status FROM cartlify.orders AS o WHERE o.id = v_order_id) = 'cancelled'
         AND NOT EXISTS (
           SELECT 1 FROM cartlify.order_shipments AS sh
-          WHERE sh."orderId" = v_order_id AND sh."returnId" IS NULL AND sh."rolledBackAt" IS NULL
+          WHERE sh."orderId" = v_order_id AND sh."returnId" IS NULL
             AND sh.state NOT IN ('created', 'void_pending', 'voided')
         )
         AND EXISTS (SELECT 1 FROM cartlify.returns AS r WHERE r."orderId" = v_order_id AND r."closedAt" IS NULL)
@@ -14390,8 +16587,8 @@ SET
     )
 $$;
 
--- An order whose send is taken back (shipped to paid) is held again as it would have been had it
--- waited: for each dispute of its payment that is open or lost, for each refund made by hand of it that root has not
+-- A pickup an admin takes back from ready (shipped to paid; an order sent by parcels never goes back
+-- to paid, its status follows them) is held again as it would have been had it waited: for each dispute of its payment that is open or lost, for each refund made by hand of it that root has not
 -- decided on, and for a warning of fraud that came while it was sent (its mark fraudWarnedAt: root
 -- decides on it as on the warning of an order that waits). A sent order is held by nothing, so none
 -- was written then. Internal step: the trigger below.
@@ -14410,7 +16607,7 @@ BEGIN
     SELECT d.id
     FROM cartlify.payment_disputes AS d
     WHERE d."paymentId" = NEW."paymentId"
-      -- a lost one too: the send is taken back, so the order is one not sent whose dispute the bank
+      -- a lost one too: the pickup is taken back, so the order is one not sent whose dispute the bank
       -- decided for the buyer, held until the system cancels it (sync_payment_dispute)
       AND d.status NOT IN ('warning_closed', 'won', 'prevented')
     ORDER BY d.id
@@ -14484,8 +16681,8 @@ $$;
 -- shipping, in the name of the actor); a different cost later is a line money.correction with the
 -- difference (the old cost less the new one) that names the first line, so the reports count each
 -- on the day it is written and a past period does not change; the same cost again, or a cost of 0
--- before any, writes nothing. A send taken back keeps its lines and may still be corrected; whether
--- the shop owes the carrier for a send (expense) is the rule of the app. An admin or root with an
+-- before any, writes nothing; a voided parcel takes no new cost (the rule of the app). An admin or
+-- root with an
 -- account (ORDER_SHIPMENT_FORBIDDEN, the system too); ORDER_SHIPMENT_NOT_FOUND for a send there is
 -- not; the cost is 0 or more with two decimals (ORDER_SHIPMENT_COST_INVALID). The answer is
 -- { shipmentId, orderId, oldCost, changed }: oldCost, the cost before the call (text, two decimals;
@@ -14909,6 +17106,69 @@ DROP FUNCTION IF EXISTS cartlify.record_money_received (
   integer, jsonb, cartlify."OutsideMethod", text, timestamp without time zone
 );
 
+-- What the buyer gave the shop back outside the app for a statement of the order, or its correction,
+-- is no return any more (decision 7 of the final check of the logic): the state of the order is
+-- counted again (refresh_return_state; a row whose money came back whole went back with no money, the
+-- delivery that came back did not go back), and an order its returns cancelled that they no longer
+-- give back in full, its units not all back with the shop and a parcel of it gone to the buyer, is not
+-- cancelled any more: it is paid again and follows its parcels (shipped or delivered,
+-- follow_order_parcels), a step return.order_status of the statement. That move mails the buyer
+-- nothing (the goods are with the buyer, who gave the money): the mails of shipped or delivered it
+-- wrote in statusMails go in the same transaction. Internal step of record_money_received and
+-- correct_money_received.
+CREATE OR REPLACE FUNCTION cartlify.follow_money_received (p_order_id integer, p_return_id integer) RETURNS void LANGUAGE plpgsql SECURITY DEFINER
+SET
+  search_path = cartlify,
+  pg_temp AS $$
+DECLARE
+  v_order  record;
+  v_status cartlify."OrderStatus";
+BEGIN
+  PERFORM cartlify.refresh_return_state (p_order_id, ARRAY[p_return_id]);
+
+  SELECT o.status, o."returnStatus" INTO v_order FROM cartlify.orders AS o WHERE o.id = p_order_id;
+  IF v_order.status = 'cancelled' AND v_order."returnStatus" <> 'full'
+     AND EXISTS (
+       SELECT 1
+       FROM cartlify.order_items AS oi
+       WHERE oi."orderId" = p_order_id
+         AND oi.quantity > COALESCE((
+           SELECT SUM(i.quantity)
+           FROM cartlify.return_items AS i
+           WHERE i."orderItemId" = oi.id AND i.goods IN ('to_stock', 'written_off', 'lost')
+         ), 0)
+     )
+     AND EXISTS (
+       SELECT 1
+       FROM cartlify.order_shipments AS sh
+       WHERE sh."orderId" = p_order_id
+         AND sh."returnId" IS NULL
+         AND sh.direction = 'to_buyer'
+         AND sh.state NOT IN ('created', 'void_pending', 'voided')
+     ) THEN
+    UPDATE cartlify.orders AS o
+    SET status = 'paid', "cancelledAt" = NULL
+    WHERE o.id = p_order_id;
+    v_status := COALESCE(cartlify.follow_order_parcels (p_order_id), 'paid');
+    -- the goods are with the buyer, who gave the money back: the move owes the buyer no mail of
+    -- shipped or delivered, so the mails it wrote go before the app or the worker sees them (the
+    -- actor is root or a money admin, who may empty the list)
+    IF v_status <> 'paid' THEN
+      UPDATE cartlify.orders AS o
+      SET "statusMails" = '[]'::jsonb
+      WHERE o.id = p_order_id AND o."statusMails" <> '[]'::jsonb;
+    END IF;
+    PERFORM cartlify.log_return_step (
+      p_return_id,
+      'return.order_status',
+      cartlify.return_step_meta (
+        jsonb_build_array(jsonb_build_array('status', 'cancelled', v_status::text))
+      )
+    );
+  END IF;
+END;
+$$;
+
 -- Root or an admin root allowed to handle the money (money_manager), with an account, records money
 -- the buyer gave the shop back outside the app for a statement whose money the buyer had: for rows
 -- (goods paid ahead that never came, more than the statement owed), for the delivery that went back
@@ -14926,9 +17186,14 @@ DROP FUNCTION IF EXISTS cartlify.record_money_received (
 -- money.received of the purpose return for each part that came, above 0, in the name of the actor:
 -- the goods with the rows in meta ([{ returnItemId, variantId, amount }]) for the reports by product;
 -- the delivery and the way back naming the last line of that part that went (coversId: its tax is
--- turned round from it). The statement has that much less back (refundedTotal); its rows, its state
--- and what it owes stay as they are (a delivery or a way back that went is not owed again). The
--- answer is { id (the first line), ids, returnId, orderId, amount (all of it) }.
+-- turned round from it). The statement has that much less back (refundedTotal); its rows and what it
+-- owes stay as they are (a delivery or a way back that went is not owed again). What came back is no
+-- return any more (decision 7 of the final check of the logic): the state of the order is counted
+-- again (refresh_return_state), and an order its returns cancelled that they no longer give back in
+-- full, its units not all back with the shop, stands by its parcels again (shipped or delivered,
+-- follow_order_parcels; a step return.order_status of the statement). The reports count each line in
+-- the period it was written in. The answer is { id (the first line), ids, returnId, orderId, amount
+-- (all of it) }.
 CREATE OR REPLACE FUNCTION cartlify.record_money_received (
   p_return_id integer,
   p_items jsonb,
@@ -15011,13 +17276,7 @@ BEGIN
 
     v_amount := (v_item ->> 'amount')::numeric;
 
-    SELECT COALESCE(SUM((m.value ->> 'amount')::numeric), 0)
-    INTO v_back
-    FROM cartlify.money_log AS l
-    CROSS JOIN LATERAL jsonb_array_elements(l.meta) AS m (value)
-    WHERE l.event IN ('money.received', 'money.correction') AND l.purpose = 'return'
-      AND l."returnId" = p_return_id
-      AND (m.value ->> 'returnItemId')::integer = v_row.id;
+    v_back := cartlify.return_row_received (v_row.id);
 
     IF v_back + v_amount > v_row.amount THEN
       RAISE EXCEPTION 'MONEY_RECEIVED_EXCEEDS';
@@ -15144,6 +17403,8 @@ BEGIN
       jsonb_build_array(jsonb_build_array('moneyLogIds', to_jsonb(v_ids)))
     )
   );
+
+  PERFORM cartlify.follow_money_received (v_return."orderId", p_return_id);
 
   RETURN jsonb_build_object(
     'id', v_ids[1],
@@ -15273,8 +17534,13 @@ $$;
 -- leave such lines out, method is null for them), the note and, for rows, the difference of each row
 -- in meta ([{ returnItemId, variantId, amount }]); the reports count it on the day it is written, so
 -- a past period does not change, the statement counts it (refundedTotal) and its journal gets the
--- step return.money_received_correct with the line. The sum of the line unchanged writes nothing
--- (MONEY_RECEIVED_UNCHANGED). The answer is { id, coversId, orderId, returnId, shipmentId, amount }.
+-- step return.money_received_correct with the line; the state of the order follows what came back
+-- (follow_money_received). The sum of the line unchanged writes nothing
+-- (MONEY_RECEIVED_UNCHANGED); a lower sum of a row whose freed units a later statement took is
+-- refused (MONEY_RECEIVED_UNITS_TAKEN): only when the items of the rows of the line are held for
+-- more units than were bought after it, and more than before it (a row whose refund failed holds
+-- its units again whatever was given back: that excess is no step of the correction and does not
+-- stop it; item 4 after the last round of the logic). The answer is { id, coversId, orderId, returnId, shipmentId, amount }.
 CREATE OR REPLACE FUNCTION cartlify.correct_money_received (
   p_line_id integer,
   p_items jsonb,
@@ -15296,6 +17562,7 @@ DECLARE
   v_diff  numeric := 0;
   v_seen  integer[] := ARRAY[]::integer[];
   v_id    integer;
+  v_held_before jsonb;
 BEGIN
   IF NOT cartlify.money_manager () OR cartlify.current_actor_id () IS NULL THEN
     RAISE EXCEPTION 'MONEY_RECEIVED_FORBIDDEN';
@@ -15423,6 +17690,17 @@ BEGIN
     RAISE EXCEPTION 'MONEY_RECEIVED_UNCHANGED';
   END IF;
 
+  -- the units the statements hold of the items of the rows of the line, before the correction
+  IF v_line."returnId" IS NOT NULL AND v_meta IS NOT NULL THEN
+    SELECT COALESCE(jsonb_object_agg(x.id::text, cartlify.item_units_stated (x.id)), '{}'::jsonb)
+    INTO v_held_before
+    FROM (
+      SELECT DISTINCT i."orderItemId" AS id
+      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v_line.meta) = 'array' THEN v_line.meta ELSE '[]'::jsonb END) AS e (value)
+      JOIN cartlify.return_items AS i ON i.id = (e.value ->> 'returnItemId')::integer
+    ) AS x;
+  END IF;
+
   v_id := cartlify.log_money_change (
     jsonb_build_object(
       'event', 'money.correction',
@@ -15441,6 +17719,18 @@ BEGIN
     )
   );
 
+  -- a lower sum holds again the units it no longer covers (item_units_stated): never units a later
+  -- statement took meanwhile, once freed (MONEY_RECEIVED_UNITS_TAKEN); an excess that was there
+  -- before (a refund that failed) is not the correction's
+  IF v_held_before IS NOT NULL AND EXISTS (
+    SELECT 1
+    FROM jsonb_each_text(v_held_before) AS b (id, held)
+    JOIN cartlify.order_items AS oi ON oi.id = b.id::integer
+    WHERE cartlify.item_units_stated (oi.id) > GREATEST(oi.quantity, b.held::integer)
+  ) THEN
+    RAISE EXCEPTION 'MONEY_RECEIVED_UNITS_TAKEN';
+  END IF;
+
   IF v_line."returnId" IS NOT NULL THEN
     PERFORM cartlify.log_return_step (
       v_line."returnId",
@@ -15449,6 +17739,8 @@ BEGIN
         jsonb_build_array(jsonb_build_array('moneyLogIds', jsonb_build_array(v_id)))
       )
     );
+    -- what came back changed: the state of the order follows (follow_money_received)
+    PERFORM cartlify.follow_money_received (v_line."orderId", v_line."returnId");
   END IF;
 
   RETURN jsonb_build_object(
@@ -16115,7 +18407,10 @@ EXECUTE FUNCTION cartlify.money_log_count_return ();
 
 -- Starts a transfer of money back for rows of a statement (the first of the three steps: this
 -- function in one transaction, the provider asked outside any transaction, settle_money_refund
--- when the provider answers or its event comes). Admin or root (RETURN_FORBIDDEN). p_item_ids names
+-- when the provider answers or its event comes). Admin or root (RETURN_FORBIDDEN); rows whose money
+-- waits for root or an admin with the right of the money (return_items."moneyAwaitsManager": an
+-- admin without it put their goods on the shelf) only for such a person, whose transfer takes the
+-- mark off the rows of the statement (RETURN_FORBIDDEN for anyone else, the system too). p_item_ids names
 -- the rows (all that can be refunded when null): a row waits for its money (RETURN_ITEM_NOT_REFUNDABLE
 -- otherwise: its goods were not accepted or did not arrive, or its money is on its way or back); a
 -- row whose goods are still expected is paid ahead only when the proof of the buyer is confirmed
@@ -16292,6 +18587,21 @@ BEGIN
     FROM unnest(p_item_ids) AS x;
   END IF;
 
+  -- the money of rows an admin without the right of the money put back on the shelf waits for root
+  -- or an admin with the right: their transfer takes the mark off the rows it sends (their decision
+  -- on that money; item 4 of the last round of the logic), the others keep it and keep the statement
+  -- before them; anyone else is refused it (the system never sends such money by itself)
+  IF cartlify.money_manager () THEN
+    UPDATE cartlify.return_items AS i
+    SET "moneyAwaitsManager" = false
+    WHERE i.id = ANY (v_ids) AND i."returnId" = p_return_id AND i."moneyAwaitsManager";
+  ELSIF EXISTS (
+    SELECT 1 FROM cartlify.return_items AS i
+    WHERE i.id = ANY (v_ids) AND i."returnId" = p_return_id AND i."moneyAwaitsManager"
+  ) THEN
+    RAISE EXCEPTION 'RETURN_FORBIDDEN';
+  END IF;
+
   -- the way back left alone: no row of the statement is
   -- owed, the shop still owes the way back, and the call asks for all there is to send
   IF cardinality(v_ids) = 0 AND p_item_ids IS NULL
@@ -16363,6 +18673,18 @@ BEGIN
 
   IF cardinality(v_ids) = 0 THEN
     RAISE EXCEPTION 'RETURN_ITEMS_REQUIRED';
+  END IF;
+
+  -- money ahead of the goods (rows whose goods still wait, on a confirmed proof) goes back only by root
+  -- or an admin root allowed to handle the money; the money of goods the shop has back by any admin,
+  -- and the system that works by itself passes
+  IF cartlify.current_actor_id () IS NOT NULL
+     AND NOT cartlify.money_manager ()
+     AND EXISTS (
+       SELECT 1 FROM cartlify.return_items AS i
+       WHERE i.id = ANY (v_ids) AND i."returnId" = p_return_id AND i.goods = 'expected'
+     ) THEN
+    RAISE EXCEPTION 'RETURN_FORBIDDEN';
   END IF;
 
   FOR v_row IN
@@ -16521,7 +18843,10 @@ BEGIN
     SELECT r.basis INTO v_basis FROM cartlify.returns AS r WHERE r.id = p_return_id;
     SELECT o."returnShippingPaidBy" INTO v_payer FROM cartlify.orders AS o WHERE o.id = v_order_id;
 
-    IF v_basis <> 'withdrawal' OR v_payer IS DISTINCT FROM 'buyer' THEN
+    -- a parcel that went back (a refusal: not collected, refused at the door, a wrong address) is no
+    -- way back of the buyer: nothing is kept for it, whoever the contract says pays it
+    IF v_basis <> 'withdrawal' OR v_payer IS DISTINCT FROM 'buyer'
+       OR (SELECT r.reason FROM cartlify.returns AS r WHERE r.id = p_return_id) = 'refused' THEN
       RAISE EXCEPTION 'RETURN_DEDUCTION_NOT_ALLOWED';
     END IF;
 
@@ -17021,7 +19346,10 @@ BEGIN
     SELECT r.basis INTO v_basis FROM cartlify.returns AS r WHERE r.id = p_return_id;
     SELECT o."returnShippingPaidBy" INTO v_payer FROM cartlify.orders AS o WHERE o.id = v_order_id;
 
-    IF v_basis <> 'withdrawal' OR v_payer IS DISTINCT FROM 'buyer' THEN
+    -- a parcel that went back (a refusal: not collected, refused at the door, a wrong address) is no
+    -- way back of the buyer: nothing is kept for it, whoever the contract says pays it
+    IF v_basis <> 'withdrawal' OR v_payer IS DISTINCT FROM 'buyer'
+       OR (SELECT r.reason FROM cartlify.returns AS r WHERE r.id = p_return_id) = 'refused' THEN
       RAISE EXCEPTION 'RETURN_DEDUCTION_NOT_ALLOWED';
     END IF;
 
@@ -18222,7 +20550,8 @@ $$;
 -- once, when the account asks for its own address and that address waits for the confirmation of a
 -- subscription of the form: the row becomes the subscription of the account. A subscription goes
 -- one way: waiting to in force or ended; in force to paused by a complaint, stopped by a bounce or
--- ended; paused back to in force or on to stopped and ended; stopped to ended. An ended row is the
+-- ended; paused back to in force or on to stopped and ended. Stopped by a bounce is an end of its own
+-- (no step ends it again: the deletion of an account ends only the live ones). An ended row is the
 -- proof of the consent and changes no more (but the time of the change).
 -- Two things are the exception, each a shape of its own that nothing else can pass:
 --   the erasing of an address (newsletter_admin_erase_address): the email becomes the placeholder of
@@ -18305,7 +20634,6 @@ BEGIN
        OR (OLD.status = 'pending' AND NEW.status IN ('active', 'ended'))
        OR (OLD.status = 'active' AND NEW.status IN ('paused_complaint', 'stopped_bounce', 'ended'))
        OR (OLD.status = 'paused_complaint' AND NEW.status IN ('active', 'stopped_bounce', 'ended'))
-       OR (OLD.status = 'stopped_bounce' AND NEW.status = 'ended')
      ) THEN
     RETURN NEW;
   END IF;
@@ -18375,8 +20703,8 @@ BEFORE UPDATE OR DELETE ON cartlify.newsletter_subscription_events FOR EACH ROW
 EXECUTE FUNCTION cartlify.newsletter_subscription_events_append_only ();
 
 -- Guard of the campaigns. A campaign goes draft, scheduled, sending, then finished or stopped; a
--- scheduled one may go back to a draft or be cancelled. Who moves it: the one who runs the
--- newsletters (newsletter_manager) schedules, unschedules, cancels and stops; the system (the admin
+-- scheduled one may be moved to another time or cancelled (no step takes it back to a draft). Who
+-- moves it: the one who runs the newsletters (newsletter_manager) schedules, cancels and stops; the system (the admin
 -- context without a user id) starts a scheduled campaign and finishes a sending one, and cancels a
 -- scheduled one when the limit of the campaigns is reached at its start (the reason "limit" is
 -- written with the time of it, and nothing else changes; a cancellation of a manager has no reason).
@@ -18424,6 +20752,14 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  -- the system takes the products of a campaign going out again at each pass (its cards)
+  IF v_system
+     AND OLD.status = 'sending' AND NEW.status = 'sending'
+     AND NEW."productsSnapshot" IS NOT NULL
+     AND v_changed <@ ARRAY['productsSnapshot', 'updatedAt'] THEN
+    RETURN NEW;
+  END IF;
+
   -- the system starts a scheduled campaign and ends a sending one
   IF v_system
      AND OLD.status = 'scheduled'
@@ -18461,12 +20797,6 @@ BEGIN
     IF OLD.status = 'draft'
        AND NEW.status = 'scheduled'
        AND NEW."scheduledAt" IS NOT NULL
-       AND v_changed <@ (v_text || ARRAY['status']) THEN
-      RETURN NEW;
-    END IF;
-
-    IF OLD.status = 'scheduled'
-       AND NEW.status = 'draft'
        AND v_changed <@ (v_text || ARRAY['status']) THEN
       RETURN NEW;
     END IF;

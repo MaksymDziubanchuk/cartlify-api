@@ -1,0 +1,12 @@
+{{#userName}}{{greeting}}
+
+{{/userName}}{{body}}
+
+{{reason}}
+{{note}}
+
+{{rest}}
+
+{{questionsIntro}}{{#supportEmail}} {{orTo}} {{supportEmail}}{{/supportEmail}}.{{#seller}}
+
+{{seller}}{{/seller}}

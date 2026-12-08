@@ -58,11 +58,12 @@ const newUser = async (opts: Parameters<typeof createUser>[0] = {}) => {
   return user;
 };
 
-const deleteUser = (id: number | string, cookie: string) =>
+const deleteUser = (id: number | string, cookie: string, payload?: Record<string, unknown>) =>
   app.inject({
     method: 'DELETE',
     url: `/api/users/${id}`,
     headers: withCsrf(csrf, cookie),
+    ...(payload ? { payload } : {}),
   });
 
 const newProduct = async () => {
@@ -521,6 +522,26 @@ describe('what happens around the account', () => {
     expect(await asAdmin((tx) => tx.review.findUnique({ where: { id: review.id } }))).toMatchObject(
       { userId: target.id, comment: 'Fine' },
     );
+  });
+
+  // the person asked root to take their reviews with the account: the rating of the product follows
+  it('deletes the reviews of the account with it when root is asked to, and counts the product again', async () => {
+    const target = await newUser();
+    const product = await newProduct();
+    const review = await createReview(target.id, product.id, { rating: 2, comment: 'Bad' });
+
+    const res = await deleteUser(target.id, rootCookie, { deleteReviews: true });
+
+    expect(res.statusCode).toBe(200);
+    expect(await asAdmin((tx) => tx.review.findUnique({ where: { id: review.id } }))).toBeNull();
+    expect(
+      await asAdmin((tx) =>
+        tx.product.findUniqueOrThrow({
+          where: { id: product.id },
+          select: { reviewsCount: true },
+        }),
+      ),
+    ).toEqual({ reviewsCount: 0 });
   });
 
   // an open admin chat waits in the admin queue; nobody would answer it any more

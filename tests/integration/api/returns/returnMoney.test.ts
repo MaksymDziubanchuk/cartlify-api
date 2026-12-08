@@ -18,6 +18,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { watchMail } from '../../../helpers/mail.js';
+import { inRoleTx } from '../../../helpers/ownerDb.js';
 import { placePaidOrder } from '../../../helpers/payments.js';
 import {
   craftEvent,
@@ -57,6 +58,8 @@ import { journalsOf, saidOf, stepOf } from '../../../helpers/returnLog.js';
 let app: FastifyInstance;
 let csrf: Csrf;
 let admin: TestUser;
+// an admin without the right of the money, for what such an admin may not do
+let clerk: TestUser;
 let root: TestUser;
 // an admin root allowed to handle the money the way root does
 let manager: TestUser;
@@ -68,8 +71,9 @@ beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
   admin = await createUser({ role: 'ADMIN' });
+  clerk = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
-  manager = await createUser({ role: 'ADMIN' });
+  manager = await createUser({ role: 'ADMIN', money: false });
   buyer = await createUser({ name: 'Anna Koval' });
   userIds.push(admin.id, root.id, buyer.id, manager.id);
   await giveMoneyRight(root.id, manager.id);
@@ -289,6 +293,49 @@ describe('POST /api/returns/:returnId/refund', () => {
     expect(own[0]!.text).toContain('20,00');
   });
 
+  // a buyer who deleted the account writes about a defect: the admin registers the statement with
+  // the address and the name the buyer wrote from, and the mails of its money go there, as the mail
+  // of the registration did
+  it('mails the money of a statement of a deleted account to the contact the admin gave', async () => {
+    const owner = await createUser({ name: 'Ana' });
+    userIds.push(owner.id);
+    const { orderId, itemId } = await paidByCard(2, undefined, owner);
+    await inRoleTx(
+      'postgres',
+      (db) =>
+        db.rows(
+          `update cartlify.users set "deletedAt" = now() at time zone 'UTC', email = 'deleted+' || id || '@example.com' where id = $1`,
+          owner.id,
+        ),
+      { commit: true },
+    );
+    const made = await post('/api/returns', {
+      orderId,
+      items: [{ orderItemId: itemId, quantity: 2 }],
+      basis: 'other',
+      reason: 'defect',
+      contactEmail: 'ana.new@example.com',
+      contactName: 'Ana Nueva',
+    });
+    expect(made.statusCode).toBe(201);
+    const taken = await post(`/api/returns/${made.json().id}/receive`, {
+      parcel: { buyerPaid: 0 },
+      results: [{ itemId: made.json().items[0]!.id, quantity: 2, goods: 'to_stock' }],
+    });
+    expect(taken.statusCode).toBe(200);
+    const mails = watchMail();
+
+    const res = await refund(made.json().id);
+
+    expect(res.statusCode).toBe(200);
+    const own = mails.filter((mail) => mail.to.includes('ana.new@example.com'));
+    expect(own.map((mail) => mail.subject)).toEqual([
+      expect.stringContaining(`Return of order #${orderId} is closed`),
+    ]);
+    expect(own[0]!.text).toContain('Ana Nueva');
+    expect(own[0]!.text).toContain('We sent you €20.00.');
+  });
+
   it('says the order is full when every unit went back', async () => {
     const { orderId, itemId } = await paidByCard(2);
     const card = await comeBack(orderId, itemId, 2);
@@ -320,16 +367,23 @@ describe('POST /api/returns/:returnId/refund', () => {
     expect(own[0]!.text).toContain('We sent you €10.00');
   });
 
-  it('pays ahead for goods that still wait, once the proof of the buyer is confirmed', async () => {
+  // money ahead of the goods is for root and an admin root allowed to handle the money; any admin
+  // confirms the proof (it moves no money) and gives back the money of goods the shop has
+  it('pays ahead for goods that still wait, once the proof of the buyer is confirmed, by an admin with the right of the money', async () => {
     const { orderId, itemId, paymentId } = await paidByCard(1);
     const made = await statementOf(orderId, itemId, 1);
 
-    const before = await refund(made.id);
+    const before = await refund(made.id, {}, manager);
     await post(`/api/returns/${made.id}/proof/confirm`, { buyerPaid: 0 });
-    const after = await refund(made.id);
+    // an admin without the right of the money starts no refund at all (decision 1 of the fourth
+    // check); the database refuses the money ahead to such an admin too (db/returnMoney.shopwide.test.ts)
+    const byAdmin = await refund(made.id, {}, clerk);
+    const after = await refund(made.id, {}, manager);
 
     expect(before.statusCode).toBe(400);
     expect(before.json()).toMatchObject({ errorCode: 'RETURN_ITEMS_REQUIRED' });
+    expect(byAdmin.statusCode).toBe(403);
+    expect(byAdmin.json()).toMatchObject({ errorCode: 'MONEY_MANAGER_REQUIRED' });
     expect(after.statusCode).toBe(200);
     expect(after.json().items).toEqual([
       expect.objectContaining({ goods: 'expected', money: 'refunded' }),
@@ -343,7 +397,7 @@ describe('POST /api/returns/:returnId/refund', () => {
     const { orderId, itemId } = await paidByCard(1);
     const made = await statementOf(orderId, itemId, 1);
     await post(`/api/returns/${made.id}/proof/confirm`, { buyerPaid: 0 });
-    const paid = await refund(made.id);
+    const paid = await refund(made.id, {}, manager);
 
     const res = await post(`/api/returns/${made.id}/receive`, {
       parcel: { buyerPaid: 0 },
@@ -404,16 +458,17 @@ describe('POST /api/returns/:returnId/refund', () => {
     });
   });
 
-  it('lets only a root lower what a row refunds, and Stripe gets the lowered sum', async () => {
+  it('lets root lower what a row refunds, not an admin without the right of the money, and Stripe gets the lowered sum', async () => {
     const { orderId, itemId, paymentId } = await paidByCard(2);
     const card = await comeBack(orderId, itemId, 2);
     const reduction = [{ itemId: card.items[0]!.id, amount: 15, note: 'Opened and used.' }];
 
-    const byAdmin = await refund(card.id, { reductions: reduction });
+    // an admin without the right of the money starts no refund (decision 1 of the fourth check)
+    const byAdmin = await refund(card.id, { reductions: reduction }, clerk);
     const byRoot = await refund(card.id, { reductions: reduction }, root);
 
     expect(byAdmin.statusCode).toBe(403);
-    expect(byAdmin.json()).toMatchObject({ errorCode: 'RETURN_FORBIDDEN' });
+    expect(byAdmin.json()).toMatchObject({ errorCode: 'MONEY_MANAGER_REQUIRED' });
     expect(byRoot.statusCode).toBe(200);
     expect(byRoot.json().items[0]).toMatchObject({
       amount: 15,
@@ -517,7 +572,7 @@ describe('POST /api/returns/:returnId/refund', () => {
     const { orderId, itemId } = await paidByCard(1);
     const made = await statementOf(orderId, itemId, 1);
 
-    const res = await refund(made.id, { itemIds: [made.items[0]!.id] });
+    const res = await refund(made.id, { itemIds: [made.items[0]!.id] }, manager);
 
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({ errorCode: 'RETURN_PROOF_REQUIRED' });
@@ -867,7 +922,7 @@ describe('POST /api/returns/:returnId/refund/outside', () => {
   });
 
   it.each([
-    ['an admin without the right of the money', () => admin],
+    ['an admin without the right of the money', () => clerk],
     ['a buyer', buyerActor],
   ])('is for root and an admin root allowed only: %s is refused (403)', async (_who, actor) => {
     const { orderId, itemId } = await paidByCard(1);
@@ -1095,7 +1150,7 @@ describe('POST /api/returns/:returnId/close', () => {
 
     const back = await closeRows(card.id, { itemIds: [rowId], code: 'other', note: 'x' });
     const blank = await closeRows(card.id, { code: 'other', note: '' });
-    const byAdmin = await closeRows(card.id, { code: 'other', note: 'x' }, admin);
+    const byAdmin = await closeRows(card.id, { code: 'other', note: 'x' }, clerk);
     const byBuyer = await closeRows(card.id, { code: 'other', note: 'x' }, buyer);
 
     expect(back.statusCode).toBe(409);

@@ -29,6 +29,10 @@ enum UserTokenType {
   VERIFY_EMAIL
   RESET_PASSWORD
   REFRESH_TOKEN
+  // the link sent to a new address of an account, which confirms it, and the link "this is not me"
+  // sent to the address before it, which brings it back (decision 16 of the check of the logic)
+  EMAIL_CHANGE
+  EMAIL_CHANGE_UNDO
 }
 
 // How an account signs in: LOCAL is email and password, the others are OAuth providers.
@@ -45,6 +49,24 @@ enum AuthProvider {
 model User {
   id           Int     @id @default(autoincrement())
   email        String  @unique
+  // a new address the account asked for, waiting for the link sent to it; the address before the
+  // last change, while its link "this is not me" is open (db/05: only the links change the email)
+  pendingEmail  String? @db.VarChar(254)
+  previousEmail String? @db.VarChar(254)
+  // root blocked the account (decision 17 of the check of the logic): no session opens for it, no new
+  // order, no new registration with its address; what is open goes on. The reason of the list
+  // (payment_fraud, dispute_abuse, return_abuse, chat_abuse, terms_breach) and the note of root
+  blockedAt   DateTime?
+  blockReason String?   @db.VarChar(30)
+  blockNote   String?   @db.VarChar(500)
+  // a blocked account that was deleted: the keyed hash of the address it had (helpers/blockedEmail.ts),
+  // so that no registration and no change of an email takes the address again; the cleanup of its
+  // term of the privacy policy empties it (cleanup_blocked_emails)
+  blockedEmailHash String? @db.VarChar(64)
+  // the digest of the alerts of an admin or root (decision 20 of the check of the logic): at most
+  // one mail in these hours (24 unless set), and when the last one went
+  alertDigestHours Int?
+  alertDigestAt    DateTime?
   // empty for an account that signs in through a provider
   passwordHash String?
   role         Role    @default(USER)
@@ -973,8 +995,9 @@ enum ParcelState {
 // A cart or an order of a buyer: one row goes through the whole life (see OrderStatus). The status,
 // confirmed, reservationExpiresAt and paymentId match each other for a cart, a waiting and a paid
 // order (db/06). Confirming,
-// paying, cancelling and the end of the reservation are done by database functions; an admin moves
-// a paid order to shipped and delivered (db/05).
+// paying, cancelling and the end of the reservation are done by database functions; a paid order
+// becomes shipped and delivered by the state of its parcels (follow_order_parcels), a pickup by the
+// steps of an admin (db/05).
 model Order {
   id Int @id @default(autoincrement())
 
@@ -999,6 +1022,38 @@ model Order {
   // cancelled (refresh_return_state, after a statement of return), in utc; only those functions
   // set them (db/03, db/06)
   paidAt               DateTime?
+  // when the mail of the payment went to the buyer (the confirmation of the contract); none until it
+  // went, and the worker of the money sends it again
+  paidMailAt           DateTime?
+  // when the worker gave the mail of the payment up (it did not go for as long as it tries): the
+  // line mail.failed of the system log was written then, once
+  paidMailFailedAt     DateTime?
+  // a pickup ready at the shop: when (the step to shipped), and when the buyer was reminded that it
+  // waits; the refusal of the system comes the days of pickupKeepDays after the reminder. Only the
+  // database writes them (db/05)
+  pickupReadyAt        DateTime?
+  pickupRemindedAt     DateTime?
+  // the payment page open for the reservation (provider:id), the link Redis keeps too: the sweep of
+  // the database closes it when Redis lost its data
+  paymentPage          String?
+  // the labels the provider made that the shop could not keep and the carrier cannot be asked to
+  // void: [{ parcelId, carrierName, at }]; the admin cancels each in the dashboard of the carrier
+  unkeptParcels        Json     @default("[]")
+  // the mails the buyer is owed for the moves of the order by its parcels, in their order (shipped,
+  // delivered, delivery_corrected): the database writes them with the move (follow_order_parcels),
+  // the app sends them after the commit and empties the list, the worker of the money sends what is
+  // left (orderMoveMails.helper.ts)
+  statusMails          Json     @default("[]")
+  // the mails of the buyer about the order whose bounce is watched that did not arrive (the provider
+  // reported a bounce or a drop): [{ mail, at, reason }], one a kind; forgotten when the next mail of
+  // the kind arrives, the email of the account changes or an admin reached the buyer another way
+  // (db/05, apply_buyer_mail_event, clear_bounced_mails)
+  bouncedMails         Json     @default("[]")
+  // when the mails of the buyer are known to have arrived: { <kind>: <moment>, "*": <moment> }, the
+  // latest delivery of a kind, and "*" the moment an admin reached the buyer another way or the
+  // email changed; a bounce not later than them is no news (the provider keeps no order between its
+  // batches). Only the database writes it (db/05, apply_buyer_mail_event)
+  mailsReached         Json     @default("{}")
   cancelledAt          DateTime?
   // when an admin last took a step of the shipping back (shipped to paid, delivered to shipped):
   // only the database sets it, with the step back (db/05). The bot leaves such an order to an admin
@@ -1038,7 +1093,8 @@ model Order {
   // where and to whom the order goes, written with the confirmation
   delivery          OrderDelivery?
   taxDocuments      TaxDocument[]
-  // the sends of the order; the one with rolledBackAt empty is the current send
+  // the parcels of the order: its sends to the buyer (by hand or of the delivery provider, the order
+  // follows them) and the parcels of its statements
   shipments         OrderShipment[]
   items             OrderItem[]
   // the batches the paid order took units from
@@ -1090,6 +1146,12 @@ model OrderDelivery {
 
   // a word for the courier
   note String? @db.VarChar(500)
+  // our number of a parcel the provider may have made with what the order had before the last change
+  // of its delivery (the answer got lost, the provider was out of reach when it was looked for): a
+  // parcel found under it is voided, never taken (db/05, the guard of the deliveries); with the
+  // carrier that parcel was asked of, the one its void goes to
+  staleParcelRef     String? @db.VarChar(40)
+  staleParcelCarrier String? @db.VarChar(100)
 
   // the carrier the buyer picked for the method carrier, the line of the prices as the delivery
   // provider gave it: the carrier, its service and its connection at the provider. All three for the
@@ -1124,8 +1186,8 @@ model OrderDelivery {
 // One send of an order by the manual method: the carrier the shop used outside the app, the number
 // and the link to follow it by; what the shop pays the carrier is in the money journal (the cost and
 // its corrections, db/05 record_order_shipment_cost). A pickup has none. An order can have several
-// sends: when an admin takes the status back from shipped the row stays as history, marked with
-// rolledBackAt, and the next shipping adds a new row.
+// sends, each with its boxes; a send recorded by mistake is corrected by a step of its parcel and by
+// its details, never taken back.
 // A parcel of an order: a send of the order to the buyer (the step to shipped), or a parcel of a
 // statement of return: the goods on their way back to the shop (the one the buyer sent and told of,
 // or the one the shop sent for them) or the goods the shop did not accept sent back to the buyer.
@@ -1163,14 +1225,10 @@ model OrderShipment {
   trackingNumber String? @db.VarChar(100)
   trackingUrl    String? @db.VarChar(500)
 
-  // false when the shop owes the carrier nothing for this send: it was taken back and the admin did
-  // not keep its cost, or the order was cancelled and the carrier was not paid; its cost in the
-  // money journal is then corrected to nothing and not written again
-  expense Boolean @default(true)
-
   // a parcel of the delivery provider: its id there (the events name it by it), the label to print (a
-  // pdf with the address and the phone of the recipient) and where it stands; empty and sent for
-  // a send of a manual order and for a parcel of a statement (db/06)
+  // pdf with the address and the phone of the recipient) and where it stands; empty for a send of a
+  // manual order (sent, or delivered once an admin says so) and for a parcel of a statement (sent)
+  // (db/06). The status of the order follows the state of its parcels (follow_order_parcels, db/05)
   providerParcelId String?     @unique @db.VarChar(100)
   labelUrl         String?     @db.VarChar(500)
   state            ParcelState @default(sent)
@@ -1183,18 +1241,35 @@ model OrderShipment {
   // when the parcel was sent (a parcel refused at the door: the moment of the refusal); empty while
   // the carrier has not taken a parcel of the provider (created, void_pending, voided)
   shippedAt    DateTime? @default(now())
-  // when the status went back from shipped (a send of the order only)
-  rolledBackAt DateTime?
-  // a parcel of the delivery provider: when it was delivered, only while it stands delivered (the
-  // moment of the event of the carrier, never of the future nor before its send; the day the admin
-  // gives with the step of the order, now when none); the order is delivered at the latest one of
-  // its parcels that reached the buyer. Only the database writes it (db/05, db/06)
+  // when the parcel was delivered, only while it stands delivered (the moment of the event of the
+  // carrier, or the one the admin gives with the step of the parcel, now when none; never of the
+  // future nor before its send); the order is delivered at the latest one of its parcels that
+  // reached the buyer (follow_order_parcels, db/05)
   deliveredAt  DateTime?
+  // an admin ended the parcel by hand: delivered (a send by hand, or a parcel of the delivery
+  // provider the carrier says nothing more of; only such a parcel goes back to sent by hand), back
+  // at the shop or lost (on its way back; only such a parcel goes back to its way back by hand); an
+  // event of the carrier writes its state over the one of the admin and clears the mark (db/05, db/06)
+  stateByHand Boolean @default(false)
+  // when the admin set that end, exactly while the mark stands (the trigger of the parcel writes it):
+  // an end the carrier tells writes over a different end of the admin only when it is later; an
+  // admin takes an end back to the way back while no statement has a result on its units (db/05)
+  stateByHandAt DateTime?
   // a parcel of the delivery provider the carrier took while it waited for its void: when the shop
   // learned it. What it holds may be on the shelf again, so it does not send its order by itself
   // (the alert parcels_ahead_of_order, the admin sends it by hand); empty again once a step back
   // makes it again. Only the database writes it (db/05, db/06)
   revivedAt    DateTime?
+  // a problem the carrier reported that is none of the states (held at the customs, damaged, a
+  // wrong address): when the latest came and the code of the carrier; empty again once the parcel
+  // moves on (the alert parcels_problem). problemEventAt is the time the carrier gave the problem:
+  // a later event of the carrier ends it, whenever the provider told either
+  problemAt      DateTime?
+  problemEventAt DateTime?
+  problemCode    String?   @db.VarChar(40)
+  // the time the carrier gave the event that ended the last mark of a problem (the parcel moved on):
+  // a problem older than it, told later, marks the parcel no more (fable-recheck4, 17)
+  problemClearedAt DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @default(now()) @updatedAt
 
@@ -1480,6 +1555,11 @@ model OrderReturn {
   // where the answers go: the name and the email of the statement, from the account or the form
   contactName  String @db.VarChar(200)
   contactEmail String @db.VarChar(320)
+  // the mails of the statement that did not arrive at its email: [{ mail, at, reason }], as
+  // orders.bouncedMails; a new email of the statement forgets them
+  bouncedMails Json   @default("[]")
+  // when its mails are known to have arrived, as orders.mailsReached
+  mailsReached Json   @default("{}")
 
   // the address and the browser of the request
   ip        String?
@@ -1586,6 +1666,11 @@ model OrderReturnItem {
   goodsSetAt   DateTime?
   goodsSetById Int?
   goodsSetBy   User?     @relation("ReturnItemGoodsSetter", fields: [goodsSetById], references: [id], onDelete: Restrict)
+
+  // the money of the row waits for root or an admin with the right of the money: an admin without
+  // it put the goods back on the shelf (a cancel, a step back, an acceptance), so the money does not
+  // go by itself; a transfer started by such a person takes the mark off (db/05)
+  moneyAwaitsManager Boolean @default(false)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @default(now()) @updatedAt
@@ -1747,6 +1832,13 @@ model MoneyLog {
   transferKey   String?          @db.VarChar(100)
   balanceTxId   String?          @unique
   bankReference String?          @db.VarChar(100)
+  // the fee the provider took on the line (a payment, a refund, a dispute), once it settled it: above 0
+  // taken, below 0 given back, in the money of the shop (feeCurrency null) or as it came in another
+  // currency (its code: no money of the reports, the alert payment_fees_foreign); when it was written,
+  // the period of the reports. Only the database writes them, once (db/05, record_money_fee)
+  fee           Decimal?         @db.Decimal(10, 2)
+  feeCurrency   String?          @db.VarChar(3)
+  feeAt         DateTime?
   // the refund was made by hand in the dashboard of the provider, not by this server
   byDashboard   Boolean          @default(false)
 
@@ -1906,6 +1998,9 @@ enum AuditAction {
   // by the server; the line of each variant is in the stock log (db/05)
   STOCK_DELIVERY
   STOCK_WRITE_OFF
+  // root corrected the cost or the last good day of a batch written wrong (its line of the stock log
+  // is stock.batch_correct)
+  STOCK_BATCH_CORRECT
   // a step of the shipping, a step back, or a cancel
   ORDER_STATUS_CHANGE
   // the carrier, number, link or cost of a send corrected, and the recipient or address of a paid
@@ -2167,6 +2262,16 @@ model AdminAlertSetting {
   // is at least 1 (db/06)
   threshold  Int?
   window     Int?
+  // the mails of the kind (decision 20 of the check of the logic): none, now (a mail as soon as new
+  // cases come, at the next run of the worker) or digest (one mail with every kind of the person
+  // that has new cases, at most once in alertDigestHours of the person); none unless chosen
+  mail        String @default("none") @db.VarChar(10)
+  // how many cases the last mail of the kind told; a count that falls is written down too, so
+  // the cases that come later are new ones again
+  mailedCount Int    @default(0)
+  // when the last mail of the kind of a mail at once (now) went: the next one waits an hour after it,
+  // and tells how many cases came since (decision 5 of the final check)
+  mailedAt    DateTime?
 
   createdAt DateTime @default(now())
 
@@ -2346,6 +2451,11 @@ model LegalDocument {
   // the copy of the buyer an invoice, a credit note or a receipt keeps, from the document (the law
   // of the taxes keeps it years; the document itself stays)
   retentionTaxDocumentsDays         Int?
+  // an account registered and never confirmed (the email someone wrote, a name, a password), from
+  // its registration; one with an order stays
+  retentionUnverifiedAccountsDays   Int?
+  // the keyed hash of the address of a blocked account that was deleted, from the deletion
+  retentionBlockedEmailsDays        Int?
 
   createdAt DateTime @default(now())
 
@@ -2517,6 +2627,12 @@ model ShopCountry {
   thresholdStartMonth  Int?
   thresholdInitialFrom DateTime?
   thresholdHeldAt      DateTime?
+  // the sales the threshold stopped (TAX_SALES_STOPPED, where the shop is not registered): the first
+  // confirmation refused in a period of the threshold (salesStoppedFrom its start; none for the last
+  // 12 months), on every country of the threshold; the database writes it (note_sales_stopped), for
+  // the alert tax_sales_stopped of root
+  salesStoppedAt       DateTime?
+  salesStoppedFrom     DateTime?
 
   // how the tax comes out of the price of the delivery; required with a rule that takes a tax
   deliveryVat   DeliveryVatRule?
@@ -2660,9 +2776,12 @@ enum NewsletterSubscriptionStatus {
 }
 
 // Why a subscription ended. expired and not_me are the steps of a pending one that is removed (the
-// row is ended first, then removed with its journal); bounced belongs to stopped_bounce.
+// row is ended first, then removed with its journal); bounced belongs to stopped_bounce;
+// email_changed: a change of the email of the account moved the subscription in force to the new
+// address (the step back by "this is not me" gives this one again, never another).
 enum NewsletterEndReason {
   unsubscribed
+  email_changed
   account_deleted
   removed_by_admin
   expired

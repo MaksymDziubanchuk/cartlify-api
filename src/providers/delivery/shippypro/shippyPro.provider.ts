@@ -170,6 +170,7 @@ const secretMatches = (given: string, expected: string): boolean => {
 
 export const shippyProProvider: DeliveryProvider = {
   name: 'shippypro',
+  findParcelDays: FIND_DAYS,
   label: 'ShippyPro',
 
   isConfigured: shippyProConfigured,

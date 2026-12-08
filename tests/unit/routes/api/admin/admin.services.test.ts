@@ -29,7 +29,17 @@ const PERIOD = {
 
 const viewRow = () => ({
   period: { from: '2026-01-01T00:00:00+00:00', to: '2026-02-01T00:00:00+00:00' },
-  users: { total: 3, newInPeriod: 1, new7d: 1, new30d: 2, verifiedTotal: 2, verifiedRate: 66.67 },
+  users: {
+    total: 3,
+    newInPeriod: 1,
+    new7d: 1,
+    new30d: 2,
+    deletedInPeriod: 0,
+    deleted7d: 0,
+    deleted30d: 1,
+    verifiedTotal: 2,
+    verifiedRate: 66.67,
+  },
   orders: {
     total: 9,
     confirmedTotal: 5,
@@ -43,9 +53,6 @@ const viewRow = () => ({
       delivered: 1,
       cancelled: 0,
     },
-    revenue: { total: 120.5, inPeriod: 60, last7d: 10, last30d: 60 },
-    deliveryRevenue: { total: 10.5, inPeriod: 5, last7d: 1, last30d: 5 },
-    returned: { total: 12, inPeriod: 6, last7d: 0, last30d: 6 },
     averageOrderValue: 30.13,
     itemsSold: 7,
   },
@@ -69,7 +76,7 @@ const viewRow = () => ({
   createdAt: new Date('2026-02-01T00:00:00.000Z'),
 });
 
-const stats = () => adminServices.showAllStats({ ...PERIOD, actorId: 5, actorRole: 'ADMIN' });
+const stats = () => adminServices.showAllStats({ ...PERIOD, actorId: 5, actorRole: 'ROOT' });
 
 // the view answers its own query; the money of the period is counted by the queries of the report
 // of the accounting: the one that adds up the variants gives its one row of sums, with nothing in
@@ -96,10 +103,20 @@ const answerView = (rows: unknown[]) =>
     isViewQuery(first) ? rows : isTotalsQuery(first) ? [NO_TOTALS] : [],
   );
 
+// the revenue of every period with nothing in it
+const NO_REVENUE = { total: 0, inPeriod: 0, last7d: 0, last30d: 0 };
+
 // the money of a period with nothing in it, counted the way the report counts it
 const NO_MONEY = {
-  income: { items: 0, delivery: null, total: 0 },
-  expenses: { costOfGoods: 0, writeOffs: 0, shipping: null, otherRefunds: null, total: 0 },
+  income: { items: 0, delivery: null, total: 0, afterFees: null },
+  expenses: {
+    costOfGoods: 0,
+    writeOffs: 0,
+    shipping: null,
+    otherRefunds: null,
+    paymentFees: null,
+    total: 0,
+  },
   margin: { items: 0, delivery: null, total: 0 },
 };
 
@@ -110,7 +127,7 @@ beforeEach(() => {
 });
 
 describe('adminServices.showAllStats', () => {
-  it('reads the row under the context of the admin, with the period of the request', async () => {
+  it('reads the row under the context of the reader, with the period of the request', async () => {
     await stats();
 
     const texts = executeRaw.mock.calls.map((call) => ({
@@ -118,7 +135,7 @@ describe('adminServices.showAllStats', () => {
       values: call.slice(1),
     }));
     expect(texts[0]!.sql).toContain('cartlify.set_current_context');
-    expect(texts[0]!.values).toEqual(expect.arrayContaining(['ADMIN', 5]));
+    expect(texts[0]!.values).toEqual(expect.arrayContaining(['ROOT', 5]));
     expect(texts).toEqual(
       expect.arrayContaining([
         {
@@ -133,7 +150,35 @@ describe('adminServices.showAllStats', () => {
   it('gives the row as it is, the dates of the period as dates', async () => {
     const out = await stats();
 
-    expect(out).toEqual({ ...viewRow(), period: PERIOD, money: NO_MONEY });
+    expect(out).toEqual({
+      ...viewRow(),
+      period: PERIOD,
+      orders: {
+        ...viewRow().orders,
+        revenue: NO_REVENUE,
+        deliveryRevenue: NO_REVENUE,
+        returned: NO_REVENUE,
+      },
+      money: NO_MONEY,
+    });
+  });
+
+  // the revenue, its delivery and what went back are the money of the report of the accounting
+  // (fable-recheck4, the full pass of the tax in the sums): no second count of them in the view
+  it('gives the revenue the report of the accounting counts, in every period', async () => {
+    queryRaw.mockImplementation(async (first: unknown) =>
+      isViewQuery(first)
+        ? [viewRow()]
+        : isTotalsQuery(first)
+          ? [{ ...NO_TOTALS, sold_revenue: 100, returned_revenue: 30 }]
+          : [],
+    );
+
+    const out = await stats();
+
+    expect(out.orders.revenue).toEqual({ total: 100, inPeriod: 100, last7d: 100, last30d: 100 });
+    expect(out.orders.returned).toEqual({ total: 30, inPeriod: 30, last7d: 30, last30d: 30 });
+    expect(out.orders.deliveryRevenue).toEqual(NO_REVENUE);
   });
 
   // postgres gives numeric as text in some paths, a json date as text
@@ -142,7 +187,7 @@ describe('adminServices.showAllStats', () => {
     answerView([
       {
         ...row,
-        orders: { ...row.orders, revenue: { ...row.orders.revenue, total: '120.50' } },
+        orders: { ...row.orders, averageOrderValue: '120.50' },
         users: { ...row.users, verifiedRate: ' 66.67 ' },
         createdAt: '2026-02-01T00:00:00.000Z',
       },
@@ -150,8 +195,7 @@ describe('adminServices.showAllStats', () => {
 
     const out = await stats();
 
-    expect(out.orders.revenue.total).toBe(120.5);
-    expect(out.orders.deliveryRevenue).toEqual({ total: 10.5, inPeriod: 5, last7d: 1, last30d: 5 });
+    expect(out.orders.averageOrderValue).toBe(120.5);
     expect(out.users.verifiedRate).toBe(66.67);
     expect(out.createdAt).toEqual(new Date('2026-02-01T00:00:00.000Z'));
   });
@@ -180,27 +224,8 @@ describe('adminServices.showAllStats', () => {
     ],
     [
       'a number that is not finite',
-      (r: Row) => ({
-        ...r,
-        orders: { ...r.orders, revenue: { ...r.orders.revenue, inPeriod: Number.NaN } },
-      }),
-      'orders.revenue.inPeriod',
-    ],
-    [
-      'a delivery revenue that is missing',
-      (r: Row) => ({ ...r, orders: { ...r.orders, deliveryRevenue: undefined } }),
-      'orders.deliveryRevenue',
-    ],
-    [
-      'a delivery revenue that is not a number',
-      (r: Row) => ({
-        ...r,
-        orders: {
-          ...r.orders,
-          deliveryRevenue: { ...r.orders.deliveryRevenue, last7d: 'free' },
-        },
-      }),
-      'orders.deliveryRevenue.last7d',
+      (r: Row) => ({ ...r, orders: { ...r.orders, averageOrderValue: Number.NaN } }),
+      'orders.averageOrderValue',
     ],
     [
       'a count of a status that is missing',

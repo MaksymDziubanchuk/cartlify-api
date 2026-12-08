@@ -16,7 +16,7 @@ const getPaymentProvider = jest.fn<(name: string) => { closePaymentPage: typeof 
   () => ({ closePaymentPage }),
 );
 
-jest.unstable_mockModule('@redis/client.js', () => ({ isRedisReady }));
+jest.unstable_mockModule('@redis/client.js', () => ({ isRedisReady, getRedis: jest.fn() }));
 jest.unstable_mockModule('@routes/api/orders/services/helpers/orderTimeoutQueue.helper.js', () => ({
   cancelOrderReservationExpiry,
   getOrderPaymentPageLink,
@@ -96,12 +96,15 @@ describe('closeCheckoutOf', () => {
     expect(closePaymentPage).not.toHaveBeenCalled();
   });
 
-  it('says nothing for sure and asks nobody while redis is down', async () => {
+  // the order keeps the link of its page beside redis: redis down must not leave the page open (the
+  // buyer would pay an order that is gone)
+  it('closes the page by the link the order keeps while redis is down', async () => {
     isRedisReady.mockReturnValue(false);
+    deleteOrderPaymentPageLink.mockRejectedValue(new Error('redis'));
 
-    expect(await closeCheckoutOf(7, log())).toBe('unknown');
-    expect(getOrderPaymentPageLink).not.toHaveBeenCalled();
-    expect(closePaymentPage).not.toHaveBeenCalled();
+    expect(await closeCheckoutOf(7, log())).toBe('not_taken');
+    expect(cancelOrderReservationExpiry).not.toHaveBeenCalled();
+    expect(closePaymentPage).toHaveBeenCalledWith('cs_test_1');
   });
 
   it.each([

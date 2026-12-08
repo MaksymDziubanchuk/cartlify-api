@@ -1,5 +1,6 @@
 import stripe from './stripeClient.js';
 import { InternalError, ServiceUnavailableError } from '@utils/errors.js';
+import { DisputeStateUnknownError } from '../types.js';
 
 import {
   amountOfCents,
@@ -53,13 +54,7 @@ const dateOf = (seconds: number) => new Date(seconds * 1000);
 function disputeOf(dispute: Stripe.Dispute): PaymentDispute {
   const status = DISPUTE_STATUSES.find((known) => known === dispute.status);
 
-  if (!status) {
-    throw new InternalError({
-      reason: 'STRIPE_DISPUTE_STATUS_UNKNOWN',
-      disputeId: dispute.id,
-      status: dispute.status,
-    });
-  }
+  if (!status) throw new DisputeStateUnknownError(dispute.id, dispute.status);
 
   const payment = dispute.payment_intent;
   const dueBy = dispute.evidence_details.due_by;

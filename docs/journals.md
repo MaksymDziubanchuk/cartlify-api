@@ -70,7 +70,8 @@ paid.
   deletion of an account for its own lines, the lines of its reviews taken down and of its chats of
   the support; with the terms of the privacy policy for the lines of its orders (the recipient) and
   the lines that name its statements of return (the note of a decision on what held the order).
-- Read by: admins and root (`GET /api/admin/audit-log`); for an admin the data of root are hidden.
+- Read by: admins and root (`GET /api/admin/audit-log`); an admin sees the id and the role of root,
+  its person (the name, the email, the address, the browser) is hidden.
 - What goes with its old lines: who changed what and when, for everything the staff did, with the
   address and the browser they did it from (how a chat of the support ended, its note and who
   closed it stay on the chat itself; the history of a statement of return is in the return log).
@@ -124,8 +125,8 @@ works for (`setWorksFor`); it is a record only, no right of anybody reads it.
   closing of the statement, the notes of root become `anonymized` after
   `retentionReturnPersonalDays`. A deleted account stays here by its id only.
 - Read by: admins and root (`GET /api/admin/return-log`, taken together by keys at
-  `/api/admin/return-log/groups`, the history on the card of a statement); for an admin the data of
-  root are hidden.
+  `/api/admin/return-log/groups`, the history on the card of a statement); an admin sees the id and
+  the role of root, its person is hidden.
 - What goes with its old lines: the history on the card of a statement and the record of its steps,
   the ones of the buyer too with what may prove them in a dispute with the buyer or the bank (when
   the statement was made and with what, when the buyer told of the parcel, how the goods were taken
@@ -140,8 +141,17 @@ What happened to the access of an account: a login and how (a password or a prov
 with a count and no email), a logout, a session closed, every session closed, a renewed token that
 came back (a theft), the password changed, a link to reset it asked for, the password reset, the
 second step of the login set up, moved to a new app, used with a recovery code, renewed, a trusted
-browser forgotten, a wrong code. A line has the account, its email and role then, the address and
-the browser.
+browser forgotten, a wrong code, a change of the email asked for, made and taken back. A line has
+the account, its email and role then, the address and the browser. An admin sees no line of root
+at all, in the list, in its csv and in the count (`total`): a line without its time still stood
+between the lines with theirs, so when root logs in is not told. A journal whose lines carry money
+of the shop gives an admin without the right of the money those values empty (`null`), in the list
+and in its csv, by the event of the line: the cost of a unit in the stock log; what a send cost,
+the sums of a compensation, of a refund by hand and of money a carrier paid, and the parts of a
+decision on money (`delivery`, `rest` of `payment.money_decision`) in the admin log; the sum of a
+row made lower in the return log; the sum of a refund made by hand at the provider in the journal of
+the system. The discount of a sale stays: a buyer sees it. The card of what the line is about keeps
+them all.
 
 - Written by: the functions of the database the login and the routes of the account call.
 - Read by: admins and root (`GET /api/admin/account-log`), the person in their export.
@@ -157,14 +167,24 @@ carrier says the buyer refused, a dispute lost, a whole payment given back by ha
 they cancel, the parcels the provider of
 the delivery moves on and the ones the worker voids, the receipts the worker sends, the batches of
 the events of the mails, the runs of the newsletters and of the terms of the journals, the chats of
-the support the worker warned of and closed when the customer gave no answer. A line about a
+the support the worker warned of and closed when the customer gave no answer, a change of the
+tax of the shop itself that waited for the orders waiting for their payment and took effect
+(`shop_settings.vat_payer_applied`, about the data of the shop). A line about a
 statement of return has the statement and the lines of its steps in the return log, a refund that
 was settled has the lines of the money log (`moneyLogIds`) and, for a statement, the steps; the
 sums, the state and the reason of a failed transfer are in the money log. A whole payment given back
 by hand that the system shares among the goods has a line of its own when it paid rows of statements
 (`payment.hand_refund_shared`), after the one of the refund. A failure of
 the automation is a line with its code; a request from outside refused (a wrong signature, an event
-of nothing of the shop) is counted on one line an hour. No line names a person or an address.
+of nothing of the shop) is counted on one line an hour. A failed run of the worker of the money
+names the step that failed (`step`). A mail the shop owes a person that nothing sends any more is a
+line `mail.failed` (its tries ended, `MAIL_GIVEN_UP`, or it could not be queued,
+`MAIL_RETRY_NOT_QUEUED`); a mail of a buyer whose bounce is watched that did not arrive is a line
+`mail.bounced` about its order (the kind, the statement, the text of the provider without the
+address), and one of its kind that arrived later `mail.bounce_cleared`; three things the automation meets that a person has to look at are
+failures too, one line an hour for the same thing (`PAYMENT_KEY_REFUSED`, `DISPUTE_STATE_UNKNOWN`, `PAYMENT_CURRENCY_FOREIGN`,
+[Payments](payments.md)). No line names a person or an address. An admin does not see a line about
+the account of root (`entityType=user`: a mail to root that did not go would tell when root came in).
 
 - Written by: the webhooks, the workers and the tasks, in the transaction of the change.
 - Read by: admins and root (`GET /api/admin/system-log`).
@@ -209,7 +229,10 @@ Every change of the price of a variant and of its sales, with who made it.
 - The money log (`money_log`): every movement of money, the books of the shop.
 - The stock log (`stock_log`): every change of the stock of a variant.
 - The consents (`legal_acceptances`): who accepted which version of the terms and of the contract;
-  the proof of the contract and the last version an account accepted.
+  the proof of the contract and the last version an account accepted. Read by admins and root
+  (`GET /api/admin/consent-log`); an admin sees no line of an account that is root now (one that
+  accepted as a customer and became root), in the list, its csv and the card of the account: a
+  consent given at a login keeps the time of the login.
 - The events of the subscriptions to the newsletters (`newsletter_subscription_events`): the proof
   of the consent to the newsletters, cleaned by the terms of the privacy policy
   (`docs/newsletters.md`).

@@ -49,11 +49,16 @@ WITH
         FROM
             period_bounds pr
     ),
-    -- Buyers: the total, the new accounts in the period and in the last 7 and 30 days, and the
-    -- accounts with a verified email (how many, and their share in percent; 0 without buyers).
+    -- Buyers: the live accounts, the new accounts in the period and in the last 7 and 30 days
+    -- (deleted later or not), the accounts deleted in the period and in the last 7 and 30 days, and
+    -- the live accounts with a verified email (how many, and their share of the live ones in
+    -- percent; 0 without buyers).
     users_stats AS (
         SELECT
-            COUNT(*)::int AS total,
+            COUNT(*) FILTER (
+                WHERE
+                    u."deletedAt" IS NULL
+            )::int AS total,
             COUNT(*) FILTER (
                 WHERE
                     u."createdAt" >= p.from_ts
@@ -69,14 +74,29 @@ WITH
             )::int AS new_30d,
             COUNT(*) FILTER (
                 WHERE
+                    u."deletedAt" >= p.from_ts
+                    AND u."deletedAt" < p.to_ts
+            )::int AS deleted_in_period,
+            COUNT(*) FILTER (
+                WHERE
+                    u."deletedAt" >= p.last_7d_from
+            )::int AS deleted_7d,
+            COUNT(*) FILTER (
+                WHERE
+                    u."deletedAt" >= p.last_30d_from
+            )::int AS deleted_30d,
+            COUNT(*) FILTER (
+                WHERE
                     u."isVerified" IS TRUE
+                    AND u."deletedAt" IS NULL
             )::int AS verified_total,
             COALESCE(
                 ROUND(
                     COUNT(*) FILTER (
                         WHERE
                             u."isVerified" IS TRUE
-                    )::numeric * 100 / NULLIF(COUNT(*), 0),
+                            AND u."deletedAt" IS NULL
+                    )::numeric * 100 / NULLIF(COUNT(*) FILTER (WHERE u."deletedAt" IS NULL), 0),
                     2
                 ),
                 0
@@ -84,17 +104,16 @@ WITH
         FROM
             cartlify.users u
             CROSS JOIN params p
-        -- Admin and root accounts are not counted, deleted accounts are.
+        -- Admin and root accounts are not counted.
         WHERE
             u.role NOT IN ('ADMIN'::cartlify."Role", 'ROOT'::cartlify."Role")
     ),
     -- Orders. The counts are for all time: every order (carts too), the confirmed ones and each
-    -- status. The money is of the orders that were paid, cancelled later or not, counted by the
-    -- time of the payment (paidAt): for all time, in the period, in the last 7 and 30 days. What
-    -- went back with the returns is apart (returns_stats), in the period its money went back.
-    -- revenue_* sums orders.total, which holds the price of the delivery; delivery_revenue_* is
-    -- the part of it that buyers paid for delivery. An order has one delivery row at most, so the
-    -- join does not repeat an order.
+    -- status. The average of an order is of the orders paid in the period, cancelled later or not,
+    -- without the tax they hold. The revenue, its delivery and what went back are the money of the
+    -- report of the accounting, which the server reads in the same snapshot (shopRevenueOf): no
+    -- second count of them here. An order has one delivery row at most, so the join does not repeat
+    -- an order.
     orders_stats AS (
         SELECT
             COUNT(*)::int AS total,
@@ -135,84 +154,11 @@ WITH
                 WHERE
                     o.status = 'cancelled'::cartlify."OrderStatus"
             )::int AS cancelled_count,
-            COALESCE(
-                SUM(o.total) FILTER (
-                    WHERE
-                        o.confirmed IS TRUE
-                        AND o."paidAt" IS NOT NULL
-                ),
-                0
-            )::numeric AS revenue_total,
-            COALESCE(
-                SUM(o.total) FILTER (
-                    WHERE
-                        o.confirmed IS TRUE
-                        AND o."paidAt" IS NOT NULL
-                        AND o."paidAt" >= p.from_ts
-                        AND o."paidAt" < p.to_ts
-                ),
-                0
-            )::numeric AS revenue_in_period,
-            COALESCE(
-                SUM(o.total) FILTER (
-                    WHERE
-                        o.confirmed IS TRUE
-                        AND o."paidAt" IS NOT NULL
-                        AND o."paidAt" >= p.last_7d_from
-                ),
-                0
-            )::numeric AS revenue_last_7d,
-            COALESCE(
-                SUM(o.total) FILTER (
-                    WHERE
-                        o.confirmed IS TRUE
-                        AND o."paidAt" IS NOT NULL
-                        AND o."paidAt" >= p.last_30d_from
-                ),
-                0
-            )::numeric AS revenue_last_30d,
-            -- delivery_revenue_*: what buyers paid for delivery in the same orders, same times
-            COALESCE(
-                SUM(d.price) FILTER (
-                    WHERE
-                        o.confirmed IS TRUE
-                        AND o."paidAt" IS NOT NULL
-                ),
-                0
-            )::numeric AS delivery_revenue_total,
-            COALESCE(
-                SUM(d.price) FILTER (
-                    WHERE
-                        o.confirmed IS TRUE
-                        AND o."paidAt" IS NOT NULL
-                        AND o."paidAt" >= p.from_ts
-                        AND o."paidAt" < p.to_ts
-                ),
-                0
-            )::numeric AS delivery_revenue_in_period,
-            COALESCE(
-                SUM(d.price) FILTER (
-                    WHERE
-                        o.confirmed IS TRUE
-                        AND o."paidAt" IS NOT NULL
-                        AND o."paidAt" >= p.last_7d_from
-                ),
-                0
-            )::numeric AS delivery_revenue_last_7d,
-            COALESCE(
-                SUM(d.price) FILTER (
-                    WHERE
-                        o.confirmed IS TRUE
-                        AND o."paidAt" IS NOT NULL
-                        AND o."paidAt" >= p.last_30d_from
-                ),
-                0
-            )::numeric AS delivery_revenue_last_30d,
             -- The revenue of the period divided by the number of orders paid in it, 2 decimals,
             -- 0 when there are none.
             COALESCE(
                 ROUND(
-                    SUM(o.total) FILTER (
+                    SUM(o.total - ot.items_tax - COALESCE(d."taxAmount", 0)) FILTER (
                         WHERE
                             o.confirmed IS TRUE
                             AND o."paidAt" IS NOT NULL
@@ -235,44 +181,16 @@ WITH
         FROM
             cartlify.orders o
             LEFT JOIN cartlify.order_deliveries d ON d."orderId" = o.id
+            -- the tax the items of the order hold, as the confirmation fixed it
+            LEFT JOIN LATERAL (
+                SELECT
+                    COALESCE(SUM(oi."taxAmount"), 0) AS items_tax
+                FROM
+                    cartlify.order_items oi
+                WHERE
+                    oi."orderId" = o.id
+            ) ot ON TRUE
             CROSS JOIN params p
-    ),
-    -- What went back with the returns: the money of the statements in the money journal (the
-    -- transfers in their parts, the goods, the delivery and, less, the way back the buyer owes; what
-    -- failed comes back with the opposite sign; the money sent outside the app) by the time each line
-    -- was written: for all time, in the period, in the last 7 and 30 days. A part covered by money
-    -- that reached the buyer another way is in it: the statement is what went back.
-    returns_stats AS (
-        SELECT
-            COALESCE(-SUM(l.amount), 0)::numeric AS returned_total,
-            COALESCE(
-                -SUM(l.amount) FILTER (
-                    WHERE
-                        l."createdAt" >= p.from_ts
-                        AND l."createdAt" < p.to_ts
-                ),
-                0
-            )::numeric AS returned_in_period,
-            COALESCE(
-                -SUM(l.amount) FILTER (
-                    WHERE
-                        l."createdAt" >= p.last_7d_from
-                ),
-                0
-            )::numeric AS returned_last_7d,
-            COALESCE(
-                -SUM(l.amount) FILTER (
-                    WHERE
-                        l."createdAt" >= p.last_30d_from
-                ),
-                0
-            )::numeric AS returned_last_30d
-        FROM
-            cartlify.money_log l
-            CROSS JOIN params p
-        WHERE
-            l.purpose = 'return'::cartlify."MoneyPurpose"
-            AND l.event IN ('money.refund', 'money.refund_failed', 'money.outside')
     ),
     -- The lines of the sales of the period, a row each: the items of the orders paid in it, and,
     -- with the opposite sign, the goods the returns sent the money for in it (the rows a line of the
@@ -282,7 +200,7 @@ WITH
         SELECT
             oi."productId" AS product_id,
             oi."variantId" AS variant_id,
-            oi."totalPrice" AS revenue,
+            oi."totalPrice" - COALESCE(oi."taxAmount", 0) AS revenue,
             oi.quantity AS quantity
         FROM
             cartlify.order_items oi
@@ -297,11 +215,16 @@ WITH
         SELECT
             (g.value ->> 'productId')::int,
             (g.value ->> 'variantId')::int,
-            SIGN(l.amount) * (g.value ->> 'amount')::numeric,
+            -- without the tax, in the share of the tax of its item
+            SIGN(l.amount) * (g.value ->> 'amount')::numeric * (
+                1 - COALESCE(COALESCE(roi."taxAmount", 0) / NULLIF(roi."totalPrice", 0), 0)
+            ),
             (SIGN(l.amount) * (g.value ->> 'quantity')::int)::int
         FROM
             cartlify.money_log l
             CROSS JOIN LATERAL jsonb_array_elements(l.meta) AS g (value)
+            LEFT JOIN cartlify.return_items ri ON ri.id = (g.value ->> 'returnItemId')::int
+            LEFT JOIN cartlify.order_items roi ON roi.id = ri."orderItemId"
             CROSS JOIN params prm
         WHERE
             l.purpose = 'return'::cartlify."MoneyPurpose"
@@ -583,6 +506,12 @@ SELECT
         us.new_7d,
         'new30d',
         us.new_30d,
+        'deletedInPeriod',
+        us.deleted_in_period,
+        'deleted7d',
+        us.deleted_7d,
+        'deleted30d',
+        us.deleted_30d,
         'verifiedTotal',
         us.verified_total,
         'verifiedRate',
@@ -611,39 +540,6 @@ SELECT
             os.delivered_count,
             'cancelled',
             os.cancelled_count
-        ),
-        'revenue',
-        jsonb_build_object(
-            'total',
-            os.revenue_total,
-            'inPeriod',
-            os.revenue_in_period,
-            'last7d',
-            os.revenue_last_7d,
-            'last30d',
-            os.revenue_last_30d
-        ),
-        'deliveryRevenue',
-        jsonb_build_object(
-            'total',
-            os.delivery_revenue_total,
-            'inPeriod',
-            os.delivery_revenue_in_period,
-            'last7d',
-            os.delivery_revenue_last_7d,
-            'last30d',
-            os.delivery_revenue_last_30d
-        ),
-        'returned',
-        jsonb_build_object(
-            'total',
-            ret.returned_total,
-            'inPeriod',
-            ret.returned_in_period,
-            'last7d',
-            ret.returned_last_7d,
-            'last30d',
-            ret.returned_last_30d
         ),
         'averageOrderValue',
         os.average_order_value,
@@ -683,7 +579,6 @@ FROM
     params prm
     CROSS JOIN users_stats us
     CROSS JOIN orders_stats os
-    CROSS JOIN returns_stats ret
     CROSS JOIN items_sold_stats iss
     CROSS JOIN products_stats ps
     CROSS JOIN top_products_json tpj

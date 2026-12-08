@@ -22,7 +22,7 @@ import {
   placeUnconfirmedOrder,
   shippingData,
   seenItemsTotal,
-  seenStatusOf,
+  recordSend,
 } from '../../../helpers/orders.js';
 import { lockVariantRow } from '../../../helpers/variants.js';
 
@@ -167,12 +167,7 @@ describe('the name of the item', () => {
     await rename(product.id, 'Kettle New');
     const mails = watchMail();
 
-    await app.inject({
-      method: 'PATCH',
-      url: `/api/orders/${orderId}/status`,
-      headers: withCsrf(csrf, accessCookie(admin)),
-      payload: { from: await seenStatusOf(orderId), status: 'shipped' },
-    });
+    await recordSend(app, csrf, admin, orderId);
 
     expect(mails[0]!.text).toContain('Kettle Old');
     expect(mails[0]!.text).not.toContain('Kettle New');

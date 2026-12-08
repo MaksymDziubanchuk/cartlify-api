@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
 
 import { accessCookie } from '../../../helpers/actors.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { asAdmin } from '../../../helpers/db.js';
@@ -14,11 +15,12 @@ import {
 import { takeLogs } from '../../../helpers/logs.js';
 import { refuseMail, watchMail } from '../../../helpers/mail.js';
 import {
+  deliverByHand,
   deliveryBody,
   placeOrder,
+  recordSend,
   shippingCostOf,
   shippingLinesOf,
-  seenStatusOf,
 } from '../../../helpers/orders.js';
 
 // PATCH /api/orders/:orderId/shipments/:shipmentId: an admin writes what the shop pays the carrier
@@ -56,13 +58,8 @@ afterAll(async () => {
   }
 });
 
-const setStatus = async (orderId: number, status: string, extra: Record<string, unknown> = {}) =>
-  app.inject({
-    method: 'PATCH',
-    url: `/api/orders/${orderId}/status`,
-    headers: withCsrf(csrf, accessCookie(admin)),
-    payload: { from: await seenStatusOf(orderId), status, ...extra },
-  });
+// the admin marks the parcel delivered: the order follows it
+const deliver = (orderId: number) => deliverByHand(app, csrf, admin, orderId);
 
 // a shipped manual order with a send, by the route; returns the ids
 async function shipped(
@@ -78,7 +75,7 @@ async function shipped(
     1,
     deliveryBody,
   );
-  const res = await setStatus(orderId, 'shipped', { shipments: [shipment] });
+  const res = await recordSend(app, csrf, admin, orderId, [shipment]);
   expect(res.statusCode).toBe(200);
   return { orderId, shipmentId: res.json().shipments[0].id as number };
 }
@@ -311,13 +308,9 @@ describe('PATCH /api/orders/:orderId/shipments/:shipmentId: the details of the s
     expect(mails).toEqual([]);
   });
 
-  it.each([
-    ['a send of a delivered order', 'delivered'],
-    ['a send that was taken back', 'paid'],
-  ])('refuses to change the carrier of %s', async (_case, stage) => {
+  it('refuses to change the carrier of a send of a delivered order', async () => {
     const { orderId, shipmentId } = await shipped();
-    if (stage === 'delivered') await setStatus(orderId, 'delivered');
-    if (stage === 'paid') await setStatus(orderId, 'paid', { keepShippingCost: true });
+    await deliver(orderId);
 
     const res = await patchShipment(orderId, shipmentId, { carrier: 'UPS' });
 
@@ -361,7 +354,7 @@ describe('PATCH /api/orders/:orderId/shipments/:shipmentId: what the shop pays t
     const res = await patchShipment(orderId, shipmentId, { cost: 7.5 });
 
     expect(res.statusCode).toBe(200);
-    expect(res.json().shipments[0]).toMatchObject({ cost: 7.5, expense: true });
+    expect(res.json().shipments[0]).toMatchObject({ cost: 7.5 });
     expect(mails).toEqual([]);
     expect(await linesOf(orderId)).toEqual([
       expect.objectContaining({
@@ -467,11 +460,9 @@ describe('PATCH /api/orders/:orderId/shipments/:shipmentId: what the shop pays t
   it.each([
     ['shipped', 'shipped'],
     ['delivered', 'delivered'],
-    ['taken back with the cost owed', 'paid'],
   ])('writes the cost of the send of an order that is %s', async (_case, stage) => {
     const { orderId, shipmentId } = await shipped();
-    if (stage === 'delivered') await setStatus(orderId, 'delivered');
-    if (stage === 'paid') await setStatus(orderId, 'paid', { keepShippingCost: true });
+    if (stage === 'delivered') await deliver(orderId);
 
     const res = await patchShipment(orderId, shipmentId, { cost: 9 });
 
@@ -479,18 +470,7 @@ describe('PATCH /api/orders/:orderId/shipments/:shipmentId: what the shop pays t
     expect(await shippingCostOf(shipmentId)).toBe(9);
   });
 
-  it('refuses the cost of a send the shop owes nothing for', async () => {
-    const { orderId, shipmentId } = await shipped({ carrier: 'DHL', cost: 5 });
-    await setStatus(orderId, 'paid', { keepShippingCost: false });
-
-    const res = await patchShipment(orderId, shipmentId, { cost: 9 });
-
-    expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({ errorCode: 'SHIPMENT_COST_NOT_OWED' });
-    // the mistaken send cost nothing: 0 since the step back, and it stays 0 with no new line
-    expect(await shippingCostOf(shipmentId)).toBe(0);
-    expect(await shippingLinesOf(shipmentId)).toHaveLength(2);
-  });
+  // a voided parcel of the delivery provider is owed nothing (SHIPMENT_COST_NOT_OWED): parcels.test.ts
 
   it('writes the cost and the details at once, and mails the details', async () => {
     const { orderId, shipmentId } = await shipped({});
@@ -515,15 +495,19 @@ describe('PATCH /api/orders/:orderId/shipments/:shipmentId: what the shop pays t
   });
 });
 
-describe('POST /api/orders/status and the cost of a send', () => {
+describe('the list of orders and the cost of a send', () => {
   it('shows the admin the cost in the list, and the buyer none of it', async () => {
     const owner = await newUser();
     const { orderId } = await shipped({ carrier: 'DHL', cost: 7.5 }, owner);
+    // an admin with the right of the money: the list gives an admin without it no money of the
+    // orders (admin/financeAccess.test.ts)
+    const cashier = await newUser({ role: 'ADMIN' });
+    await giveMoneyRight((await newUser({ role: 'ROOT' })).id, cashier.id);
 
     const asAdminList = await app.inject({
       method: 'GET',
       url: `/api/orders?userId=${owner.id}`,
-      headers: { cookie: accessCookie(admin) },
+      headers: { cookie: accessCookie(cashier) },
     });
     const asBuyerList = await app.inject({
       method: 'GET',

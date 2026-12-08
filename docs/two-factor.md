@@ -11,6 +11,8 @@ of their recovery codes. A customer logs in with the first step alone.
 - **Ten recovery codes.** Shown once, when the app is set up or when the person asks for a new set.
   Each one lets a login in once in place of a code of the app. A used code is told apart from a
   wrong one.
+- **A change of the email** of an admin or root (`POST /api/users/me/email`) asks a code of the app
+  with the request itself, from a trusted browser too; a recovery code is not taken there.
 - **Trusted browsers** (an admin only, root has none). A login can trust the browser for 30 days:
   the password alone lets the admin in on it. The admin sees the list and forgets any of them: forgetting one forgets every trusted browser and ends every other session of the account (below).
 
@@ -87,7 +89,9 @@ the row of the second step, so a term of the journal changes nothing of the logi
 The owner gets a mail when the second step is set up (the first login of an admin or root, and the
 first login after a reset), when a new app replaces the old one, when a recovery code lets a login
 in (with the codes left) and when root resets the second step. Each mail goes after the change is
-saved; a mail that fails is only logged, the change stands.
+saved; a mail that fails is logged and the change stands. The mail of a recovery code used and the
+one of a reset are tried again for about a week ([Payments](payments.md), "The mails the shop
+owes"): a person who did not do it must learn of it.
 
 ## A root without the phone and the codes
 

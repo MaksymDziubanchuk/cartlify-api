@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 
 import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { asAdmin } from '../../../helpers/db.js';
 import {
@@ -81,6 +82,9 @@ beforeAll(async () => {
   csrf = await getCsrf(app);
   admin = await createUser({ role: 'ADMIN' });
   root = await createUser({ role: 'ROOT' });
+  // the refunds of the whole shop are money of the shop: the admin of these tests has the right of
+  // the money (an admin without it: api/admin/financeAccess.test.ts)
+  await giveMoneyRight(root.id, admin.id);
   buyer = await createUser({ name: 'Anna Koval' });
   userIds.push(admin.id, root.id, buyer.id);
   product = await createProduct({ price: 10, stock: 500 });

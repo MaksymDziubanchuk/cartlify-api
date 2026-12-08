@@ -97,6 +97,15 @@ export async function setProductSales(dto: SetProductSalesDto): Promise<ProductS
       // the prices the sales are counted from cannot change until every sale is written
       const ids = [...seen];
       await lockVariants(db, ids);
+      // a variant taken out of sale while the request waited for its row gets no new sale
+      const takenOut = await db.productVariant.findMany({
+        where: { id: { in: ids }, deletedAt: { not: null } },
+        select: { id: true },
+      });
+      const gone = planned
+        .filter((item) => item.sale && takenOut.some((row) => row.id === item.variantId))
+        .map((item) => item.variantId);
+      if (gone.length) throw new NotFoundError('VARIANT_NOT_FOUND', { variantIds: gone });
       const rows = await db.productVariant.findMany({
         where: { id: { in: ids } },
         select: saleRowSelect,

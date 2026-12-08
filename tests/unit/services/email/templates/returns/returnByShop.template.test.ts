@@ -77,12 +77,12 @@ describe('buildReturnByShopTemplate', () => {
     }
   });
 
-  it('gives the date and time of the statement in the zone of the shop, which it names (utc when none)', () => {
+  it('gives the date and time of the statement in the zone of the shop, which it names (the zone of the shop when none)', () => {
     const { text, html } = buildReturnByShopTemplate(registered());
     const kyiv = buildReturnByShopTemplate(registered({ timeZone: 'Europe/Kyiv' }));
 
-    expect(text).toContain('Registered on 2 November 2026 at 10:05 (UTC).');
-    expect(html).toContain('2 November 2026 at 10:05 (UTC)');
+    expect(text).toContain('Registered on 2 November 2026 at 11:05 (Europe/Madrid).');
+    expect(html).toContain('2 November 2026 at 11:05 (Europe/Madrid)');
     expect(kyiv.text).toContain('Registered on 2 November 2026 at 12:05 (Europe/Kyiv).');
   });
 

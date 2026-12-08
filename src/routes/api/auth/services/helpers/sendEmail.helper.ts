@@ -2,9 +2,19 @@ import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
 import { escapeHtml } from '@helpers/escapeHtml.js';
 import { mailProvider } from '@providers/mail/index.js';
+import { buyerMailTagsOf } from '@services/email/buyerMails.js';
+import type { MailAbout, MailKind, TrackedMail } from '@services/email/mailKinds.js';
 import { InternalError } from '@utils/errors.js';
 
-export type SendEmailInput = {
+// the kind of a mail (services/email/mailKinds.ts, how it is sent): a mail whose bounce is watched
+// names its order or statement too, which come back with the events of the provider; null for a copy
+// of it to another person, whose bounce is not watched (the confirmation of a statement to the
+// account of the order: the person it is owed to is the one who made the statement)
+type KindOf =
+  | { mail: TrackedMail; about: MailAbout | null }
+  | { mail: Exclude<MailKind, TrackedMail | 'campaign'>; about?: undefined };
+
+export type SendEmailInput = KindOf & {
   to: string;
   subject: string;
   text: string;
@@ -47,5 +57,6 @@ export async function sendEmail(input: SendEmailInput): Promise<{ messageId?: st
     text,
     html: input.html?.trim() || `<p>${escapeHtml(text)}</p>`,
     ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+    tags: buyerMailTagsOf(input.mail, input.about ?? undefined),
   });
 }

@@ -6,6 +6,7 @@ import { MONEY_STEP } from '@helpers/money.js';
 
 export const buyerPaidField = {
   type: 'number',
+  'x-money': 'shop',
   minimum: 0,
   maximum: 99_999_999.99,
   multipleOf: MONEY_STEP,
@@ -17,6 +18,7 @@ export const buyerPaidField = {
 
 const costField = {
   type: 'number',
+  'x-money': 'shop',
   minimum: 0,
   maximum: 99_999_999.99,
   multipleOf: MONEY_STEP,

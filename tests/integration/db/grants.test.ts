@@ -38,6 +38,10 @@ const APP_FUNCTIONS = [
   'cartlify.auth_resend_verify(text, text, timestamp with time zone)',
   'cartlify.auth_verify_email(text)',
   'cartlify.auth_take_reset_link(text)',
+  'cartlify.auth_confirm_email_change(text)',
+  'cartlify.auth_undo_email_change(text)',
+  'cartlify.email_held(text, text, integer)',
+  'cartlify.newsletter_follow_email_change(integer, text, text, text, text, boolean)',
   'cartlify.users_get_public_profile(integer)',
   'cartlify.remove_user_avatar(integer)',
   'cartlify.migrate_guest_data_to_user(uuid, integer)',
@@ -121,6 +125,8 @@ const APP_FUNCTIONS = [
   // the disputes, the holds of an order and what root decides on them, the cost of a send
   'cartlify.tax_threshold_sales(text[], timestamp without time zone, timestamp without time zone, boolean)',
   'cartlify.hold_tax_threshold(text)',
+  // a confirmation refused because a threshold stopped the sales, for the alert of root
+  'cartlify.note_sales_stopped(text, timestamp without time zone)',
   'cartlify.sync_payment_dispute(cartlify."PaymentProvider", text, text, cartlify."DisputeStatus", text, timestamp without time zone, boolean, integer, boolean, timestamp without time zone, timestamp without time zone, jsonb)',
   'cartlify.mark_dispute_drafted(integer)',
   'cartlify.hold_payment_review(text, text)',
@@ -138,7 +144,17 @@ const APP_FUNCTIONS = [
   'cartlify.confirm_receipt_manual(integer, text, text, text)',
   // whether a root follows a kind of alerts with its numbers
   'cartlify.alert_kind_followed(text)',
+  'cartlify.alert_mail_people()',
   'cartlify.expire_order_reservation(integer)',
+  'cartlify.set_order_payment_page(integer, text)',
+  'cartlify.mark_order_paid_mail(integer)',
+  'cartlify.give_up_order_paid_mails(integer, integer)',
+  'cartlify.add_unkept_parcel(integer, text, text)',
+  'cartlify.confirm_unkept_parcel(integer, text)',
+  // the mails of the buyers that did not arrive: the events of the provider, an admin who reached
+  // the buyer another way
+  'cartlify.apply_buyer_mail_event(integer, integer, text, text, text, timestamp without time zone)',
+  'cartlify.clear_bounced_mails(integer)',
   'cartlify.anonymize_account_log(integer)',
   // the account log, the system log and the access log: their functions check the caller
   'cartlify.log_account_event(integer, text, jsonb, text, text)',
@@ -153,6 +169,9 @@ const APP_FUNCTIONS = [
   'cartlify.cleanup_user_tokens(integer)',
   'cartlify.cleanup_account_log_addresses()',
   'cartlify.cleanup_guest_data()',
+  'cartlify.cleanup_unverified_accounts(text)',
+  'cartlify.cleanup_previous_emails()',
+  'cartlify.cleanup_blocked_emails()',
   'cartlify.cleanup_deleted_accounts_chats()',
   'cartlify.cleanup_return_addresses()',
   'cartlify.cleanup_return_personal()',
@@ -161,6 +180,8 @@ const APP_FUNCTIONS = [
   'cartlify.cleanup_newsletter_pending()',
   'cartlify.cleanup_newsletter_consent()',
   'cartlify.cleanup_newsletter_recipients()',
+  // root erases the data of a person without an account on their word
+  'cartlify.erase_person_data(text, integer, uuid)',
   // the terms of the journals (JOURNAL_*_KEEP_DAYS)
   'cartlify.cleanup_admin_audit_log(integer)',
   'cartlify.cleanup_account_log(integer)',
@@ -182,12 +203,17 @@ const APP_FUNCTIONS = [
   'cartlify.log_variant_price_change(integer, numeric, numeric, cartlify."PriceChangeMode", numeric, text, timestamp without time zone)',
   'cartlify.receive_variant_batch(uuid, integer, cartlify."StockSource", integer, numeric, date, text, text, text, text)',
   'cartlify.write_off_variant_stock(uuid, integer, integer, integer, text, text)',
+  'cartlify.correct_product_batch(integer, numeric, boolean, date, text)',
+  'cartlify.mark_pickup_reminded(integer, timestamp without time zone)',
+  'cartlify.restart_held_pickups(timestamp without time zone)',
+  'cartlify.record_money_fee(integer, numeric, text)',
   'cartlify.mark_stock_request(text, uuid)',
   'cartlify.shop_today()',
   'cartlify.withdrawal_ends_at(timestamp without time zone, integer, integer, text)',
   'cartlify.product_withdrawals(integer[])',
   'cartlify.create_return(integer, jsonb, cartlify."ReturnSource", cartlify."ReturnBasis", cartlify."ReturnReason", text, text, text, timestamp without time zone, integer, integer, text)',
   'cartlify.receive_return_items(integer, jsonb, jsonb)',
+  'cartlify.undo_return_result(integer)',
   'cartlify.confirm_return_proof(integer, numeric, numeric)',
   'cartlify.provide_return_proof(integer, text, text, text, numeric, jsonb)',
   'cartlify.split_return(integer, jsonb)',
@@ -195,6 +221,10 @@ const APP_FUNCTIONS = [
   'cartlify.send_return_goods_back(integer, jsonb, text, text, text, numeric, timestamp without time zone)',
   'cartlify.set_return_shipment_cost(integer, numeric)',
   'cartlify.log_return_order_moved(integer, cartlify."OrderStatus")',
+  'cartlify.follow_order_parcels(integer)',
+  // the units of an item its statements hold (the alerts of the parcels, the cancels, the page of
+  // withdrawal)
+  'cartlify.item_units_stated(integer, integer, boolean)',
   'cartlify.set_return_parcel_buyer_paid(integer, numeric)',
   'cartlify.begin_return_refund(integer, integer[], jsonb, numeric)',
   'cartlify.mark_return_refunded_outside(integer, integer[], cartlify."OutsideMethod", text, timestamp without time zone, numeric)',
@@ -446,6 +476,7 @@ describe(`role ${APP}`, () => {
     ['lock_return_order', 'select cartlify.lock_return_order(1)'],
     ['apply_return_results', `select cartlify.apply_return_results(1, '[]'::jsonb, 1, true)`],
     ['refresh_return_state', 'select cartlify.refresh_return_state(1, array[1])'],
+    ['follow_money_received', 'select cartlify.follow_money_received(1, 1)'],
     ['return_settle_paid_rows', `select cartlify.return_settle_paid_rows(1, '{}'::jsonb)`],
     ['write_return_parcel_cost', 'select cartlify.write_return_parcel_cost(1, 1)'],
     ['order_goods_on_shelf', `select cartlify.order_goods_on_shelf(1, 'paid')`],

@@ -20,8 +20,15 @@ import {
 import { moneyOfPayment } from '../../../helpers/lateRefund.js';
 import { takeLogs } from '../../../helpers/logs.js';
 import { watchMail } from '../../../helpers/mail.js';
-import { loseReservation, orderRowOf, placeOrder, placeOrderOf } from '../../../helpers/orders.js';
-import { auditLinesOf, markVariantDeleted } from '../../../helpers/variants.js';
+import {
+  deliverOrder,
+  loseReservation,
+  orderRowOf,
+  placeOrder,
+  placeOrderOf,
+  shipOrder,
+} from '../../../helpers/orders.js';
+import { auditLinesOf, markVariantDeleted, stripVariantImages } from '../../../helpers/variants.js';
 import { openPaymentPage, orderStateOf, payPage, redisStateOf } from '../../../helpers/payments.js';
 import {
   closeOpenSessions,
@@ -64,12 +71,10 @@ const moveOrderTo = async (orderId: number, stage: 'shipped' | 'delivered' | 'ca
     return;
   }
 
+  // the order follows its parcels: a send recorded, then delivered
   await asAdmin(async (tx) => {
-    // the steps go one by one: delivered comes after shipped
-    if (stage === 'delivered') {
-      await tx.order.update({ where: { id: orderId }, data: { status: 'shipped' } });
-    }
-    await tx.order.update({ where: { id: orderId }, data: { status: stage } });
+    await shipOrder(orderId, tx);
+    if (stage === 'delivered') await deliverOrder(orderId, tx);
   });
 };
 
@@ -122,6 +127,7 @@ describe('POST /api/payments/stripe/webhook: checkout.session.completed', () => 
         deliveryId: null,
         writeOffId: null,
         orderId,
+        returnItemId: null,
         meta: [
           {
             field: 'batches',
@@ -193,6 +199,20 @@ describe('POST /api/payments/stripe/webhook: checkout.session.completed', () => 
     expect(await stockOf(product.id)).toEqual({ stock: 3, reservedStock: 0 });
     const { items } = await orderRowOf(orderId);
     expect(items.map((item) => item.variantId)).toEqual([product.variantId]);
+  });
+
+  // the same for a variant that lost its last picture while the page was open: the units are the
+  // order's own, the payment sells them
+  it('records the payment of an order whose variant lost its pictures after the page opened', async () => {
+    const { product, orderId, sessionId } = await orderWithPage();
+    await stripVariantImages(product.variantId);
+    const { event } = await payPage(sessionId);
+
+    const res = await deliver(app, event);
+
+    expect(res.statusCode).toBe(200);
+    expect(await orderStateOf(orderId)).toMatchObject({ status: 'paid' });
+    expect(await stockOf(product.id)).toEqual({ stock: 3, reservedStock: 0 });
   });
 
   // nothing waits for a paid order: the reservation timers would only touch a paid order and the

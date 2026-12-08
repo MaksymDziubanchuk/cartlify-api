@@ -70,6 +70,7 @@ const returnExample = {
   refundedTotal: 0,
   disputeOpen: false,
   handRefundPending: false,
+  bouncedMails: [],
   bankMoneyPending: false,
   moneyLeft: {
     rows: 20,
@@ -102,6 +103,7 @@ const returnExample = {
       paidUnitsLeft: 0,
       refundFailure: null,
       refusedCode: null,
+      moneyAwaitsManager: false,
     },
   ],
 };
@@ -147,6 +149,7 @@ const shipmentBodyExample = {
 };
 
 const shipmentParamsExample = { returnId: '12', shipmentId: '3' };
+const itemParamsExample = { returnId: '12', itemId: '41' };
 
 const postReturnSchema = {
   operationId: 'createReturn',
@@ -207,6 +210,8 @@ const postReturnSchema = {
     },
     409: {
       description:
+        '`RETURN_CONTACT_NOT_ALLOWED`: `contactEmail` or `contactName` is given for an order whose account lives ' +
+        '(its mails go to the account; the contact is for an order of a deleted account). ' +
         'The order is not paid, shipped or delivered, or not in the state the reason needs ' +
         '(RETURN_ORDER_NOT_RETURNABLE: shop_cancel is for a paid order, and on one the carrier took ' +
         'a parcel of only for the units still on the shelf; refused and not_delivered for a ' +
@@ -407,7 +412,7 @@ const postRefundSchema = {
     },
     403: {
       description:
-        '`RETURN_FORBIDDEN`: only root and an admin root allowed to handle the money (`canManageMoney`) lower what a row refunds; only an admin or a root refunds.',
+        '`RETURN_FORBIDDEN`: only root and an admin root allowed to handle the money (`canManageMoney`) lower what a row refunds, and give back the money of rows whose goods still wait (ahead of the goods, on a confirmed proof); any admin gives back the money of goods the shop has; only an admin or a root refunds.',
       $ref: 'errorResponseSchema#',
     },
     404: {
@@ -682,7 +687,8 @@ const postMoneyReceivedCorrectionSchema = {
         'More than a row cost with what the other lines brought back for it, or than went to the ' +
         'buyer by the delivery or the way back less what the other lines brought back by it ' +
         '(MONEY_RECEIVED_EXCEEDS); the sum of the line stays what it was (MONEY_RECEIVED_UNCHANGED); ' +
-        'RESOURCE_BUSY: try again.',
+        'a lower sum of a row whose units the money given back freed and a later statement took: ' +
+        'the units would be held twice (MONEY_RECEIVED_UNITS_TAKEN); RESOURCE_BUSY: try again.',
       $ref: 'errorResponseSchema#',
     },
   },
@@ -728,6 +734,14 @@ const getReturnsSchema = {
     400: {
       description:
         'Invalid query: a wrong field (VALIDATION_ERROR), a cursor of another sort (CURSOR_INVALID).',
+      $ref: 'errorResponseSchema#',
+    },
+    403: {
+      description:
+        'The authenticated user is not admin or root (`INSUFFICIENT_ROLE`); ' +
+        '`MONEY_MANAGER_REQUIRED`: a sort by `amount` asked by an admin without the right of the ' +
+        'money (the list gives such an admin `amount`, `refundedAmount` and `moneyLeft` null, ' +
+        'the csv empty columns; the card of a statement keeps its money).',
       $ref: 'errorResponseSchema#',
     },
   },
@@ -825,6 +839,47 @@ const patchShipmentCostSchema = {
         'confirmation. `RETURN_WAY_BACK_PAID`: money of the way back went already. ' +
         '`RETURN_DEDUCTION_EXCEEDS_COST`: the cost would be below what transfers took off for the ' +
         'way back. `RESOURCE_BUSY`: try again.',
+      $ref: 'errorResponseSchema#',
+    },
+  },
+} satisfies FastifySchema;
+
+const postResultUndoSchema = {
+  operationId: 'undoReturnResult',
+  summary: 'Take back a result of the goods set by mistake',
+  description:
+    'Root takes back the result of the goods of a row of a statement set by mistake (a foreign ' +
+    'thing taken to the shelf, goods refused that were fine): the row waits for its goods again ' +
+    'and an admin sets its result anew (POST /api/returns/{returnId}/receive). Units taken ' +
+    '`to_stock` leave the stock through the batches they came into (a line `stock.return_undo` of ' +
+    'the stock log); money refused with goods `not_accepted` or `not_arrived` is owed again. Only ' +
+    'while nothing followed the result: the statement is open, or this result closed it (the last ' +
+    'row refused: the statement opens again, a step return.reopen), no money of the row moved and no ' +
+    'money already with the buyer pays it, the units are still on the shelf; goods written off or ' +
+    'lost went out of the stock for good and have no way back. The answer is the card of the statement.',
+
+  params: { $ref: 'returnsItemParamsSchema#', examples: [itemParamsExample] },
+
+  response: {
+    200: {
+      description: 'The result was taken back: the card of the statement.',
+      $ref: 'returnsResponseSchema#',
+      examples: [returnExample],
+    },
+    404: {
+      description:
+        'The statement is not there (RETURN_NOT_FOUND), or the row is not one of it ' +
+        '(RETURN_ITEM_NOT_FOUND).',
+      $ref: 'errorResponseSchema#',
+    },
+    409: {
+      description:
+        'The statement is closed another way than by this result (RETURN_ALREADY_CLOSED) or its order cancelled ' +
+        '(RETURN_ORDER_NOT_RETURNABLE); the row waits for its goods, it has no result ' +
+        '(RETURN_RESULT_NOT_SET); goods written off or lost, goods not accepted already sent back ' +
+        'to the buyer, a row closed with a code (RETURN_RESULT_FINAL); money of the row moved or ' +
+        'money already with the buyer pays it (RETURN_ITEM_MONEY_SETTLED); the units taken to the ' +
+        'shelf are not there any more, sold or written off since (RETURN_STOCK_MOVED).',
       $ref: 'errorResponseSchema#',
     },
   },
@@ -929,6 +984,7 @@ const taggedReturnsSchemas = withOpenApiTag(
     postShipmentSchema,
     patchShipmentCostSchema,
     postSplitSchema,
+    postResultUndoSchema,
   },
   'returns',
 );
@@ -951,5 +1007,6 @@ export const returnsSchema = withOpenApiSecurityFor(
     'postShipmentSchema',
     'patchShipmentCostSchema',
     'postSplitSchema',
+    'postResultUndoSchema',
   ],
 );

@@ -13,6 +13,7 @@ import {
 } from '../../../helpers/factories.js';
 import { orderRowOf, placeOrder, placeOrderOf } from '../../../helpers/orders.js';
 import { tellApart } from '../../../helpers/variants.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 
 // GET /api/admin/stats: the numbers of the dashboard of an admin, read from
 // cartlify.admin_stats_view (its numbers are checked in db/adminStats.test.ts). The period is
@@ -44,6 +45,8 @@ beforeAll(async () => {
   app = await startApp();
   admin = await newUser({ role: 'ADMIN' });
   root = await newUser({ role: 'ROOT' });
+  // the money of the shop is for an admin root allowed to handle the money (decision 21)
+  await giveMoneyRight(root.id, admin.id);
 });
 
 afterAll(async () => {
@@ -69,6 +72,9 @@ describe('GET /api/admin/stats', () => {
         newInPeriod: count,
         new7d: count,
         new30d: count,
+        deletedInPeriod: count,
+        deleted7d: count,
+        deleted30d: count,
         verifiedTotal: count,
         verifiedRate: count,
       },
@@ -109,12 +115,13 @@ describe('GET /api/admin/stats', () => {
       },
       // the whole shop: the delivery and the sends are numbers
       money: {
-        income: { items: count, delivery: count, total: count },
+        income: { items: count, delivery: count, total: count, afterFees: count },
         expenses: {
           costOfGoods: count,
           writeOffs: count,
           shipping: count,
           otherRefunds: count,
+          paymentFees: count,
           total: count,
         },
         margin: { items: count, delivery: count, total: count },
@@ -165,7 +172,14 @@ describe('GET /api/admin/stats', () => {
       reviews: { newInPeriod: 0 },
       money: {
         income: { items: 0, delivery: 0, total: 0 },
-        expenses: { costOfGoods: 0, writeOffs: 0, shipping: 0, otherRefunds: 0, total: 0 },
+        expenses: {
+          costOfGoods: 0,
+          writeOffs: 0,
+          shipping: 0,
+          otherRefunds: 0,
+          paymentFees: 0,
+          total: 0,
+        },
         margin: { items: 0, delivery: 0, total: 0 },
       },
     });

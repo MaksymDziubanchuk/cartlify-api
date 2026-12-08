@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 
 import { STOCK_LOG_EVENTS } from '@config/journalEvents.js';
-import { HIDDEN_ID, hiddenAccount, hiddenText } from '@helpers/rootHidden.js';
+import { hiddenAccount, hiddenText } from '@helpers/rootHidden.js';
 import { textInSql } from '@helpers/texts.js';
 
 import {
@@ -20,7 +20,6 @@ import {
   type JournalDef,
   type JournalQuery,
   listJournal,
-  rootNotPickedSql,
   timeGroupKeys,
 } from './helpers/journal.helper.js';
 
@@ -154,6 +153,8 @@ const STOCK_DEF: JournalDef<StockRow, StockItem> = {
   events: STOCK_LOG_EVENTS,
   reason: 'ADMIN_STOCK_LOG_UNEXPECTED',
   rootLine: ROOT_ACTOR,
+  // the cost of the units of the batches (a delivery, a sale, a write-off, a correction)
+  moneyFields: () => ['unitCost'],
   // the sum of the changes of the lines of the filters
   sums: {
     sql: (where) => Prisma.sql`
@@ -179,12 +180,12 @@ const STOCK_DEF: JournalDef<StockRow, StockItem> = {
     return {
       id: row.id,
       createdAt: row.createdAt.toISOString(),
-      actorId: row.actorId === null ? null : hideActor ? HIDDEN_ID : (row.actorId as UserId),
+      actorId: row.actorId === null ? null : (row.actorId as UserId),
       actor:
         row.actorId === null || row.actorRoleNow === null
           ? null
           : hideActor
-            ? hiddenAccount(row.actorName, email)
+            ? hiddenAccount(row.actorId!, row.actorName, email)
             : {
                 id: row.actorId as UserId,
                 name: row.actorName,
@@ -325,13 +326,7 @@ export const STOCK_GROUPS: GroupsDef = {
   keys: {
     event: { sql: () => l('event'), kind: 'text' },
     actorRole: { sql: () => Prisma.sql`l."actorRole"::text`, kind: 'text' },
-    actorId: {
-      sql: (viewer) =>
-        viewer === 'ROOT'
-          ? l('actorId')
-          : Prisma.sql`CASE WHEN ${ROOT_ACTOR} THEN ${HIDDEN_ID} ELSE l."actorId" END`,
-      kind: 'number',
-    },
+    actorId: { sql: () => l('actorId'), kind: 'number' },
     productId: numberKey(l('productId')),
     variantId: numberKey(l('variantId')),
     categoryId: numberKey(Prisma.sql`p."categoryId"`),
@@ -362,14 +357,6 @@ function filtersOf(args: StockLogArgs): Prisma.Sql[] {
     )`);
   }
   parts.push(...columnFiltersSql(STOCK_DEF, STOCK_FILTERS, args.filterValues, args.actorRole));
-  // a filter of a person picks none of the lines of root for an admin (journal.helper.ts)
-  parts.push(
-    ...rootNotPickedSql(
-      args.actorRole,
-      args.filterValues.actorId !== undefined || args.filterValues.actorRole !== undefined,
-      ROOT_ACTOR,
-    ),
-  );
 
   return parts;
 }

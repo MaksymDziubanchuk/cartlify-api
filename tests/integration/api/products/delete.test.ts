@@ -86,7 +86,7 @@ describe('DELETE /api/products/:productId', () => {
     const res = await removeProduct(product.id);
 
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ message: 'PRODUCT_DELETED' });
+    expect(res.json()).toEqual({ message: 'PRODUCT_DELETED', waitingOrderIds: [] });
     const row = await asAdmin((tx) =>
       tx.product.findUniqueOrThrow({ where: { id: product.id }, select: { deletedAt: true } }),
     );

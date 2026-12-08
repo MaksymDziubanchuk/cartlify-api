@@ -82,7 +82,7 @@ const SERVICES = [
     real: true,
     files: [
       'tests/integration/providers/mail.contract.test.ts',
-      'tests/integration/api/newsletters/sendgridWebhook.test.ts',
+      'tests/integration/api/mail/sendgridWebhook.test.ts',
     ],
   },
   { name: 'cloudinary', real: true, files: ['tests/integration/providers/files.contract.test.ts'] },

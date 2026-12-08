@@ -57,6 +57,10 @@ export async function createUser(
     publicId?: string;
     // false: no test session for an admin or root (a test that counts their sessions itself)
     session?: boolean;
+    // an admin works as the commercial person of the shop, with the right of the money (prices,
+    // sales, deliveries to the stock, refunds: decision 1 of the fourth check); false: an admin
+    // without it, for a test of what such an admin may not see or do
+    money?: boolean;
   } = {},
 ): Promise<TestUser> {
   const email = opts.email ?? uniqueEmail('user');
@@ -88,6 +92,11 @@ export async function createUser(
     await testTx(async (tx) => {
       await setUserContext(tx, { userId: id, role: 'ROOT' });
       await tx.user.update({ where: { id }, data: { role } });
+      // the right of the money the way root gives it (the function of the database; the line of the
+      // admin log is the route's, a test admin has none), in the same transaction
+      if (role === 'ADMIN' && opts.money !== false) {
+        await tx.$queryRaw`select cartlify.money_set_manager(${id}::int, true) as set`;
+      }
     });
   }
 
@@ -819,6 +828,7 @@ export const stockLogOf = (where: { variantId?: number; orderId?: number }) =>
         deliveryId: true,
         writeOffId: true,
         orderId: true,
+        returnItemId: true,
         meta: true,
       },
     }),

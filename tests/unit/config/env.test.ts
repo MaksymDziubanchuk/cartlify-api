@@ -54,6 +54,8 @@ const SHOP_DEFAULTS = {
   WEB_PAGE_PRODUCT_REVIEWS: '/products/{id}#reviews',
   WEB_PAGE_PRODUCT: '/products/{id}',
   WEB_PAGE_CATEGORY: '/categories/{id}',
+  WEB_PAGE_EMAIL_CHANGE: '/account/email/confirm',
+  WEB_PAGE_EMAIL_UNDO: '/account/email/undo',
   WEB_PAGE_NEWSLETTER_CONFIRM: '/newsletter/confirm',
   WEB_PAGE_NEWSLETTER_DECLINE: '/newsletter/decline',
   WEB_PAGE_NEWSLETTER_MANAGE: '/newsletter/manage',
@@ -79,8 +81,6 @@ const UNSET = Object.fromEntries(
     'OPENAI_MAX_OUTPUT_TOKENS',
     'REDIS_ORDER_TIMEOUT_WORKER_MS',
     'SHOP_CURRENCY',
-    'WEB_ORIGIN',
-    'SENDGRID_API_KEY',
     ...Object.keys(SHOP_DEFAULTS),
   ].map((key) => [key, '']),
 );
@@ -125,8 +125,6 @@ describe('env', () => {
       OPENAI_MAX_OUTPUT_TOKENS: 450,
       REDIS_ORDER_TIMEOUT_WORKER_MS: 3000,
       SHOP_CURRENCY: 'eur',
-      WEB_ORIGIN: '',
-      SENDGRID_API_KEY: '',
       ...SHOP_DEFAULTS,
     });
   });
@@ -241,7 +239,15 @@ describe('env', () => {
     'stops the start of %s with no SHOP_CURRENCY',
     async (nodeEnv) => {
       const err = await rejectedBy(() =>
-        loadEnv({ ...UNSET, NODE_ENV: nodeEnv, SHOP_CURRENCY: '' }),
+        loadEnv({
+          ...UNSET,
+          // required outside the tests as well, and read before the currency
+          WEB_ORIGIN: 'https://shop.example.com',
+          SENDGRID_API_KEY: 'SG.cartlify-tests-mock',
+          EMAIL_FROM: 'no-reply@shop.example.com',
+          NODE_ENV: nodeEnv,
+          SHOP_CURRENCY: '',
+        }),
       );
 
       expect((err as Error).message).toBe('Missing required env variable: SHOP_CURRENCY');
@@ -390,6 +396,73 @@ describe('env', () => {
 
     expect(loaded.API_ORIGIN).toBe('');
   });
+
+  // a deleted account gets an address on the domain of the site: without it every deletion, by the
+  // owner or by root, would end in an error of the server (docs/configuration.md: required)
+  it.each(['development', 'production'])(
+    'stops the start in %s when SITE_DOMAIN is missing',
+    async (mode) => {
+      const err = await rejectedBy(() => loadEnv({ NODE_ENV: mode, SITE_DOMAIN: '' }));
+
+      expect((err as Error).message).toBe('Missing required env variable: SITE_DOMAIN');
+    },
+  );
+
+  // the address of the site the mails link to, the key of the mail service and the sender: without
+  // one of them a registration makes the account and answers an error of the server, and no mail
+  // goes (decision 16 of the second check; docs/configuration.md: required)
+  it.each(
+    ['development', 'production'].flatMap((mode) =>
+      ['WEB_ORIGIN', 'SENDGRID_API_KEY', 'SENDGRID_WEBHOOK_KEY', 'EMAIL_FROM'].map(
+        (name) => [mode, name] as const,
+      ),
+    ),
+  )('stops the start in %s when %s is missing', async (mode, name) => {
+    const err = await rejectedBy(() => loadEnv({ NODE_ENV: mode, [name]: '' }));
+
+    expect((err as Error).message).toBe(`Missing required env variable: ${name}`);
+  });
+
+  it('starts the tests without them', async () => {
+    const loaded = await loadEnv({
+      NODE_ENV: 'test',
+      WEB_ORIGIN: '',
+      SENDGRID_API_KEY: '',
+      EMAIL_FROM: '',
+    });
+
+    expect([loaded.WEB_ORIGIN, loaded.SENDGRID_API_KEY, loaded.EMAIL_FROM]).toEqual(['', '', '']);
+  });
+
+  // the bound of the law for the tax documents in a privacy policy: without it root could publish
+  // a policy that keeps them less than the law asks (docs/configuration.md: required)
+  it.each(['development', 'production'])(
+    'stops the start in %s when RETENTION_TAX_DOCUMENTS_MIN_DAYS is missing',
+    async (mode) => {
+      const err = await rejectedBy(() =>
+        loadEnv({ NODE_ENV: mode, RETENTION_TAX_DOCUMENTS_MIN_DAYS: '' }),
+      );
+
+      expect((err as Error).message).toBe(
+        'Missing required env variable: RETENTION_TAX_DOCUMENTS_MIN_DAYS',
+      );
+    },
+  );
+
+  // the environment of the key of fiskaly is test or live: a value of another word is a typo, not
+  // the test environment, where every receipt would pass for one the tax authority has
+  it.each(['production', 'prod', 'LIVE '])('reads FISKALY_ENVIRONMENT %p', async (value) => {
+    if (value.trim().toLowerCase() === 'live') {
+      expect((await loadEnv({ FISKALY_ENVIRONMENT: value })).FISKALY_ENVIRONMENT).toBe('live');
+      return;
+    }
+    const err = await rejectedBy(() => loadEnv({ FISKALY_ENVIRONMENT: value }));
+    expect((err as Error).message).toBe('FISKALY_ENVIRONMENT must be test or live');
+  });
+
+  it('takes the test environment of fiskaly when none is set', async () => {
+    expect((await loadEnv({ FISKALY_ENVIRONMENT: '' })).FISKALY_ENVIRONMENT).toBe('test');
+  });
 });
 
 // the limits of the pages behind the links of the newsletter mails and of the unsubscribe button:
@@ -461,6 +534,8 @@ describe('the settings of the shop', () => {
         WEB_PAGE_PRODUCT_REVIEWS: '/p/{id}?tab=reviews#rate',
         WEB_PAGE_PRODUCT: '/shop/item/{id}',
         WEB_PAGE_CATEGORY: '/shop/c/{id}?view=grid',
+        WEB_PAGE_EMAIL_CHANGE: '/me/email/yes',
+        WEB_PAGE_EMAIL_UNDO: '/me/email/no',
         WEB_PAGE_NEWSLETTER_CONFIRM: '/news/yes',
         WEB_PAGE_NEWSLETTER_DECLINE: '/news/no',
         WEB_PAGE_NEWSLETTER_MANAGE: '/account/news?tab=manage',
@@ -505,6 +580,8 @@ describe('the settings of the shop', () => {
       WEB_PAGE_PRODUCT_REVIEWS: '/p/{id}?tab=reviews#rate',
       WEB_PAGE_PRODUCT: '/shop/item/{id}',
       WEB_PAGE_CATEGORY: '/shop/c/{id}?view=grid',
+      WEB_PAGE_EMAIL_CHANGE: '/me/email/yes',
+      WEB_PAGE_EMAIL_UNDO: '/me/email/no',
       WEB_PAGE_NEWSLETTER_CONFIRM: '/news/yes',
       WEB_PAGE_NEWSLETTER_DECLINE: '/news/no',
       WEB_PAGE_NEWSLETTER_MANAGE: '/account/news?tab=manage',

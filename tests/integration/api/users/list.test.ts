@@ -141,22 +141,42 @@ describe('GET /api/users', () => {
       expect(res.json()).toMatchObject({ errorCode: 'INSUFFICIENT_ROLE' });
     });
 
-    it('lets an admin see every role, root accounts too', async () => {
+    // an admin sees root accounts with their id and role, to know which root to ask, and never
+    // their person: the email and the name are the word hidden, the email finds no root, and when
+    // root logged in last is not told
+    it('lets an admin see every role, root accounts with their id and role only', async () => {
       const group = newGroup();
       const user = await member(group);
       const admin = await member(group, { role: 'ADMIN' });
-      const root = await member(group, { role: 'ROOT' });
+      const root = await member(group, { role: 'ROOT', name: 'Owner' });
+      await createAccountLog(root, new Date(Date.now() - 60_000), { role: 'ROOT' });
 
-      const res = await listUsers(adminCookie, { email: group });
+      const byEmail = await listUsers(adminCookie, { email: group });
+      const roots = await listUsers(adminCookie, {
+        role: 'ROOT',
+        sortBy: 'createdAt',
+        sortOrder: 'desc',
+        limit: 100,
+      });
+      const seenRoot = roots
+        .json()
+        .items.find((item: { id: number }) => item.id === root.id) as Record<string, unknown>;
 
-      expect(res.statusCode).toBe(200);
+      expect(byEmail.statusCode).toBe(200);
       expect(
-        res.json().items.map((item: { id: number; role: string }) => [item.id, item.role]),
+        byEmail.json().items.map((item: { id: number; role: string }) => [item.id, item.role]),
       ).toEqual([
-        [root.id, 'ROOT'],
         [admin.id, 'ADMIN'],
         [user.id, 'USER'],
       ]);
+      expect(seenRoot).toMatchObject({
+        id: root.id,
+        role: 'ROOT',
+        email: 'hidden',
+        name: 'hidden',
+        lastLoginAt: null,
+      });
+      expect(JSON.stringify(roots.json())).not.toContain(root.email);
     });
 
     it('lets root read the list', async () => {
@@ -241,8 +261,8 @@ describe('GET /api/users', () => {
       const admin = await member(group, { role: 'ADMIN' });
       const root = await member(group, { role: 'ROOT' });
 
-      const staff = await listUsers(adminCookie, { email: group, role: 'ADMIN,ROOT' });
-      const roots = await listUsers(adminCookie, { email: group, role: 'ROOT' });
+      const staff = await listUsers(rootCookie, { email: group, role: 'ADMIN,ROOT' });
+      const roots = await listUsers(rootCookie, { email: group, role: 'ROOT' });
 
       expect(staff.statusCode).toBe(200);
       expect(idsOf(staff.json())).toEqual([root.id, admin.id]);
@@ -392,6 +412,40 @@ describe('GET /api/users', () => {
         expect(pages).toBe(3);
       },
     );
+
+    // the fourth check: an admin sorts by the last login as if root never logged in, so the place of
+    // root among the logins does not tell when it came in; root sees it in its place
+    it('sorts root by the last login for an admin as an account that never logged in', async () => {
+      const group = newGroup();
+      const first = await member(group);
+      const root = await member(group, { role: 'ROOT' });
+      const last = await member(group);
+      await createAccountLog(first, new Date('2001-01-01T10:00:00.000Z'));
+      await createAccountLog(root, new Date('2001-01-01T10:02:00.000Z'), { role: 'ROOT' });
+      await createAccountLog(last, new Date('2001-01-01T10:05:00.000Z'));
+      const firstIds = async (cookie: string) =>
+        (
+          (await listUsers(cookie, { sortBy: 'lastLoginAt', sortOrder: 'asc', limit: 3 })).json()
+            .items as { id: number }[]
+        ).map((item) => item.id);
+
+      expect(await firstIds(adminCookie)).toEqual(expect.arrayContaining([first.id, last.id]));
+      expect(await firstIds(adminCookie)).not.toContain(root.id);
+    });
+
+    // the value of the sort of the last row is no part of the cursor (the time of a login of root,
+    // say): the cursor names the row, as the cursors of the journals do
+    it('gives a cursor that holds no value of the row it names', async () => {
+      const group = newGroup();
+      const first = await member(group);
+      await member(group);
+      await createAccountLog(first, daysAgo(2));
+      const page = await listUsers(adminCookie, { email: group, sortBy: 'lastLoginAt', limit: 1 });
+      const { nextCursor } = page.json() as ListBody;
+
+      const held = Buffer.from(nextCursor!, 'base64url').toString('utf8');
+      expect(held).not.toMatch(/\d{4}-\d{2}-\d{2}T/);
+    });
 
     it('refuses a cursor of another order', async () => {
       const group = newGroup();

@@ -66,6 +66,10 @@ import {
   markAuthCookiesNoStore,
   shouldClearRefreshCookieOnRefreshError,
 } from '@routes/api/auth/services/helpers/authCookies.helper.js';
+import {
+  confirmEmailChange,
+  undoEmailChange,
+} from '@routes/api/users/services/emailChange.service.js';
 
 const postRegister: ControllerRouter<{}, RegisterBodyDto, {}, RegisterResponseDto> = async (
   req,
@@ -462,7 +466,20 @@ const getCsrfToken: ControllerRouter<{}, {}, {}, CsrfTokenResponseDto> = async (
   return { csrfToken: reply.generateCsrf() };
 };
 
+// the links of a change of the email
+const postEmailConfirm: ControllerRouter<{}, { token: string }, {}, MessageResponseDto> = async (
+  req,
+  reply,
+) => reply.code(200).send(await confirmEmailChange({ token: req.body.token, log: req.log }));
+
+const postEmailUndo: ControllerRouter<{}, { token: string }, {}, MessageResponseDto> = async (
+  req,
+  reply,
+) => reply.code(200).send(await undoEmailChange({ token: req.body.token }));
+
 export const authController = {
+  postEmailConfirm,
+  postEmailUndo,
   postLogin,
   postRegister,
   oauthStartOf,

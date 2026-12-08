@@ -12,6 +12,7 @@ import {
   createAttributeOption,
   createProduct,
   createUser,
+  createVariantValue,
   uniqueTag,
   type TestUser,
 } from '../../../helpers/factories.js';
@@ -465,6 +466,34 @@ describe('PATCH /api/admin/attributes/:attributeId', () => {
     expect(back.json().type).toBe('option');
     const detail = await asAdminUser('GET', `/api/admin/attributes/${attribute.id}`);
     expect(detail.json().options).toHaveLength(1);
+  });
+
+  // a value a variant has keeps the bounds it was written within: new bounds or fewer digits that
+  // would leave it outside are refused with the products, else the next change of the values of the
+  // variant is refused for a number it did not send
+  it.each([
+    ['a top below a value', { maxValue: 1000 }],
+    ['a floor above a value', { minValue: 4500 }],
+    ['fewer digits than a value has', { decimals: 0 }],
+  ])('refuses %s while a variant has it: ATTRIBUTE_VALUES_OUTSIDE', async (_case, change) => {
+    const attribute = await createAttribute({
+      type: 'number',
+      decimals: 1,
+      minValue: 0,
+      maxValue: 5000,
+    });
+    const product = await createProduct();
+    await createVariantValue(product.variantId, attribute.id, { number: 4000.5 });
+
+    const res = await patch(attribute.id, change);
+    const fits = await patch(attribute.id, { maxValue: 4000.5, minValue: 4000.5 });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({
+      errorCode: 'ATTRIBUTE_VALUES_OUTSIDE',
+      details: { variantsCount: 1, productsTotal: 1, productIds: [product.id] },
+    });
+    expect(fits.statusCode).toBe(200);
   });
 
   it('refuses a type that would leave values without a choice', async () => {

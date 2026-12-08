@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/glob
 import { encodeCursor } from '@helpers/codeCursor.js';
 
 import { accessCookie } from '../../../helpers/actors.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import {
@@ -165,8 +166,11 @@ const newBuyer = async (opts: Parameters<typeof createUser>[0] = {}) => {
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
-  admin = await newBuyer({ role: 'ADMIN' });
+  admin = await newBuyer({ role: 'ADMIN', money: false });
   root = await newBuyer({ role: 'ROOT' });
+  // the sums of the list are for an admin with the right of the money (the one without it:
+  // api/admin/financeAccess.test.ts)
+  await giveMoneyRight(root.id, admin.id);
   buyer = await newBuyer({ name: 'Anna Koval', email: `anna.${tag}@example.com` });
 
   product = await createProduct({ price: 10, stock: 100 });

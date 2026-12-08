@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import { shopDayBounds } from '@helpers/shopDay.js';
 
 import { setUserContext } from '@db/dbContext.service.js';
+import { closeRedis, connectRedis } from '@redis/client.js';
 
 import { accessCookie } from '../../../helpers/actors.js';
 import { alertsOf } from '../../../helpers/alerts.js';
@@ -19,8 +20,10 @@ import {
   type TestProduct,
   type TestUser,
 } from '../../../helpers/factories.js';
+import { takeLogs } from '../../../helpers/logs.js';
 import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 import { deliveryBody, placeOrder } from '../../../helpers/orders.js';
+import { inRoleTx } from '../../../helpers/ownerDb.js';
 import { moveClock } from '../../../helpers/payments.js';
 import {
   applyTestShopSettingsBaseline,
@@ -151,8 +154,8 @@ beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
   root = await createUser({ role: 'ROOT' });
-  cashier = await createUser({ role: 'ADMIN' });
-  plain = await createUser({ role: 'ADMIN' });
+  cashier = await createUser({ role: 'ADMIN', money: false });
+  plain = await createUser({ role: 'ADMIN', money: false });
   buyer = await createUser();
   await giveMoneyRight(root.id, cashier.id);
   product = await createProduct({ price: 10, stock: 200 });
@@ -175,6 +178,7 @@ describe('who has the kinds of the tax and of the receipts', () => {
       'tax_threshold_passed',
       'tax_threshold_dropped',
       'tax_sales_stopped',
+      'tax_vat_change_pending',
       'tax_parcel_limit_refusals',
       'tax_rate_soon',
       'tax_threshold_period_ended',
@@ -197,6 +201,7 @@ describe('who has the kinds of the tax and of the receipts', () => {
       tax_threshold_passed: false,
       tax_threshold_dropped: false,
       tax_sales_stopped: false,
+      tax_vat_change_pending: false,
       tax_parcel_limit_refusals: true,
       tax_rate_soon: true,
       tax_threshold_period_ended: true,
@@ -228,7 +233,9 @@ describe('the threshold of a country', () => {
     expect([after, passed]).toEqual([0, 1]);
   });
 
-  it('stops the sales where the shop is not registered: the refusal of an order is told, in its period', async () => {
+  // the stop is kept in the database, not in Redis (fable-final-3): the alert tells it whether Redis
+  // answers or not, without waiting for the next refusal
+  it('stops the sales where the shop is not registered: the refusal of an order is told, in its period, Redis or not', async () => {
     expect(
       (
         await call(
@@ -249,6 +256,14 @@ describe('the threshold of a country', () => {
     expect(await ordered(TO_BE, 1)).toBe('TAX_SALES_STOPPED');
 
     expect(await countOf(root, 'tax_sales_stopped')).toBe(1);
+    await closeRedis();
+    let whileDown: number | null;
+    try {
+      whileDown = await countOf(root, 'tax_sales_stopped');
+    } finally {
+      await connectRedis(app.log);
+    }
+    expect(whileDown).toBe(1);
     // a case of root to put aside, as the other kinds
     const aside = await alerts.dismiss(root, 'tax_sales_stopped', BE);
     expect(aside.statusCode).toBe(200);
@@ -256,6 +271,66 @@ describe('the threshold of a country', () => {
       count: 0,
       dismissed: 1,
     });
+  });
+
+  // a stop root cannot be told of changes nothing of the answer to the buyer (item 12 of the last
+  // round of the logic): the refusal stays TAX_SALES_STOPPED, the failure is in the log
+  it('refuses the order the same when the stop of the sales cannot be written for root, and logs it', async () => {
+    expect(
+      (
+        await call(
+          'PUT',
+          `/api/root/countries/${BE}`,
+          belgium({
+            registered: false,
+            taxNumber: null,
+            taxNumberLabel: null,
+            taxNumberKind: null,
+          }),
+        )
+      ).statusCode,
+    ).toBe(200);
+    // the stop noted before is forgotten (the moments are the database's: its owner writes them), and
+    // another write holds the row of the country meanwhile
+    const reset = await inRoleTx(
+      'cartlify_owner',
+      async (db) => {
+        await db.as({ role: 'ROOT', userId: root.id });
+        return db.rows(
+          `update cartlify.shop_countries set "salesStoppedAt" = null, "salesStoppedFrom" = null
+           where country = $1 returning country`,
+          BE,
+        );
+      },
+      { commit: true },
+    );
+    expect(reset).toEqual([{ country: BE }]);
+    let locked!: () => void;
+    let release!: () => void;
+    const isLocked = new Promise<void>((resolve) => (locked = resolve));
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const holding = inRoleTx('postgres', async (db) => {
+      await db.rows(
+        'select country from cartlify.shop_countries where country = $1 for update',
+        BE,
+      );
+      locked();
+      await released;
+    });
+    await isLocked;
+
+    let answer: number | string;
+    try {
+      answer = await ordered(TO_BE, 1);
+    } finally {
+      release();
+      await holding;
+    }
+
+    expect(answer).toBe('TAX_SALES_STOPPED');
+    expect(
+      takeLogs({ msg: 'the tax refusal of a confirmation was not noted for root' }),
+    ).toHaveLength(1);
   });
 
   it('informs of a rate that starts within the days of root, until root closes it', async () => {

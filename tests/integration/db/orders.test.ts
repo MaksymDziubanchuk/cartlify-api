@@ -5,6 +5,7 @@ import { prisma } from '@db/client.js';
 
 import { inRolledBackTx, type DbSession } from '../../helpers/db.js';
 import {
+  PICKUP,
   addItem,
   cartOf,
   changedRows,
@@ -284,10 +285,18 @@ describe('orders: a user changes an own order', () => {
   });
 });
 
+// the steps of the status are a pickup's: an order sent by parcels follows them (delivery.test.ts)
 describe('orders: an admin', () => {
-  it('moves a paid order to shipped and then to delivered', async () => {
+  it('moves a paid pickup to shipped and then to delivered', async () => {
     const { shipped, delivered, state } = await inRolledBackTx(async (db) => {
-      const orderId = await paidOrderOf(db, owner.id, admin.id, [[product.variantId, 1]]);
+      const orderId = await paidOrderOf(
+        db,
+        owner.id,
+        admin.id,
+        [[product.variantId, 1]],
+        {},
+        PICKUP,
+      );
       await db.as({ role: 'ADMIN', userId: admin.id });
       const shipped = await updateOrder(db, `status = 'shipped'`, orderId);
       const delivered = await updateOrder(db, `status = 'delivered'`, orderId);
@@ -301,7 +310,14 @@ describe('orders: an admin', () => {
 
   it('keeps the time of the payment when the order is shipped and delivered', async () => {
     const { paid, delivered } = await inRolledBackTx(async (db) => {
-      const orderId = await paidOrderOf(db, owner.id, admin.id, [[product.variantId, 1]]);
+      const orderId = await paidOrderOf(
+        db,
+        owner.id,
+        admin.id,
+        [[product.variantId, 1]],
+        {},
+        PICKUP,
+      );
       const paid = await orderDatesOf(db, admin.id, orderId);
       await db.as({ role: 'ADMIN', userId: admin.id });
       await updateOrder(db, `status = 'shipped'`, orderId);
@@ -356,7 +372,14 @@ describe('orders: an admin', () => {
 
   it('does not let an admin move a delivered order two steps back, or step over shipped', async () => {
     const { back, over } = await inRolledBackTx(async (db) => {
-      const orderId = await paidOrderOf(db, owner.id, admin.id, [[product.variantId, 1]]);
+      const orderId = await paidOrderOf(
+        db,
+        owner.id,
+        admin.id,
+        [[product.variantId, 1]],
+        {},
+        PICKUP,
+      );
       await db.as({ role: 'ADMIN', userId: admin.id });
       const over = await updateOrder(db, `status = 'delivered'`, orderId);
       await updateOrder(db, `status = 'shipped'`, orderId);

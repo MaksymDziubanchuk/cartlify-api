@@ -48,12 +48,11 @@ export async function login({
   // the transaction back
   let failed: { userId: number } | 'unknown' | null = null;
 
-  try {
-    return await tx(async (tx) => {
+  // the login data of the account, read in a transaction of its own
+  const readLogin = () =>
+    tx(async (tx) => {
       // allow guest-scoped reads
       await setGuestContext(tx, guestId);
-
-      // load login data from db
       const rows = await tx.$queryRaw<
         {
           id: number;
@@ -63,45 +62,65 @@ export async function login({
           auth_provider: AuthProvider;
         }[]
       >`select * from cartlify.auth_get_user_for_login(${cleanEmail})`;
+      return rows[0];
+    });
 
-      const u = rows[0];
-      if (!u) {
-        failed = 'unknown';
-        throw invalidCreds();
-      }
+  try {
+    const u = await readLogin();
+    if (!u) {
+      failed = 'unknown';
+      throw invalidCreds();
+    }
 
-      // require local auth provider
-      if (u.auth_provider !== 'LOCAL') {
-        throw new ForbiddenError('AUTH_PROVIDER_MISMATCH', {
-          authProvider: u.auth_provider,
-        });
-      }
+    // an account of a provider logs in by the provider, or by a password it set by the link of the
+    // reset (decision 16 of the check of the logic)
+    if (u.auth_provider !== 'LOCAL' && !u.password_hash) {
+      throw new ForbiddenError('AUTH_PROVIDER_MISMATCH', {
+        authProvider: u.auth_provider,
+      });
+    }
 
-      // verify password hash
-      if (!u.password_hash) {
-        throw new InternalError({ reason: 'LOCAL_ACCOUNT_PASSWORD_HASH_MISSING' });
-      }
+    // verify password hash
+    if (!u.password_hash) {
+      throw new InternalError({ reason: 'LOCAL_ACCOUNT_PASSWORD_HASH_MISSING' });
+    }
 
-      // registration used to keep edge spaces in the hash, such a password is
-      // checked once more exactly as typed, so those accounts still log in
-      const ok =
-        (await verifyPass(cleanPassword, u.password_hash)) ||
-        (cleanPassword !== password && (await verifyPass(password, u.password_hash)));
-      if (!ok) {
-        failed = { userId: u.id };
-        throw invalidCreds();
-      }
+    // the hash is checked outside of any transaction: it takes the processor a while, and a
+    // transaction that held a connection for it ran out of its time under load (409 RESOURCE_BUSY).
+    // Registration used to keep edge spaces in the hash, such a password is checked once more
+    // exactly as typed, so those accounts still log in
+    const ok =
+      (await verifyPass(cleanPassword, u.password_hash)) ||
+      (cleanPassword !== password && (await verifyPass(password, u.password_hash)));
+    if (!ok) {
+      failed = { userId: u.id };
+      throw invalidCreds();
+    }
 
-      // require verified email
-      if (!u.is_verified) {
-        throw new ForbiddenError('EMAIL_NOT_VERIFIED');
-      }
+    // require verified email
+    if (!u.is_verified) {
+      throw new ForbiddenError('EMAIL_NOT_VERIFIED');
+    }
+
+    return await tx(async (tx) => {
+      await setGuestContext(tx, guestId);
+      // the password checked is still the one of the account (it may have changed meanwhile), and
+      // the role and the email confirmed are the ones of now: root may have made the person an
+      // admin or taken the role back while the hash was checked
+      const [now] = await tx.$queryRaw<
+        { id: number; password_hash: string | null; role: Role; is_verified: boolean }[]
+      >`
+        select id, password_hash, role, is_verified
+        from cartlify.auth_get_user_for_login(${cleanEmail})
+      `;
+      if (!now || now.id !== u.id || now.password_hash !== u.password_hash) throw invalidCreds();
+      if (!now.is_verified) throw new ForbiddenError('EMAIL_NOT_VERIFIED');
 
       // an admin or root goes on to the second step, unless the browser is one an admin trusts;
       // the password alone changes nothing then: no guest data move, no line of the journal
       const secondStep = await secondStepOfLogin(tx, {
         userId: u.id,
-        role: u.role,
+        role: now.role,
         event: 'login.password',
         rememberMe,
         deviceCookie: trustedDevice,
@@ -110,7 +129,7 @@ export async function login({
 
       const session = await openSession(tx, {
         userId: u.id,
-        role: u.role,
+        role: now.role,
         guestId: guestId as UserId,
         rememberMe,
         event: 'login.password',

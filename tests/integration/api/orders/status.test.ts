@@ -20,27 +20,32 @@ import { takeLogs } from '../../../helpers/logs.js';
 import { refuseMail, watchMail, type SentMail } from '../../../helpers/mail.js';
 import {
   addShipment,
+  deliverByHand,
   deliveryAnswer,
   deliveryBody,
   holdForReview,
   orderRowOf,
   placeOrder,
   placeUnconfirmedOrder,
+  recordSend,
   releaseReview,
   seenStatusOf,
-  shippingCostOf,
   shippingLinesOf,
+  stepParcel,
   warnOfFraud,
 } from '../../../helpers/orders.js';
 import { whileLocked } from '../../../helpers/variants.js';
 
-// PATCH /api/orders/:orderId/status: an admin moves a paid order along its delivery, paid to
-// shipped to delivered, and one step back. Shipping a manual order records the send (who carries it,
-// the number, the link, what the shop pays: a line of the money journal, the one source of the
-// costs of the delivery); a pickup is shipped when it is ready to be collected. An order something
-// holds (a dispute, a refund by hand, a warning or a review of the provider) is not sent. Every step
-// mails the buyer unless the account is deleted. A cancel returns money and stock, it is a route of
-// its own
+// The shipping of a paid order. A manual order: an admin records its send (POST
+// /api/orders/:orderId/shipments: who carries each parcel, the number, the link, what the shop pays:
+// a line of the money journal, the one source of the costs of the delivery) and the order follows
+// its parcels to shipped; an admin marks its parcels delivered and the order follows them to
+// delivered (decision 6 of the final check of the logic; the steps of the parcels:
+// parcelSteps.test.ts). A pickup: an admin steps the order itself (PATCH
+// /api/orders/:orderId/status), ready to be collected, collected, and one step back of each. An
+// order something holds (a dispute, a refund by hand, a warning or a review of the provider) is not
+// sent. Every step mails the buyer unless the account is deleted. A cancel returns money and stock,
+// it is a route of its own
 
 let app: FastifyInstance;
 let csrf: Csrf;
@@ -65,7 +70,8 @@ const newProduct = async () => {
 const { address: _address, ...person } = deliveryBody;
 const pickupBody = { ...person, method: 'pickup' };
 
-// the step from the status the page shows now, unless the test gives the one an older page saw
+// a step of a pickup from the status the page shows now, unless the test gives the one an older
+// page saw
 const setStatus = async (
   actor: TestUser,
   orderId: number | string,
@@ -79,22 +85,29 @@ const setStatus = async (
     payload: { status, ...extra, from: extra.from ?? (await seenStatusOf(orderId)) },
   });
 
+// the send by hand of a manual order
+const send = (actor: TestUser, orderId: number | string, shipments?: Record<string, unknown>[]) =>
+  recordSend(app, csrf, actor, orderId, shipments);
+
+// every parcel of the order marked delivered by the admin: the order follows them
+const deliver = (orderId: number, deliveredAt?: string) =>
+  deliverByHand(app, csrf, admin, orderId, deliveredAt);
+
 const paidOrder = async (buyer?: TestUser, delivery: Record<string, unknown> = deliveryBody) =>
   placeOrder(app, csrf, buyer ?? (await newUser()), await newProduct(), 'paid', 1, delivery);
 
-// an order that is shipped, by the route, with a send as the admin gives it
+// an order that is shipped by the routes: a manual one with a send as the admin gives it, a pickup
+// ready to be collected
 const shippedOrder = async (
   shipment: Record<string, unknown> = {},
   buyer?: TestUser,
   delivery: Record<string, unknown> = deliveryBody,
 ) => {
   const orderId = await paidOrder(buyer, delivery);
-  const res = await setStatus(
-    admin,
-    orderId,
-    'shipped',
-    delivery.method === 'pickup' ? {} : { shipments: [shipment] },
-  );
+  const res =
+    delivery.method === 'pickup'
+      ? await setStatus(admin, orderId, 'shipped')
+      : await send(admin, orderId, [shipment]);
   expect(res.statusCode).toBe(200);
   return orderId;
 };
@@ -145,20 +158,18 @@ afterAll(async () => {
   }
 });
 
-describe('PATCH /api/orders/:orderId/status: the steps on', () => {
+describe('POST /api/orders/:orderId/shipments: the send of a manual order', () => {
   it('ships a paid order and answers with where it goes and the send', async () => {
     const orderId = await paidOrder();
 
-    const res = await setStatus(admin, orderId, 'shipped', {
-      shipments: [
-        {
-          carrier: 'DHL Express',
-          trackingNumber: 'JD0146000123',
-          trackingUrl: 'https://track.example.com/JD0146000123',
-          cost: 7.5,
-        },
-      ],
-    });
+    const res = await send(admin, orderId, [
+      {
+        carrier: 'DHL Express',
+        trackingNumber: 'JD0146000123',
+        trackingUrl: 'https://track.example.com/JD0146000123',
+        cost: 7.5,
+      },
+    ]);
 
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({
@@ -179,11 +190,12 @@ describe('PATCH /api/orders/:orderId/status: the steps on', () => {
           carrier: 'DHL Express',
           trackingNumber: 'JD0146000123',
           cost: 7.5,
-          expense: true,
-          rolledBackAt: null,
         },
       ],
     });
+    // a send is never taken back: no mark of it, nor of what the shop owes for it
+    expect(res.json().shipments[0]).not.toHaveProperty('rolledBackAt');
+    expect(res.json().shipments[0]).not.toHaveProperty('expense');
     expect(res.json()).not.toHaveProperty('paymentId');
     expect(res.json()).not.toHaveProperty('paymentProvider');
     expect((await orderRowOf(orderId)).status).toBe('shipped');
@@ -191,7 +203,6 @@ describe('PATCH /api/orders/:orderId/status: the steps on', () => {
       expect.objectContaining({
         carrier: 'DHL Express',
         trackingNumber: 'JD0146000123',
-        expense: true,
       }),
     ]);
   });
@@ -200,9 +211,7 @@ describe('PATCH /api/orders/:orderId/status: the steps on', () => {
   it('writes the cost of the send as a line of the money journal in the name of the admin', async () => {
     const orderId = await paidOrder();
 
-    const res = await setStatus(admin, orderId, 'shipped', {
-      shipments: [{ carrier: 'DHL', cost: 7.5 }],
-    });
+    const res = await send(admin, orderId, [{ carrier: 'DHL', cost: 7.5 }]);
 
     expect(res.statusCode).toBe(200);
     const shipmentId = res.json().shipments[0].id as number;
@@ -221,14 +230,14 @@ describe('PATCH /api/orders/:orderId/status: the steps on', () => {
   it('ships a manual order with nothing said about the send, and records an empty one for the cost', async () => {
     const orderId = await paidOrder();
 
-    const res = await setStatus(admin, orderId, 'shipped');
+    const res = await send(admin, orderId);
 
     expect(res.statusCode).toBe(200);
     expect(res.json().delivery.shipments).toEqual([
       { state: 'sent', carrier: null, trackingNumber: null, trackingUrl: null },
     ]);
     expect(res.json().shipments).toEqual([
-      expect.objectContaining({ carrier: null, trackingNumber: null, cost: null, expense: true }),
+      expect.objectContaining({ carrier: null, trackingNumber: null, cost: null }),
     ]);
     expect(await shippingLinesOf(res.json().shipments[0].id)).toEqual([]);
   });
@@ -238,10 +247,8 @@ describe('PATCH /api/orders/:orderId/status: the steps on', () => {
     const free = await paidOrder();
     const named = await paidOrder();
 
-    const zero = await setStatus(admin, free, 'shipped', { shipments: [{ cost: 0 }] });
-    const carrier = await setStatus(admin, named, 'shipped', {
-      shipments: [{ carrier: 'Local post' }],
-    });
+    const zero = await send(admin, free, [{ cost: 0 }]);
+    const carrier = await send(admin, named, [{ carrier: 'Local post' }]);
 
     expect(zero.statusCode).toBe(200);
     expect(zero.json().shipments[0]).toMatchObject({ cost: null, carrier: null });
@@ -249,109 +256,53 @@ describe('PATCH /api/orders/:orderId/status: the steps on', () => {
     expect(carrier.json().shipments[0]).toMatchObject({ cost: null, carrier: 'Local post' });
   });
 
-  it('marks a shipped order delivered', async () => {
+  it('delivers a shipped order once the admin marks its parcel delivered', async () => {
     const orderId = await shippedOrder();
 
-    const res = await setStatus(admin, orderId, 'delivered');
+    const res = await deliver(orderId);
 
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ status: 'delivered' });
   });
 
-  it('lets root move an order as well', async () => {
+  it('lets root send an order as well', async () => {
     const orderId = await paidOrder();
 
-    const res = await setStatus(root, orderId, 'shipped');
+    const res = await send(root, orderId);
 
     expect(res.statusCode).toBe(200);
   });
 
-  it('refuses a cancel here and keeps the order paid', async () => {
-    const orderId = await paidOrder();
-
-    const res = await setStatus(admin, orderId, 'cancelled');
-
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ errorCode: 'VALIDATION_ERROR' });
-    expect((await orderRowOf(orderId)).status).toBe('paid');
-  });
-
-  it.each(['pending', 'waiting', 'unconfirmed'])(
-    'refuses the status %s, an admin does not set it',
-    async (status) => {
-      const orderId = await paidOrder();
-
-      const res = await setStatus(admin, orderId, status);
-
-      expect(res.statusCode).toBe(400);
-      expect((await orderRowOf(orderId)).status).toBe('paid');
-    },
-  );
-
-  // the order is there, its state does not allow the step: the answer must not say "not found"
+  // the order is there, its state does not allow the send: the answer must not say "not found"
   it.each([
     ['an order waiting for its payment', 'waiting'],
     ['an unconfirmed order', 'unconfirmed'],
     ['the cart', 'cart'],
-  ] as const)('refuses to ship %s as a conflict', async (_case, stage) => {
+    ['an order shipped already', 'shipped'],
+  ] as const)('refuses to send %s as a conflict', async (_case, stage) => {
     const user = await newUser();
     const orderId =
       stage === 'unconfirmed'
         ? await placeUnconfirmedOrder(app, csrf, user, await newProduct())
-        : await placeOrder(app, csrf, user, await newProduct(), stage);
+        : stage === 'shipped'
+          ? await shippedOrder({}, user)
+          : await placeOrder(app, csrf, user, await newProduct(), stage);
     const before = (await orderRowOf(orderId)).status;
+    const sends = await shipmentsOf(orderId);
 
-    const res = await setStatus(admin, orderId, 'shipped');
+    const res = await send(admin, orderId);
 
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({
-      errorCode: 'ORDER_STATUS_TRANSITION_INVALID',
-      details: { status: before, requested: 'shipped' },
+      errorCode: 'ORDER_STATUS_NOT_ALLOWED',
+      details: { status: before },
     });
     expect((await orderRowOf(orderId)).status).toBe(before);
-    expect(await shipmentsOf(orderId)).toEqual([]);
-  });
-
-  // the steps go one by one: a paid order is delivered after it is shipped
-  it('refuses to deliver a paid order that was not shipped', async () => {
-    const orderId = await paidOrder();
-
-    const res = await setStatus(admin, orderId, 'delivered');
-
-    expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({
-      errorCode: 'ORDER_STATUS_TRANSITION_INVALID',
-      details: { status: 'paid', requested: 'delivered' },
-    });
-    expect((await orderRowOf(orderId)).status).toBe('paid');
-  });
-
-  it.each([
-    ['ship an order shipped already', 'shipped', 'shipped'],
-    ['mark a paid order paid', 'paid', 'paid'],
-    ['move a delivered order to paid', 'delivered', 'paid'],
-    ['deliver an order delivered already', 'delivered', 'delivered'],
-  ] as const)('refuses to %s', async (_case, stage, requested) => {
-    const orderId = await shippedOrder();
-    if (stage === 'delivered') await setStatus(admin, orderId, 'delivered');
-    if (stage === 'paid') await setStatus(admin, orderId, 'paid', { keepShippingCost: false });
-
-    const res = await setStatus(
-      admin,
-      orderId,
-      requested,
-      requested === 'paid' ? { keepShippingCost: false } : {},
-    );
-
-    expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({
-      errorCode: 'ORDER_STATUS_TRANSITION_INVALID',
-      details: { status: stage, requested },
-    });
+    expect(await shipmentsOf(orderId)).toEqual(sends);
   });
 
   it('answers 404 for an order that does not exist', async () => {
-    const res = await setStatus(admin, 2_000_000_000, 'shipped');
+    const res = await send(admin, 2_000_000_000);
 
     expect(res.statusCode).toBe(404);
     expect(res.json()).toMatchObject({ errorCode: 'ORDER_NOT_FOUND' });
@@ -361,7 +312,7 @@ describe('PATCH /api/orders/:orderId/status: the steps on', () => {
     const owner = await newUser();
     const orderId = await paidOrder(owner);
 
-    const res = await setStatus(owner, orderId, 'shipped');
+    const res = await send(owner, orderId);
 
     expect(res.statusCode).toBe(403);
     expect(res.json()).toMatchObject({ errorCode: 'INSUFFICIENT_ROLE' });
@@ -391,9 +342,7 @@ describe('PATCH /api/orders/:orderId/status: the steps on', () => {
     expect(JSON.stringify(asBuyer.json())).not.toContain('"cost"');
     expect(asAdminRes.json().shipments[0]).toMatchObject({ carrier: 'DHL', cost: 7.5 });
   });
-});
 
-describe('PATCH /api/orders/:orderId/status: the send of the shipped step', () => {
   it.each([
     ['a number without a carrier', { trackingNumber: 'A1' }, 'SHIPMENT_CARRIER_REQUIRED'],
     [
@@ -410,7 +359,7 @@ describe('PATCH /api/orders/:orderId/status: the send of the shipped step', () =
   ])('refuses %s and ships nothing', async (_case, shipment, errorCode) => {
     const orderId = await paidOrder();
 
-    const res = await setStatus(admin, orderId, 'shipped', { shipments: [shipment] });
+    const res = await send(admin, orderId, [shipment]);
 
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ errorCode });
@@ -443,7 +392,7 @@ describe('PATCH /api/orders/:orderId/status: the send of the shipped step', () =
   ])('refuses %s by the request schema', async (_case, shipment) => {
     const orderId = await paidOrder();
 
-    const res = await setStatus(admin, orderId, 'shipped', { shipments: [shipment] });
+    const res = await send(admin, orderId, [shipment]);
 
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ errorCode: 'VALIDATION_ERROR' });
@@ -452,40 +401,48 @@ describe('PATCH /api/orders/:orderId/status: the send of the shipped step', () =
   it('cuts the spaces around the carrier, the number and the link', async () => {
     const orderId = await paidOrder();
 
-    const res = await setStatus(admin, orderId, 'shipped', {
-      shipments: [
-        {
-          carrier: ' DHL ',
-          trackingNumber: ' A1 ',
-          trackingUrl: 'https://track.example.com/1',
-        },
-      ],
-    });
+    const res = await send(admin, orderId, [
+      {
+        carrier: ' DHL ',
+        trackingNumber: ' A1 ',
+        trackingUrl: 'https://track.example.com/1',
+      },
+    ]);
 
     expect(res.json().shipments[0]).toMatchObject({ carrier: 'DHL', trackingNumber: 'A1' });
-  });
-
-  it('refuses a send with any step but shipped', async () => {
-    const orderId = await shippedOrder();
-
-    const res = await setStatus(admin, orderId, 'delivered', { shipments: [{ carrier: 'DHL' }] });
-
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ errorCode: 'SHIPMENT_NOT_ALLOWED' });
-    expect((await orderRowOf(orderId)).status).toBe('shipped');
   });
 
   it('refuses a send for a pickup, which has no carrier', async () => {
     const orderId = await paidOrder(undefined, pickupBody);
 
-    const res = await setStatus(admin, orderId, 'shipped', { shipments: [{ carrier: 'DHL' }] });
+    const res = await send(admin, orderId, [{ carrier: 'DHL' }]);
 
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ errorCode: 'SHIPMENT_NOT_ALLOWED' });
     expect((await orderRowOf(orderId)).status).toBe('paid');
   });
 
-  it('ships a pickup as ready to be collected, with no send recorded', async () => {
+  it('writes the send to the admin log in the name of the admin', async () => {
+    const orderId = await paidOrder();
+
+    await send(admin, orderId, [{ carrier: 'DHL', trackingNumber: 'A1', cost: 5 }]);
+
+    const lines = await statusLinesOf(orderId);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ actorId: admin.id, actorRole: 'ADMIN' });
+    expect(lines[0]!.meta).toEqual([
+      { field: 'status', old: 'paid', new: 'shipped' },
+      {
+        field: 'shipment',
+        old: null,
+        new: expect.objectContaining({ carrier: 'DHL', trackingNumber: 'A1', cost: 5 }),
+      },
+    ]);
+  });
+});
+
+describe('PATCH /api/orders/:orderId/status: the steps of a pickup', () => {
+  it('makes a pickup ready to be collected, with no send recorded', async () => {
     const orderId = await paidOrder(undefined, pickupBody);
 
     const res = await setStatus(admin, orderId, 'shipped');
@@ -499,195 +456,145 @@ describe('PATCH /api/orders/:orderId/status: the send of the shipped step', () =
     expect(await shipmentsOf(orderId)).toEqual([]);
   });
 
-  it('writes the step with its send to the admin log in the name of the admin', async () => {
-    const orderId = await paidOrder();
-
-    await setStatus(admin, orderId, 'shipped', {
-      shipments: [{ carrier: 'DHL', trackingNumber: 'A1', cost: 5 }],
-    });
-    await setStatus(admin, orderId, 'delivered');
-
-    const lines = await statusLinesOf(orderId);
-    expect(lines).toHaveLength(2);
-    expect(lines[0]).toMatchObject({ actorId: admin.id, actorRole: 'ADMIN' });
-    expect(lines[0]!.meta).toEqual([
-      { field: 'status', old: 'paid', new: 'shipped' },
-      {
-        field: 'shipment',
-        old: null,
-        new: expect.objectContaining({ carrier: 'DHL', trackingNumber: 'A1', cost: 5 }),
-      },
-    ]);
-    expect(lines[1]!.meta).toEqual([{ field: 'status', old: 'shipped', new: 'delivered' }]);
-  });
-});
-
-describe('PATCH /api/orders/:orderId/status: a step back', () => {
-  it('moves a shipped manual order back to paid, keeping the cost of the send as owed', async () => {
-    const orderId = await shippedOrder({ carrier: 'DHL', trackingNumber: 'A1', cost: 7 });
-
-    const res = await setStatus(admin, orderId, 'paid', { keepShippingCost: true });
-
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ status: 'paid', delivery: { shipments: [] } });
-    const [send] = await shipmentsOf(orderId);
-    expect(send).toMatchObject({ carrier: 'DHL', trackingNumber: 'A1', expense: true });
-    expect(send!.rolledBackAt).not.toBeNull();
-    // the line of the cost stays as it was
-    expect(await shippingCostOf(send!.id)).toBe(7);
-    expect(await shippingLinesOf(send!.id)).toHaveLength(1);
-  });
-
-  // the row of the send stays, it cost the shop nothing: the journal corrects the cost to 0 with a
-  // line of its own (the first line stays, a past period does not change), and the admin log keeps
-  // the cost it had
-  it('moves it back making the send cost nothing, when the shipping was a mistake', async () => {
-    const orderId = await shippedOrder({ carrier: 'DHL', cost: 7 });
-
-    const res = await setStatus(admin, orderId, 'paid', { keepShippingCost: false });
-
-    expect(res.statusCode).toBe(200);
-    const [send] = await shipmentsOf(orderId);
-    expect(send).toMatchObject({ expense: false });
-    expect(send!.rolledBackAt).not.toBeNull();
-    expect(await shippingCostOf(send!.id)).toBe(0);
-    const lines = await shippingLinesOf(send!.id);
-    expect(lines.map((l) => [l.event, l.amount, l.coversId])).toEqual([
-      ['money.shipping_cost', -7, null],
-      ['money.correction', 7, lines[0]!.id],
-    ]);
-    expect(lines[1]).toMatchObject({ actorId: admin.id, actorRole: 'ADMIN' });
-    expect(res.json().shipments[0]).toMatchObject({ cost: 0, expense: false });
-    const [line] = await asAdmin((tx) =>
-      tx.adminAuditLog.findMany({
-        where: { entityType: 'order', entityId: orderId, event: 'order.ship_back' },
-      }),
-    );
-    expect(line!.meta).toEqual(expect.arrayContaining([{ field: 'shippingCost', old: 7, new: 0 }]));
-  });
-
-  it('writes no line moving back a send whose cost was never written', async () => {
-    const orderId = await shippedOrder({ carrier: 'DHL' });
-
-    const res = await setStatus(admin, orderId, 'paid', { keepShippingCost: false });
-
-    expect(res.statusCode).toBe(200);
-    const [send] = await shipmentsOf(orderId);
-    expect(await shippingLinesOf(send!.id)).toEqual([]);
-  });
-
-  it('asks which of them it is for a manual order', async () => {
+  it('refuses a manual order, which follows its parcels', async () => {
     const orderId = await shippedOrder();
 
-    const res = await setStatus(admin, orderId, 'paid');
+    const res = await setStatus(admin, orderId, 'delivered');
 
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ errorCode: 'KEEP_SHIPPING_COST_REQUIRED' });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({
+      errorCode: 'ORDER_STATUS_FOLLOWS_PARCELS',
+      details: { orderId },
+    });
     expect((await orderRowOf(orderId)).status).toBe('shipped');
   });
 
-  it('asks nothing for a pickup, and takes no choice for it', async () => {
-    const orderId = await shippedOrder({}, undefined, pickupBody);
+  it('refuses a cancel here and keeps the pickup paid', async () => {
+    const orderId = await paidOrder(undefined, pickupBody);
 
-    const refused = await setStatus(admin, orderId, 'paid', { keepShippingCost: true });
-    const res = await setStatus(admin, orderId, 'paid');
-
-    expect(refused.statusCode).toBe(400);
-    expect(refused.json()).toMatchObject({ errorCode: 'KEEP_SHIPPING_COST_NOT_ALLOWED' });
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ status: 'paid' });
-  });
-
-  it('takes the choice with the step back only', async () => {
-    const orderId = await paidOrder();
-
-    const res = await setStatus(admin, orderId, 'shipped', { keepShippingCost: true });
+    const res = await setStatus(admin, orderId, 'cancelled');
 
     expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ errorCode: 'KEEP_SHIPPING_COST_NOT_ALLOWED' });
+    expect(res.json()).toMatchObject({ errorCode: 'VALIDATION_ERROR' });
+    expect((await orderRowOf(orderId)).status).toBe('paid');
   });
 
-  it('records a new send when an order is shipped again, and keeps the first as history', async () => {
-    const orderId = await shippedOrder({ carrier: 'DHL', cost: 7 });
-    await setStatus(admin, orderId, 'paid', { keepShippingCost: true });
+  it.each(['pending', 'waiting', 'unconfirmed'])(
+    'refuses the status %s, an admin does not set it',
+    async (status) => {
+      const orderId = await paidOrder(undefined, pickupBody);
 
-    const res = await setStatus(admin, orderId, 'shipped', {
-      shipments: [{ carrier: 'UPS', cost: 9 }],
-    });
+      const res = await setStatus(admin, orderId, status);
 
-    expect(res.statusCode).toBe(200);
-    expect(res.json().shipments.map((s: { carrier: string }) => s.carrier)).toEqual(['UPS', 'DHL']);
-    expect(res.json().delivery.shipments[0]).toMatchObject({ carrier: 'UPS' });
-    const sends = await shipmentsOf(orderId);
-    expect(sends.map((s) => s.rolledBackAt === null)).toEqual([false, true]);
-    // each send has the lines of its own cost
-    expect(await shippingCostOf(sends[0]!.id)).toBe(7);
-    expect(await shippingCostOf(sends[1]!.id)).toBe(9);
-    expect(res.json().shipments.map((s: { cost: number }) => s.cost)).toEqual([9, 7]);
-  });
+      expect(res.statusCode).toBe(400);
+      expect((await orderRowOf(orderId)).status).toBe('paid');
+    },
+  );
 
-  it('moves a delivered order back to shipped, the send stays as it was', async () => {
-    const orderId = await shippedOrder({ carrier: 'DHL', trackingNumber: 'A1', cost: 7 });
-    await setStatus(admin, orderId, 'delivered');
+  it('refuses a pickup waiting for its payment as a conflict', async () => {
+    const orderId = await placeOrder(
+      app,
+      csrf,
+      await newUser(),
+      await newProduct(),
+      'waiting',
+      1,
+      pickupBody,
+    );
 
     const res = await setStatus(admin, orderId, 'shipped');
 
-    expect(res.statusCode).toBe(200);
+    expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({
-      status: 'shipped',
-      delivery: { shipments: [{ carrier: 'DHL' }] },
+      errorCode: 'ORDER_STATUS_TRANSITION_INVALID',
+      details: { status: 'waiting', requested: 'shipped' },
     });
-    const sends = await shipmentsOf(orderId);
-    expect(sends).toHaveLength(1);
-    expect(sends[0]!.rolledBackAt).toBeNull();
   });
 
-  it('writes a step back to the admin log with the send it took back', async () => {
-    const orderId = await shippedOrder({ carrier: 'DHL', trackingNumber: 'A1', cost: 7 });
+  // the steps go one by one: a paid pickup is collected after it is ready
+  it('refuses to hand over a paid pickup that was not made ready', async () => {
+    const orderId = await paidOrder(undefined, pickupBody);
 
-    await setStatus(admin, orderId, 'paid', { keepShippingCost: false });
+    const res = await setStatus(admin, orderId, 'delivered');
 
-    const lines = await statusLinesOf(orderId);
-    expect(lines[lines.length - 1]!.meta).toEqual([
-      { field: 'status', old: 'shipped', new: 'paid' },
-      {
-        field: 'shipment',
-        old: expect.objectContaining({ carrier: 'DHL', trackingNumber: 'A1', cost: 7 }),
-        new: null,
-      },
-      { field: 'shippingCost', old: 7, new: 0 },
-      { field: 'shippingCostKept', old: null, new: false },
-    ]);
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({
+      errorCode: 'ORDER_STATUS_TRANSITION_INVALID',
+      details: { status: 'paid', requested: 'delivered' },
+    });
+    expect((await orderRowOf(orderId)).status).toBe('paid');
   });
 
-  it('writes a delivered order moved back to the admin log', async () => {
-    const orderId = await shippedOrder();
-    await setStatus(admin, orderId, 'delivered');
+  it.each([
+    ['make a ready pickup ready', 'shipped', 'shipped'],
+    ['mark a paid pickup paid', 'paid', 'paid'],
+    ['move a collected pickup to paid', 'delivered', 'paid'],
+    ['hand over a pickup collected already', 'delivered', 'delivered'],
+  ] as const)('refuses to %s', async (_case, stage, requested) => {
+    const orderId = await shippedOrder({}, undefined, pickupBody);
+    if (stage === 'delivered') await setStatus(admin, orderId, 'delivered');
+    if (stage === 'paid') await setStatus(admin, orderId, 'paid');
 
-    await setStatus(admin, orderId, 'shipped');
+    const res = await setStatus(admin, orderId, requested);
 
-    const lines = await statusLinesOf(orderId);
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({
+      errorCode: 'ORDER_STATUS_TRANSITION_INVALID',
+      details: { status: stage, requested },
+    });
+  });
+
+  it('answers 404 for an order that does not exist', async () => {
+    const res = await setStatus(admin, 2_000_000_000, 'shipped');
+
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ errorCode: 'ORDER_NOT_FOUND' });
+  });
+
+  it('refuses a user, also the owner of the pickup', async () => {
+    const owner = await newUser();
+    const orderId = await paidOrder(owner, pickupBody);
+
+    const res = await setStatus(owner, orderId, 'shipped');
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ errorCode: 'INSUFFICIENT_ROLE' });
+    expect((await orderRowOf(orderId)).status).toBe('paid');
+  });
+
+  it('takes a ready pickup back to paid, and a collected one back to ready, each to the admin log', async () => {
+    const back = await shippedOrder({}, undefined, pickupBody);
+    const collected = await shippedOrder({}, undefined, pickupBody);
+    await setStatus(admin, collected, 'delivered');
+
+    const toPaid = await setStatus(admin, back, 'paid');
+    const toReady = await setStatus(root, collected, 'shipped');
+
+    expect(toPaid.statusCode).toBe(200);
+    expect(toPaid.json()).toMatchObject({ status: 'paid' });
+    expect(toReady.statusCode).toBe(200);
+    expect(toReady.json()).toMatchObject({ status: 'shipped' });
+    const lines = await statusLinesOf(collected);
+    expect(lines[lines.length - 1]).toMatchObject({ actorId: root.id });
     expect(lines[lines.length - 1]!.meta).toEqual([
       { field: 'status', old: 'delivered', new: 'shipped' },
     ]);
   });
 });
 
-describe('PATCH /api/orders/:orderId/status: the mails of the steps', () => {
+describe('the mails of the shipping', () => {
   it('mails the buyer that the order is shipped, where, to whom and how to follow it', async () => {
     const buyer = await newUser({ name: 'Anna' });
     const orderId = await paidOrder(buyer);
     const mails = watchMail();
 
-    await setStatus(admin, orderId, 'shipped', {
-      shipments: [
-        {
-          carrier: 'DHL',
-          trackingNumber: 'JD0146',
-          trackingUrl: 'https://track.example.com/JD0146',
-        },
-      ],
-    });
+    await send(admin, orderId, [
+      {
+        carrier: 'DHL',
+        trackingNumber: 'JD0146',
+        trackingUrl: 'https://track.example.com/JD0146',
+      },
+    ]);
 
     expect(mails).toHaveLength(1);
     expect(mails[0]).toMatchObject({ to: [buyer.email], accepted: true });
@@ -706,12 +613,12 @@ describe('PATCH /api/orders/:orderId/status: the mails of the steps', () => {
   });
 
   // the language of the buyer's account (mailLocaleOf), the offer to withdraw included
-  it("mails the step in the language of the buyer's account", async () => {
+  it("mails the send in the language of the buyer's account", async () => {
     const buyer = await newUser({ name: 'Ana', locale: 'es' });
     const orderId = await paidOrder(buyer);
     const mails = watchMail();
 
-    await setStatus(admin, orderId, 'shipped');
+    await send(admin, orderId);
 
     expect(mails).toHaveLength(1);
     expect(mails[0]!.subject).toBe(`Cartlify — Pedido #${orderId} enviado`);
@@ -724,9 +631,9 @@ describe('PATCH /api/orders/:orderId/status: the mails of the steps', () => {
     const orderId = await paidOrder();
     const mails = watchMail();
 
-    const res = await setStatus(admin, orderId, 'shipped', {
-      shipments: [{ carrier: 'DHL', trackingUrl: 'https://track.example.com/JD0146' }],
-    });
+    const res = await send(admin, orderId, [
+      { carrier: 'DHL', trackingUrl: 'https://track.example.com/JD0146' },
+    ]);
 
     expect(res.statusCode).toBe(200);
     expect(res.json().delivery.shipments).toEqual([
@@ -749,7 +656,7 @@ describe('PATCH /api/orders/:orderId/status: the mails of the steps', () => {
     const orderId = await paidOrder();
     const mails = watchMail();
 
-    await setStatus(admin, orderId, 'shipped');
+    await send(admin, orderId);
 
     expect(mails[0]!.text).not.toContain('Carrier');
     expect(mails[0]!.text).not.toContain('Tracking number');
@@ -786,7 +693,7 @@ describe('PATCH /api/orders/:orderId/status: the mails of the steps', () => {
     const orderId = await shippedOrder({}, buyer);
     const mails = watchMail();
 
-    await setStatus(admin, orderId, 'delivered');
+    await deliver(orderId);
 
     expect(mails).toHaveLength(1);
     expect(mails[0]).toMatchObject({ to: [buyer.email], accepted: true });
@@ -812,22 +719,18 @@ describe('PATCH /api/orders/:orderId/status: the mails of the steps', () => {
     expect(mails[0]!.text).toContain(`Withdraw here:\n${withdrawalLinkOf(orderId)}`);
   });
 
-  // the carrier delivered it before the admin marked it: the period counts from the moment given
-  it('keeps the moment of the delivery the admin gives, and refuses one of the future (400) or with another step (400)', async () => {
-    const orderId = await shippedOrder();
-    const sent = await asAdmin((tx) =>
-      tx.orderShipment.findFirstOrThrow({ where: { orderId }, select: { shippedAt: true } }),
-    );
-    // the moment of the send itself: the earliest the delivery can be, and surely not of the future
-    const moment = sent.shippedAt!.toISOString();
+  // the buyer collected it before the admin marked it: the period counts from the moment given
+  it('keeps the moment of the hand-over the admin gives, and refuses one of the future (400) or with another step (400)', async () => {
+    const orderId = await shippedOrder({}, undefined, pickupBody);
+    const { paidAt } = await orderRowOf(orderId);
+    // the moment of the payment itself: the earliest the hand-over can be, and surely not of the
+    // future
+    const moment = paidAt!.toISOString();
 
     const future = await setStatus(admin, orderId, 'delivered', {
       deliveredAt: new Date(Date.now() + 86_400_000).toISOString(),
     });
-    const otherStep = await setStatus(admin, orderId, 'paid', {
-      keepShippingCost: true,
-      deliveredAt: moment,
-    });
+    const otherStep = await setStatus(admin, orderId, 'paid', { deliveredAt: moment });
     const res = await setStatus(admin, orderId, 'delivered', { deliveredAt: moment });
 
     expect(future.statusCode).toBe(400);
@@ -850,28 +753,26 @@ describe('PATCH /api/orders/:orderId/status: the mails of the steps', () => {
     );
   });
 
-  it('mails the buyer that the details of the order were changed when it goes back to paid, with no reason', async () => {
-    const orderId = await shippedOrder({ carrier: 'DHL', trackingNumber: 'A1' });
+  it('mails the buyer that the details of the order were changed when a pickup goes back to paid, with no reason', async () => {
+    const orderId = await shippedOrder({}, undefined, pickupBody);
     const mails = watchMail();
 
-    await setStatus(admin, orderId, 'paid', { keepShippingCost: true });
+    await setStatus(admin, orderId, 'paid');
 
     expect(mails).toHaveLength(1);
     expect(mails[0]!.subject).toBe(`Cartlify — The details of order #${orderId} changed`);
     expect(mails[0]!.text).toContain(
       `Questions? Write to us in the chat on our site or to ${shopSettings().emailReplyTo}.`,
     );
-    // the admin explains in the chat: nothing of the send is in the mail
-    expect(mails[0]!.text).not.toContain('DHL');
-    expect(mails[0]!.text).not.toContain('A1');
   });
 
   it('mails the buyer to ignore the last mail when a delivered order goes back to shipped', async () => {
     const orderId = await shippedOrder();
-    await setStatus(admin, orderId, 'delivered');
+    await deliver(orderId);
+    const [parcel] = await shipmentsOf(orderId);
     const mails = watchMail();
 
-    await setStatus(admin, orderId, 'shipped');
+    await stepParcel(app, csrf, admin, orderId, parcel!.id, 'sent');
 
     expect(mails).toHaveLength(1);
     expect(mails[0]!.subject).toBe(`Cartlify — Order #${orderId}: please ignore our last mail`);
@@ -892,65 +793,85 @@ describe('PATCH /api/orders/:orderId/status: the mails of the steps', () => {
 
   // each step mails its own mail and never another one
   it.each([
-    ['paid', 'shipped', 'shipped'],
-    ['shipped', 'delivered', 'delivered'],
-    ['shipped', 'paid', 'detailsChanged'],
-    ['delivered', 'shipped', 'deliveryCorrected'],
-  ] as const)(
-    'keeps a %s order moved to %s when its mail cannot be sent',
-    async (stage, status, key) => {
-      const buyer = await newUser();
-      const orderId = await shippedOrder({}, buyer);
-      if (stage === 'paid') await setStatus(admin, orderId, 'paid', { keepShippingCost: true });
-      if (stage === 'delivered') await setStatus(admin, orderId, 'delivered');
-      refuseMail();
+    ['a send', 'shipped', 'shipped'],
+    ['a delivery', 'delivered', 'delivered'],
+    ['a pickup back to paid', 'paid', 'detailsChanged'],
+    ['a delivery taken back', 'shipped', 'deliveryCorrected'],
+  ] as const)('keeps %s when its mail cannot be sent', async (step, status, key) => {
+    const buyer = await newUser();
+    const pickup = step === 'a pickup back to paid';
+    const orderId =
+      step === 'a send'
+        ? await paidOrder(buyer)
+        : await shippedOrder({}, buyer, pickup ? pickupBody : deliveryBody);
+    if (step === 'a delivery taken back') await deliver(orderId);
+    refuseMail();
 
-      const res = await setStatus(
-        admin,
-        orderId,
-        status,
-        status === 'paid' ? { keepShippingCost: true } : {},
-      );
+    const res =
+      step === 'a send'
+        ? await send(admin, orderId)
+        : step === 'a delivery'
+          ? await deliver(orderId)
+          : pickup
+            ? await setStatus(admin, orderId, 'paid')
+            : await stepParcel(
+                app,
+                csrf,
+                admin,
+                orderId,
+                (await shipmentsOf(orderId))[0]!.id,
+                'sent',
+              );
 
-      expect(res.statusCode).toBe(200);
-      expect((await orderRowOf(orderId)).status).toBe(status);
-      // the failed mail goes to the log with the id of the order, never with the address
-      const logged = takeLogs({ msg: MAIL_FAILED[key] });
-      expect(logged).toEqual([expect.objectContaining({ orderId })]);
-      expect(JSON.stringify(logged)).not.toContain(buyer.email);
-      for (const other of Object.keys(MAIL_FAILED).filter((name) => name !== key)) {
-        expect(takeLogs({ msg: MAIL_FAILED[other as keyof typeof MAIL_FAILED] })).toEqual([]);
-      }
-    },
-  );
+    expect(res.statusCode).toBe(200);
+    expect((await orderRowOf(orderId)).status).toBe(status);
+    // the failed mail goes to the log with the id of the order, never with the address
+    const logged = takeLogs({ msg: MAIL_FAILED[key] });
+    expect(logged).toEqual([expect.objectContaining({ orderId })]);
+    expect(JSON.stringify(logged)).not.toContain(buyer.email);
+    for (const other of Object.keys(MAIL_FAILED).filter((name) => name !== key)) {
+      expect(takeLogs({ msg: MAIL_FAILED[other as keyof typeof MAIL_FAILED] })).toEqual([]);
+    }
+  });
 
   // a second request for the same step must not mail the buyer twice
-  it.each(['shipped', 'delivered'] as const)(
-    'mails nobody when the order is %s already',
-    async (status) => {
-      const orderId = await shippedOrder();
-      if (status === 'delivered') await setStatus(admin, orderId, 'delivered');
-      const mails = watchMail();
+  it('mails nobody when the order is sent already, nor when its parcel is delivered already', async () => {
+    const sent = await shippedOrder();
+    const delivered = await shippedOrder();
+    await deliver(delivered);
+    const [parcel] = await shipmentsOf(delivered);
+    const mails = watchMail();
 
-      const res = await setStatus(admin, orderId, status);
+    const again = await send(admin, sent);
+    const twice = await stepParcel(app, csrf, admin, delivered, parcel!.id, 'delivered', {
+      from: 'sent',
+    });
 
-      expect(res.statusCode).toBe(409);
-      expectNoMailTried(mails);
-    },
-  );
+    expect(again.statusCode).toBe(409);
+    expect(twice.statusCode).toBe(409);
+    expectNoMailTried(mails);
+  });
 
-  it.each(['shipped', 'delivered'] as const)(
-    'mails nobody when the step to %s is refused',
-    async (status) => {
-      const orderId = await placeOrder(app, csrf, await newUser(), await newProduct(), 'waiting');
-      const mails = watchMail();
+  it('mails nobody when the send or the step of a pickup is refused', async () => {
+    const waiting = await placeOrder(app, csrf, await newUser(), await newProduct(), 'waiting');
+    const pickup = await placeOrder(
+      app,
+      csrf,
+      await newUser(),
+      await newProduct(),
+      'waiting',
+      1,
+      pickupBody,
+    );
+    const mails = watchMail();
 
-      const res = await setStatus(admin, orderId, status);
+    const sent = await send(admin, waiting);
+    const delivered = await setStatus(admin, pickup, 'delivered');
 
-      expect(res.statusCode).toBe(409);
-      expectNoMailTried(mails);
-    },
-  );
+    expect(sent.statusCode).toBe(409);
+    expect(delivered.statusCode).toBe(409);
+    expectNoMailTried(mails);
+  });
 
   // the address of a deleted account is not the person's any more
   it.each([
@@ -969,7 +890,7 @@ describe('PATCH /api/orders/:orderId/status: the mails of the steps', () => {
       expect(deleted.statusCode).toBe(200);
       const mails = watchMail();
 
-      const res = await setStatus(admin, orderId, status);
+      const res = stage === 'paid' ? await send(admin, orderId) : await deliver(orderId);
 
       expect(res.statusCode).toBe(200);
       expect((await orderRowOf(orderId)).status).toBe(status);
@@ -980,7 +901,7 @@ describe('PATCH /api/orders/:orderId/status: the mails of the steps', () => {
 
 // orders.holds: what keeps a paid order from its sending, put and taken away by the system and by
 // root (db/05); the admin is told why
-describe('PATCH /api/orders/:orderId/status: an order something holds', () => {
+describe('an order something holds', () => {
   it.each([
     ['a manual order', deliveryBody],
     ['a pickup', pickupBody],
@@ -990,14 +911,12 @@ describe('PATCH /api/orders/:orderId/status: an order something holds', () => {
       const buyer = await newUser();
       const orderId = await paidOrder(buyer, delivery);
       const reviewId = await holdForReview(orderId);
+      const pickup = delivery.method === 'pickup';
       const mails = watchMail();
 
-      const held = await setStatus(
-        admin,
-        orderId,
-        'shipped',
-        delivery.method === 'pickup' ? {} : { shipments: [{ carrier: 'DHL', cost: 5 }] },
-      );
+      const held = pickup
+        ? await setStatus(admin, orderId, 'shipped')
+        : await send(admin, orderId, [{ carrier: 'DHL', cost: 5 }]);
 
       expect(held.statusCode).toBe(409);
       expect(held.json()).toMatchObject({
@@ -1010,7 +929,7 @@ describe('PATCH /api/orders/:orderId/status: an order something holds', () => {
       expectNoMailTried(mails);
 
       await releaseReview(orderId, reviewId);
-      const sent = await setStatus(admin, orderId, 'shipped');
+      const sent = pickup ? await setStatus(admin, orderId, 'shipped') : await send(admin, orderId);
 
       expect(sent.statusCode).toBe(200);
       expect(sent.json()).toMatchObject({ status: 'shipped' });
@@ -1023,7 +942,7 @@ describe('PATCH /api/orders/:orderId/status: an order something holds', () => {
     await holdForReview(orderId);
     await holdForReview(orderId);
 
-    const res = await setStatus(admin, orderId, 'shipped');
+    const res = await send(admin, orderId);
 
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({
@@ -1037,7 +956,7 @@ describe('PATCH /api/orders/:orderId/status: an order something holds', () => {
     const orderId = await shippedOrder();
     await warnOfFraud(orderId);
 
-    const res = await setStatus(admin, orderId, 'delivered');
+    const res = await deliver(orderId);
 
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ status: 'delivered' });
@@ -1077,12 +996,10 @@ describe('PATCH /api/orders/:orderId/status: an order something holds', () => {
   });
 });
 
-describe('PATCH /api/orders/:orderId/status: two requests at once', () => {
-  // both pages saw the order paid and both requests read it paid: the update of the one that comes
-  // second waits for the row and finds it shipped
-  it('ships an order once, with one send and one mail; the other is told the status now', async () => {
+describe('two requests at once', () => {
+  // both requests read the order paid: the second waits for the row and finds it shipped
+  it('sends an order once, with one send and one mail; the other is told the status now', async () => {
     const orderId = await paidOrder();
-    const from = await seenStatusOf(orderId);
     const mails = watchMail();
 
     const [first, second] = await whileLocked(
@@ -1091,8 +1008,8 @@ describe('PATCH /api/orders/:orderId/status: two requests at once', () => {
       },
       () =>
         Promise.all([
-          setStatus(admin, orderId, 'shipped', { from, shipments: [{ carrier: 'DHL' }] }),
-          setStatus(root, orderId, 'shipped', { from, shipments: [{ carrier: 'UPS' }] }),
+          send(admin, orderId, [{ carrier: 'DHL' }]),
+          send(root, orderId, [{ carrier: 'UPS' }]),
         ]),
       { waiters: 2 },
     );
@@ -1100,8 +1017,8 @@ describe('PATCH /api/orders/:orderId/status: two requests at once', () => {
     expect([first.statusCode, second.statusCode].sort()).toEqual([200, 409]);
     const refused = [first, second].find((res) => res.statusCode === 409)!;
     expect(refused.json()).toMatchObject({
-      errorCode: 'ORDER_STATUS_CHANGED',
-      details: { orderId, status: 'shipped' },
+      errorCode: 'ORDER_STATUS_NOT_ALLOWED',
+      details: { status: 'shipped' },
     });
     expect(await shipmentsOf(orderId)).toHaveLength(1);
     expect(mails).toHaveLength(1);
@@ -1111,21 +1028,17 @@ describe('PATCH /api/orders/:orderId/status: two requests at once', () => {
 
 // the body names the status the page saw: a page out of date changes nothing and is told the
 // status now, before any other refusal of the step (notes: two admins, a page loaded before the
-// order was delivered)
+// pickup was collected)
 describe('PATCH /api/orders/:orderId/status: the status the page saw', () => {
-  // the page was loaded while the order was paid; meanwhile it was shipped and delivered
-  it('does not take a delivered order back to shipped from a page that saw it paid', async () => {
-    const orderId = await shippedOrder({ carrier: 'DHL' });
+  // the page was loaded while the pickup was paid; meanwhile it was made ready and collected
+  it('does not take a collected pickup back to ready from a page that saw it paid', async () => {
+    const orderId = await shippedOrder({}, undefined, pickupBody);
     expect((await setStatus(admin, orderId, 'delivered')).statusCode).toBe(200);
     const before = await orderRowOf(orderId);
-    const sends = await shipmentsOf(orderId);
     const lines = await statusLinesOf(orderId);
     const mails = watchMail();
 
-    const res = await setStatus(admin, orderId, 'shipped', {
-      from: 'paid',
-      shipments: [{ carrier: 'UPS', trackingNumber: 'LATE-1' }],
-    });
+    const res = await setStatus(admin, orderId, 'shipped', { from: 'paid' });
 
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({
@@ -1136,25 +1049,18 @@ describe('PATCH /api/orders/:orderId/status: the status the page saw', () => {
       status: 'delivered',
       deliveredAt: before.deliveredAt,
     });
-    expect(await shipmentsOf(orderId)).toEqual(sends);
     expect(await statusLinesOf(orderId)).toEqual(lines);
     expectNoMailTried(mails);
   });
 
-  // the other admin shipped it first: the second page still shows it paid
-  it('refuses the second admin whose page saw the order before the first one shipped it', async () => {
-    const orderId = await paidOrder();
+  // the other admin made it ready first: the second page still shows it paid
+  it('refuses the second admin whose page saw the pickup before the first one made it ready', async () => {
+    const orderId = await paidOrder(undefined, pickupBody);
     const seen = await seenStatusOf(orderId);
     const mails = watchMail();
 
-    const first = await setStatus(admin, orderId, 'shipped', {
-      from: seen,
-      shipments: [{ carrier: 'DHL' }],
-    });
-    const second = await setStatus(root, orderId, 'shipped', {
-      from: seen,
-      shipments: [{ carrier: 'UPS' }],
-    });
+    const first = await setStatus(admin, orderId, 'shipped', { from: seen });
+    const second = await setStatus(root, orderId, 'shipped', { from: seen });
 
     expect(first.statusCode).toBe(200);
     expect(second.statusCode).toBe(409);
@@ -1162,7 +1068,6 @@ describe('PATCH /api/orders/:orderId/status: the status the page saw', () => {
       errorCode: 'ORDER_STATUS_CHANGED',
       details: { orderId, status: 'shipped' },
     });
-    expect((await shipmentsOf(orderId)).map(({ carrier }) => carrier)).toEqual(['DHL']);
     expect(mails).toHaveLength(1);
     expect(await statusLinesOf(orderId)).toEqual([expect.objectContaining({ actorId: admin.id })]);
   });
@@ -1170,11 +1075,11 @@ describe('PATCH /api/orders/:orderId/status: the status the page saw', () => {
   // the old page is told the status first, whatever else the step would be refused for
   it.each([
     ['a step over (paid to delivered)', 'delivered', 'shipped', false],
-    ['an order something holds', 'shipped', 'delivered', true],
+    ['a pickup something holds', 'shipped', 'delivered', true],
   ] as const)(
     'answers ORDER_STATUS_CHANGED before the refusal of %s',
     async (_case, status, from, held) => {
-      const orderId = await paidOrder();
+      const orderId = await paidOrder(undefined, pickupBody);
       if (held) await holdForReview(orderId);
       const lines = await statusLinesOf(orderId);
       const mails = watchMail();
@@ -1187,7 +1092,6 @@ describe('PATCH /api/orders/:orderId/status: the status the page saw', () => {
         details: { orderId, status: 'paid' },
       });
       expect((await orderRowOf(orderId)).status).toBe('paid');
-      expect(await shipmentsOf(orderId)).toEqual([]);
       expect(await statusLinesOf(orderId)).toEqual(lines);
       expectNoMailTried(mails);
     },
@@ -1197,7 +1101,7 @@ describe('PATCH /api/orders/:orderId/status: the status the page saw', () => {
     ['without the status the page saw', { status: 'shipped' }],
     ['with a status the page saw that no order has', { status: 'shipped', from: 'sent' }],
   ])('refuses a step %s', async (_case, payload) => {
-    const orderId = await paidOrder();
+    const orderId = await paidOrder(undefined, pickupBody);
 
     const res = await app.inject({
       method: 'PATCH',
@@ -1216,7 +1120,7 @@ describe('PATCH /api/orders/:orderId/status: the status the page saw', () => {
 describe('an order shipped without the route', () => {
   it('shows its send to the buyer', async () => {
     const owner = await newUser();
-    const orderId = await placeOrder(app, csrf, owner, await newProduct(), 'shipped');
+    const orderId = await placeOrder(app, csrf, owner, await newProduct(), 'paid');
     await addShipment(orderId, { carrier: 'DPD', trackingNumber: 'Z9' });
 
     const res = await app.inject({

@@ -18,12 +18,17 @@ const PAY_ORDER_RESULTS = [
   'AMOUNT_MISMATCH',
   'ITEMS_CHANGED',
   'OUT_OF_STOCK',
+  // another delivery of the event recorded the payment as late at the same moment: it goes back
+  'PAYMENT_LATE',
 ] as const;
 
 type PayOrderResult = (typeof PAY_ORDER_RESULTS)[number];
 
 // answers that mean the order cannot take the money, so it must be returned
-type PayOrderRefundReason = Exclude<PayOrderResult, 'PAID' | 'ALREADY_PAID_SAME_PAYMENT'>;
+type PayOrderRefundReason = Exclude<
+  PayOrderResult,
+  'PAID' | 'ALREADY_PAID_SAME_PAYMENT' | 'PAYMENT_LATE'
+>;
 
 type PayOrderArgs = {
   // who took the money and the id of the payment there

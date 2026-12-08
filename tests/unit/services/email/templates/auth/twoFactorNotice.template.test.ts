@@ -17,7 +17,7 @@ describe('buildTwoFactorNoticeTemplate', () => {
 
     expect(subject).toBe('Cartlify — The second step of your login was reset');
     for (const body of [text, html]) {
-      expect(body).toContain('2026-11-25 09:05 UTC');
+      expect(body).toContain('25 November 2026 at 10:05 (Europe/Madrid)');
       expect(body).toContain('At your next login you set up the app again');
     }
   });
@@ -32,7 +32,7 @@ describe('buildTwoFactorNoticeTemplate', () => {
 
     expect(subject).toBe('Cartlify — A recovery code was used to log in');
     for (const body of [text, html]) {
-      expect(body).toContain('2026-11-25 09:05 UTC');
+      expect(body).toContain('25 November 2026 at 10:05 (Europe/Madrid)');
       expect(body).toContain('Recovery codes left: 7');
     }
   });
@@ -86,7 +86,7 @@ describe('buildTwoFactorNoticeTemplate: the setup and a new app', () => {
 
     expect(subject).toBe('Cartlify — The second step of your login is on');
     for (const body of [text, html]) {
-      expect(body).toContain('2026-11-25 09:05 UTC');
+      expect(body).toContain('25 November 2026 at 10:05 (Europe/Madrid)');
       expect(body).toContain('a login asks for its code or for one of the recovery codes');
       expect(body).toContain('If this was not you, tell root at once');
     }
@@ -102,7 +102,7 @@ describe('buildTwoFactorNoticeTemplate: the setup and a new app', () => {
 
     expect(subject).toBe('Cartlify — Your authenticator app was replaced');
     for (const body of [text, html]) {
-      expect(body).toContain('2026-11-25 09:05 UTC');
+      expect(body).toContain('25 November 2026 at 10:05 (Europe/Madrid)');
       expect(body).toContain('The old app no longer works');
       expect(body).toContain('If this was not you, tell root at once');
     }

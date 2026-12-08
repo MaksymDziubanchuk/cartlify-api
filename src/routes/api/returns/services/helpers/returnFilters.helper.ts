@@ -91,6 +91,9 @@ export type ReturnFilters = {
   // what is due, or the way back beside the money the other statements of the order owe, does not
   // fit in what is left of the payment (return_money_left, db/05)
   moneyShort?: boolean | undefined;
+  // the money of a row whose goods are on the shelf waits for root or an admin with the right of the
+  // money: an admin without it put them there (return_items."moneyAwaitsManager", db/05)
+  moneyAwaitsManager?: boolean | undefined;
 };
 
 const DAY = 86_400_000;
@@ -286,6 +289,16 @@ export function returnConditions(filters: ReturnFilters, alias: string, now: num
   )`;
   if (filters.moneyHeld === true) where.push(held);
   if (filters.moneyHeld === false) where.push(Prisma.sql`not ${held}`);
+
+  // the same rows the worker leaves to a person (statementsByThemselves.helper.ts)
+  const awaits = someRow(
+    a,
+    Prisma.sql`i."moneyAwaitsManager"
+      and i.goods = 'to_stock'::cartlify."ReturnGoods"
+      and i.money in ('not_refunded'::cartlify."ReturnMoney", 'failed'::cartlify."ReturnMoney")`,
+  );
+  if (filters.moneyAwaitsManager === true) where.push(awaits);
+  if (filters.moneyAwaitsManager === false) where.push(Prisma.sql`not ${awaits}`);
 
   // a transfer of what is due would ask the provider for more than is left of the payment, or the
   // way back does not fit in it beside the money the other statements of the order still owe: it

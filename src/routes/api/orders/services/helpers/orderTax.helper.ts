@@ -9,16 +9,16 @@ import { currentPrice } from '@helpers/productSale.js';
 import { shopCurrency } from '@providers/payments/index.js';
 import {
   TAX_PARCEL_LIMIT,
+  TAX_RATE_MISSING,
   TAX_SALES_STOPPED,
   taxProvider,
   type TaxLineInput,
   type TaxQuote,
 } from '@providers/tax/index.js';
 import { AppError, BadRequestError, ConflictError } from '@utils/errors.js';
-import {
-  noteParcelRefusal,
-  noteSalesStopped,
-} from '../../../admin/services/helpers/taxAlerts.helper.js';
+import { tx } from '@db/client.js';
+import { setAdminContext } from '@db/dbContext.service.js';
+import { noteParcelRefusal } from '../../../admin/services/helpers/taxAlerts.helper.js';
 
 // The tax of a cart for a method of the delivery (docs/taxes.md): the lines as the tax reads them,
 // the country the sale is taxed in, the quote of the kind tax, what it refuses, and what the
@@ -127,6 +127,10 @@ export async function quoteOrder(
 export function refusalOf(quote: TaxQuote | null, total: number): AppError | null {
   if (quote?.refusal?.code === TAX_SALES_STOPPED) return new ConflictError(TAX_SALES_STOPPED);
 
+  if (quote?.refusal?.code === TAX_RATE_MISSING) {
+    return new ConflictError(TAX_RATE_MISSING, { country: quote.refusal.country });
+  }
+
   if (quote?.refusal?.code === TAX_PARCEL_LIMIT) {
     return new ConflictError(TAX_PARCEL_LIMIT, {
       limit: quote.refusal.limit,
@@ -162,9 +166,12 @@ export function taxArgOf(quote: TaxQuote | null): Record<string, unknown> | null
   };
 }
 
-// what the alerts of the tax of root keep of a refusal of a confirmation (taxAlerts.helper.ts): the
-// sales a threshold stopped in its period, an order refused within the limit of a parcel of the
-// country on the day of the shop. Redis that cannot be asked changes nothing of the refusal
+// what the alerts of the tax of root keep of a refusal of a confirmation: the sales a threshold
+// stopped in its period, in the database (note_sales_stopped, in a transaction of its own: the one of
+// the confirmation is rolled back with the refusal), and an order refused within the limit of a parcel
+// of the country on the day of the shop, in Redis (taxAlerts.helper.ts). Neither changes the refusal:
+// a write that fails is logged by the caller and the refusal goes on; a write another one holds
+// waits a moment only (the buyer waits for the answer)
 export async function noteTaxRefusal(
   quote: TaxQuote | null,
   method: DeliveryMethodName,
@@ -175,8 +182,16 @@ export async function noteTaxRefusal(
   const now = new Date();
   if (quote.refusal.code === TAX_SALES_STOPPED && quote.threshold) {
     const record = shopCountry(destination);
-    const period = record?.threshold ? thresholdCycleOf(record.threshold, now).from : null;
-    await noteSalesStopped(quote.threshold.key, period, now);
+    // a year has its start; the last 12 months have no period of their own
+    const period =
+      record?.threshold && record.threshold.period !== 'rolling_12'
+        ? thresholdCycleOf(record.threshold, now).from.toISOString().slice(0, 23)
+        : null;
+    await tx(async (db) => {
+      await setAdminContext(db);
+      await db.$executeRawUnsafe(`SET LOCAL lock_timeout = '1500ms'`);
+      await db.$executeRaw`select cartlify.note_sales_stopped(${destination}::text, ${period}::timestamp)`;
+    });
   } else if (quote.refusal.code === TAX_PARCEL_LIMIT) {
     await noteParcelRefusal(destination, shopToday(now.getTime()));
   }

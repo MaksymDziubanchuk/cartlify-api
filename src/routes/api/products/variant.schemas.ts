@@ -555,7 +555,7 @@ const deleteVariantRouterSchema = {
     200: {
       description: 'The variant is out of sale.',
       $ref: 'deleteVariantResponseSchema#',
-      examples: [{ id: 31, deletedAt: '2026-01-03T10:00:00.000Z' }],
+      examples: [{ id: 31, deletedAt: '2026-01-03T10:00:00.000Z', waitingOrderIds: [512] }],
     },
     400: { description: 'Invalid product id or variant id.', $ref: 'errorResponseSchema#' },
     401: { description: 'Authentication is required.', $ref: 'errorResponseSchema#' },

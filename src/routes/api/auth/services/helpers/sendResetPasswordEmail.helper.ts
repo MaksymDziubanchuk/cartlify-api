@@ -35,6 +35,7 @@ export async function sendResetPasswordEmail(args: SendResetPasswordEmailArgs): 
 
   try {
     await sendEmail({
+      mail: 'resetPassword',
       to: args.to,
       subject,
       text,

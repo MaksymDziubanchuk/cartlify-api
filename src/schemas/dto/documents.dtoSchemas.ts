@@ -118,7 +118,11 @@ const documentsListResponseSchema = {
   additionalProperties: false,
   properties: {
     items: { type: 'array', items: { $ref: 'documentsDetailResponseSchema#' } },
-    total: { type: 'integer', description: 'How many documents match, whatever the page.' },
+    total: {
+      'x-money': 'none',
+      type: 'integer',
+      description: 'How many documents match, whatever the page.',
+    },
     limit: { type: 'integer' },
     nextCursor: { type: ['string', 'null'] },
   },

@@ -1,7 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 
 import {
-  HIDDEN_ID,
   HIDDEN_TEXT,
   hiddenAccount,
   hiddenChanges,
@@ -44,13 +43,13 @@ describe('rootHidden', () => {
     ]);
   });
 
-  it('gives the account of root the id 0, its texts hidden and its role', () => {
-    expect(hiddenAccount('Root', 'root@example.com')).toEqual({
-      id: HIDDEN_ID,
+  it('gives the account of root its id and its role, its texts hidden', () => {
+    expect(hiddenAccount(3, 'Root', 'root@example.com')).toEqual({
+      id: 3,
       name: 'hidden',
       email: 'hidden',
       role: 'ROOT',
     });
-    expect(hiddenAccount(null, null)).toEqual({ id: 0, name: null, email: null, role: 'ROOT' });
+    expect(hiddenAccount(3, null, null)).toEqual({ id: 3, name: null, email: null, role: 'ROOT' });
   });
 });

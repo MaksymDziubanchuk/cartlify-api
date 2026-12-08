@@ -117,40 +117,42 @@ export const sendGridProvider: MailProvider = {
     },
 
     description:
-      'SendGrid posts the events of the mails it sent with the key of the newsletters (Settings, Mail ' +
-      'Settings, Event Webhook of that account; the events to tick are Dropped, Bounced and Spam ' +
-      'Reports), from its own servers, as a JSON list. The request is signed (Signed Event Webhook, ' +
-      'ECDSA over P-256 with SHA-256): `X-Twilio-Email-Event-Webhook-Signature` is the base64 of the ' +
-      'DER signature of the text of `X-Twilio-Email-Event-Webhook-Timestamp` (seconds since the ' +
-      'epoch) followed by the exact bytes of the body, checked with the Verification Key of the ' +
-      'webhook (`SENDGRID_NEWSLETTER_WEBHOOK_KEY`); a request dated more than a day and an hour back, ' +
-      'or minutes ahead, is refused as well. Its events in the words of the shop: `bounce` is a ' +
+      'SendGrid posts the events of the mails it sent with each of the two accounts, the newsletters ' +
+      'and the orders (Settings, Mail Settings, Event Webhook of each account; the events to tick are ' +
+      'Dropped, Bounced, Spam Reports and Delivered), from its own servers, as a JSON list. The ' +
+      'request is signed (Signed Event Webhook, ECDSA over P-256 with SHA-256): ' +
+      '`X-Twilio-Email-Event-Webhook-Signature` is the base64 of the DER signature of the text of ' +
+      '`X-Twilio-Email-Event-Webhook-Timestamp` (seconds since the epoch) followed by the exact ' +
+      'bytes of the body, checked with the Verification Key of the webhook of either account ' +
+      '(`SENDGRID_NEWSLETTER_WEBHOOK_KEY`, `SENDGRID_WEBHOOK_KEY`); a request dated more than a day ' +
+      'and an hour back, or minutes ahead, is refused as well. Its events in the words of the shop: `bounce` is a ' +
       'bounce, but one of the type `blocked` (the receiving server refused the mail for a reason ' +
       'that is not the address) is a drop; `dropped` is a drop, and its field `reason` says when the ' +
       'address is one SendGrid knows as bounced (`Bounced Address`) or as one that reported spam ' +
       '(`Spam Reporting Address`), read without regard to the case and the spaces around it; ' +
-      '`spamreport` is a complaint. Every other event (delivered, open, click, deferred, processed, ' +
-      'unsubscribe, group events) is left alone. The custom arguments of a mail come back on the ' +
+      '`spamreport` is a complaint; `delivered` is a delivery. Every other event (open, click, ' +
+      'deferred, processed, unsubscribe, group events) is left alone. The field `reason` of a ' +
+      'bounce or a drop is kept without the addresses in it, `timestamp` is the time of the event. The custom arguments of a mail come back on the ' +
       'same level as the fields of the event. SendGrid delivers each event at least once, and a ' +
       'batch again for a day after an error.',
 
+    // the webhook of either account (the newsletters, the orders) posts here: a request signed with
+    // the key of one of them holds. While the key of an account is not usable, a request no other
+    // key holds may be of that account: the server cannot tell, and answers that it cannot check
+    // (the provider delivers again once the key is in place)
     check({ headers, rawBody }) {
       const signature = headerOf(headers, SENDGRID_SIGNATURE_HEADER);
       const timestamp = headerOf(headers, SENDGRID_TIMESTAMP_HEADER);
       if (!signature || !timestamp) return { verdict: 'missing' };
 
-      const verdict = verifySendGridSignature({
-        publicKey: env.SENDGRID_NEWSLETTER_WEBHOOK_KEY,
-        signature,
-        timestamp,
-        rawBody,
-      });
+      const verdicts = [env.SENDGRID_NEWSLETTER_WEBHOOK_KEY, env.SENDGRID_WEBHOOK_KEY].map(
+        (publicKey) => verifySendGridSignature({ publicKey, signature, timestamp, rawBody }),
+      );
 
-      if (verdict === 'valid') return { verdict: 'valid' };
-      if (verdict === 'key_missing' || verdict === 'key_invalid') {
-        return { verdict: 'unavailable', reason: verdict };
-      }
-      return { verdict: 'invalid', reason: verdict };
+      if (verdicts.includes('valid')) return { verdict: 'valid' };
+      const unusable = verdicts.find((one) => one === 'key_missing' || one === 'key_invalid');
+      if (unusable) return { verdict: 'unavailable', reason: unusable };
+      return { verdict: 'invalid', reason: verdicts[0]! };
     },
 
     readEvents: readSendGridEvents,

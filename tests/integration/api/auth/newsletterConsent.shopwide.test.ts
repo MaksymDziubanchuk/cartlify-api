@@ -33,6 +33,8 @@ const RETENTION = {
   newsletterConsentDays: 3650,
   newsletterRecipientsDays: 365,
   taxDocumentsDays: 3650,
+  unverifiedAccountsDays: 30,
+  blockedEmailsDays: 1825,
 };
 
 let app: FastifyInstance;

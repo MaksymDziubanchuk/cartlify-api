@@ -82,7 +82,13 @@ const usersAdminProfileListsSchema = {
           enum: ['pending', 'unconfirmed', 'waiting', 'paid', 'shipped', 'delivered', 'cancelled'],
         },
         returnStatus: returnStatusField,
-        total: { type: 'number' },
+        total: {
+          type: ['number', 'null'],
+          'x-money': 'shop',
+          description:
+            'What the order costs; null for an admin without the right of the money (the totals of ' +
+            'the orders of a person are a sum over several orders: money of the shop).',
+        },
         createdAt: dateTime,
         updatedAt: dateTime,
       },
@@ -149,7 +155,9 @@ const usersAdminProfileListsSchema = {
   },
   accountLog: {
     type: 'array',
-    description: 'Logins of the user in the period.',
+    description:
+      'Logins of the user in the period; for an admin the list of root is always empty (when and ' +
+      'from where root logs in is not told, a period narrowed would tell it).',
     items: {
       type: 'object',
       additionalProperties: false,
@@ -171,7 +179,8 @@ const usersAdminProfileListsSchema = {
     description:
       'The versions of the terms and of the contract the user accepted in the period (orderId ' +
       'null) and the ones each order of the period was confirmed with, with the address and the ' +
-      'browser of the request; the text of a version: GET /api/legal/documents/:documentId.',
+      'browser of the request; the text of a version: GET /api/legal/documents/:documentId. For ' +
+      'an admin the list of root is always empty (a consent given at a login keeps its time).',
     items: {
       type: 'object',
       additionalProperties: false,
@@ -326,7 +335,11 @@ const usersGetByIdResponseSchema = {
         'for anyone else it is USER_NOT_FOUND.',
     },
 
-    email: { type: 'string', format: 'email', description: 'Admin or root only.' },
+    email: {
+      type: 'string',
+      description:
+        'Admin or root only; the word hidden for root to an admin, with its name and phone.',
+    },
     role: { type: 'string', enum: ['USER', 'ADMIN', 'ROOT'], description: 'Admin or root only.' },
     authProvider: {
       type: 'string',
@@ -336,6 +349,20 @@ const usersGetByIdResponseSchema = {
     isVerified: { type: 'boolean', description: 'Admin or root only.' },
     locale: { type: 'string', description: 'Admin or root only, when set.' },
     phone: { type: 'string', description: 'Admin or root only, when set.' },
+    blockedAt: {
+      type: ['string', 'null'],
+      format: 'date-time',
+      description: 'Admin or root only: when root blocked the account, null when it is not.',
+    },
+    blockReason: {
+      type: ['string', 'null'],
+      enum: ['payment_fraud', 'dispute_abuse', 'return_abuse', 'chat_abuse', 'terms_breach', null],
+      description: 'Admin or root only: the reason of the block, of the list.',
+    },
+    blockNote: {
+      type: ['string', 'null'],
+      description: 'Admin or root only: the note root wrote with the block.',
+    },
     openChatThreadId: {
       anyOf: [{ type: 'string', format: 'uuid' }, { type: 'null' }],
       description:
@@ -360,7 +387,7 @@ const usersGetByIdResponseSchema = {
         'Admin or root only: the statements of withdrawal and of return of the orders of the ' +
         'user, all and the open ones, and the request to the list that shows them.',
       properties: {
-        total: { type: 'integer' },
+        total: { 'x-money': 'none', type: 'integer' },
         open: { type: 'integer' },
         list: {
           type: 'object',
@@ -433,7 +460,8 @@ const usersListQuerySchema = {
       maxLength: 254,
       description:
         'A part of the email, in any case; spaces around it are cut, _ and % are the characters ' +
-        'themselves. A deleted account has the address deleted+<id>@<domain of the site>.',
+        'themselves. A deleted account has the address deleted+<id>@<domain of the site>. It finds ' +
+        'no root for an admin.',
     },
     role: {
       type: 'string',
@@ -478,7 +506,10 @@ const usersListItemSchema = {
   additionalProperties: false,
   properties: {
     id: { type: 'number' },
-    email: { type: 'string', format: 'email' },
+    email: {
+      type: 'string',
+      description: 'The email; the word hidden for root to an admin, with its name and picture.',
+    },
     name: nullableString,
     role: { type: 'string', enum: USERS_LIST_ROLES },
     authProvider: { type: 'string', enum: USERS_LIST_PROVIDERS },
@@ -525,7 +556,11 @@ const usersListResponseSchema = {
       anyOf: [{ type: 'string', minLength: 1, pattern: '^[A-Za-z0-9_-]+$' }, { type: 'null' }],
       description: 'The cursor of the next page, null on the last one.',
     },
-    total: { type: 'number', description: 'How many accounts the filters find, on all pages.' },
+    total: {
+      'x-money': 'none',
+      type: 'number',
+      description: 'How many accounts the filters find, on all pages.',
+    },
   },
   required: ['items', 'limit', 'nextCursor', 'total'],
 } as const;
@@ -634,6 +669,68 @@ const usersDeleteMeBodySchema = {
         'true deletes the account although it has orders waiting for payment, paid or shipped, ' +
         'a delivered one it may still withdraw from, or one with a statement open, after the ' +
         'user saw them in the ACCOUNT_HAS_OPEN_ORDERS answer.',
+    },
+    deleteReviews: {
+      type: 'boolean',
+      description:
+        'true deletes the reviews of the account with it, in the same step (the ratings of the ' +
+        'products are counted again); without it the reviews stay under the name Guest.',
+    },
+  },
+} as const;
+
+// PUT /api/users/:userId/block
+const usersBlockBodySchema = {
+  $id: 'usersBlockBodySchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    reason: {
+      type: 'string',
+      enum: ['payment_fraud', 'dispute_abuse', 'return_abuse', 'chat_abuse', 'terms_breach'],
+      description:
+        'payment_fraud: fraud with payments; dispute_abuse: abuse of payment disputes; ' +
+        'return_abuse: abuse of returns; chat_abuse: insults in the chat; terms_breach: a breach of ' +
+        'the terms of the shop.',
+    },
+    note: {
+      type: 'string',
+      maxLength: 500,
+      description: 'The words of root, mailed to the person with the reason.',
+    },
+  },
+  required: ['reason'],
+} as const;
+
+// POST /api/users/me/email
+const usersEmailChangeBodySchema = {
+  $id: 'usersEmailChangeBodySchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    newEmail: { type: 'string', format: 'email', maxLength: 254 },
+    code: {
+      type: 'string',
+      minLength: 6,
+      maxLength: 6,
+      description:
+        'The code of the app of the second step: an admin and root type it with every change, a ' +
+        'trusted browser too; a customer sends none.',
+    },
+  },
+  required: ['newEmail'],
+} as const;
+
+const usersDeleteByIdBodySchema = {
+  $id: 'usersDeleteByIdBodySchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    deleteReviews: {
+      type: 'boolean',
+      description:
+        'true deletes the reviews of the account with it, when the person asked root to, in the same step (the ratings of the ' +
+        'products are counted again); without it the reviews stay under the name Guest.',
     },
   },
 } as const;
@@ -822,7 +919,7 @@ const usersExportResponseSchema = {
       type: 'object',
       additionalProperties: true,
       description:
-        'id, email, name, locale, phone, avatarUrl, role, authProvider, isVerified, createdAt, updatedAt.',
+        'id, email, name, locale, phone, avatarUrl, role, authProvider, isVerified, createdAt, updatedAt, and the block of the account when root blocked it: blockedAt, blockReason (a reason of the list), blockNote (the words root wrote to the person); all three null for an account that is not blocked.',
     },
     orders: exportRows(
       'The orders with their status, total, dates, items (productId, variantId, name, quantity, prices: the name and the prices the order was confirmed with), the delivery (method, recipient, address, note, price), the sends (carrier, tracking number and link, dates) and the returns: the statements of withdrawal or return made on the order (id, extendsId, statedAt, source, basis, reason, description, contact name and email, ip and userAgent of a statement the person made while not emptied (none for one an admin made; for a form without a code only when the shop took it for the buyer: money went back for it or its email is the one of the account, never when root closed it as not of the buyer; the description of a statement an admin made is a note of the shop and is not given), proof: the parcel the person told of, closedAt, items: productId, variantId, name, quantity, money, amount, deliveryShare, shippingDeduction (the cost of the way back taken off), refundedAt, refusal: why the money was refused (the reason the goods were not accepted, the code root closed the row with, or not_arrived), outside: the way and the note of money sent outside the app). The money of a statement comes from the money journal; the way back given back is a line of it (part way_back). What became of the goods, what the shop paid to carry them back, the ids of the provider, the admins who acted and the notes of root on a lowered amount are not given.',
@@ -936,5 +1033,8 @@ export const usersDtoSchemas = [
   usersUpdateMeFormSchema,
   usersUpdateMeResponseSchema,
   usersDeleteMeBodySchema,
+  usersDeleteByIdBodySchema,
+  usersEmailChangeBodySchema,
+  usersBlockBodySchema,
   usersDeleteMeResponseSchema,
 ];

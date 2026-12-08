@@ -69,6 +69,55 @@
     "button": "Reset password",
     "leadTxt": "Reset your password for {{appName}}."
   },
+  "emailChange": {
+    "confirm": {
+      "title": "{{appName}} — Confirm your new email",
+      "preview": "Confirm {{newEmail}} as the email of your {{appName}} account.",
+      "subject": "{{appName}} — Confirm your new email",
+      "heading": "Confirm your new email",
+      "body": "You asked to use this address for your account. Open the link to confirm it: until then your account keeps the old one.",
+      "button": "Confirm the email",
+      "leadTxt": "You asked to use {{newEmail}} for your {{appName}} account. Open the link to confirm it: until then your account keeps the old one."
+    },
+    "changed": {
+      "title": "{{appName}} — The email of your account changed",
+      "preview": "The email of your {{appName}} account is now {{newEmail}}.",
+      "subject": "{{appName}} — The email of your account changed",
+      "heading": "The email of your account changed",
+      "body": "The email of your account is now {{newEmail}}, and every session of the account was closed. If this was not you, open the link: it brings your address back and closes every session.",
+      "button": "This was not me",
+      "leadTxt": "The email of your {{appName}} account is now {{newEmail}}, and every session of the account was closed. If this was not you, open the link: it brings your address back and closes every session."
+    }
+  },
+  "accountBlocked": {
+    "title": "{{appName}} — Your account is blocked",
+    "preview": "Your {{appName}} account is blocked.",
+    "subject": "{{appName}} — Your account is blocked",
+    "heading": "Your account is blocked",
+    "body": "Your {{appName}} account is blocked: you cannot log in or place new orders.",
+    "reasonLine": "Reason: {{reason}}.",
+    "rest": "Your orders, returns and refunds already open go on to their end. If you think this is a mistake, write to us.",
+    "reasons": {
+      "payment_fraud": "fraud with payments",
+      "dispute_abuse": "abuse of payment disputes",
+      "return_abuse": "abuse of returns",
+      "chat_abuse": "insults in the chat",
+      "terms_breach": "a breach of the terms of the shop"
+    }
+  },
+  "alertMail": {
+    "title": "{{appName}} — Alerts",
+    "preview": "New cases wait in the alerts of {{appName}}.",
+    "subjectNow": "{{appName}} — New alerts",
+    "subjectDigest": "{{appName}} — Alerts digest",
+    "headingNow": "New alerts",
+    "headingDigest": "Alerts digest",
+    "body": "New cases wait in these kinds of your alerts:",
+    "line": "{{kind}}: {{count}}",
+    "lineNew": "{{kind}}: {{count}}, {{fresh}} new",
+    "open": "Open the alerts",
+    "settings": "You get these mails by the settings of your alerts; you can change them on the same page."
+  },
   "passwordChanged": {
     "title": "{{appName}} — Password changed",
     "preview": "The password of your {{appName}} account was changed.",
@@ -112,6 +161,9 @@
     "pickupReadyHeading": "Ready for pickup",
     "pickupReadyBody": "Your order #{{orderId}} is ready. You can collect it at the shop.",
     "pickupAtLabel": "Pick up at",
+    "pickupReminderSubject": "{{appName}} — Order #{{orderId}} waits for you at the shop",
+    "pickupReminderHeading": "Your order waits for you",
+    "pickupReminderBody": "Your order #{{orderId}} is still waiting for you at the shop. If it is not collected within {{days}} days, we will take it as a refusal and send all your money back.",
     "shipmentChangedSubject": "{{appName}} — The shipping details of order #{{orderId}} changed",
     "shipmentChangedHeading": "Shipping details changed",
     "shipmentChangedBody": "The shipping details of your order #{{orderId}} were updated. Please use these from now on.",
@@ -287,8 +339,8 @@
     "outsideNoDate": "We sent you {{amount}} by {{way}}.",
     "noMoney": "No money is returned for this statement.",
     "withheldLine": "We kept {{amount}} of the price for the value the goods lost: {{names}}.",
-    "returnedToYouHeader": "Returned to you",
-    "notReturnedHeader": "Not returned",
+    "returnedToYouHeader": "Money returned for",
+    "notReturnedHeader": "No money returned for",
     "goodsNotArrived": "the goods did not arrive"
   },
   "closeReasons": {

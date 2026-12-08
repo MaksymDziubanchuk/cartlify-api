@@ -228,7 +228,8 @@ describe('PATCH /api/categories/:categoryId and the rule', () => {
     expect(res.json().affectedProducts).toBe(1);
   });
 
-  it('moves the products of a branch under the rule of the new parent, and says no count: the rule was not sent', async () => {
+  // a move changes the rule the products inherit as much as a rule sent: the admin is told how many
+  it('moves the products of a branch under the rule of the new parent, and counts them', async () => {
     const ruled = await createCategory({ withdrawal: 'sealed_hygiene' });
     const plain = await createCategory();
     const moved = await createCategory({ parentId: plain.id });
@@ -237,12 +238,37 @@ describe('PATCH /api/categories/:categoryId and the rule', () => {
     const res = await send('PATCH', `/api/categories/${moved.id}`, { parentId: ruled.id });
 
     expect(res.statusCode).toBe(200);
-    expect(res.json()).not.toHaveProperty('affectedProducts');
+    expect(res.json().affectedProducts).toBe(1);
     expect(await ruleOfProduct(product.id)).toMatchObject({
       rule: 'sealed_hygiene',
       source: 'category',
       categoryId: ruled.id,
     });
+    // the admin log tells it too: the move took a rule to one product
+    expect((await lines(moved.id, 'category.update'))[0]?.meta).toEqual(
+      expect.arrayContaining([{ field: 'affectedProducts', old: null, new: 1 }]),
+    );
+  });
+
+  // the children of a deleted category go to its parent: its rule is no longer above their products
+  it('counts the products whose rule a deleted category took with it', async () => {
+    const top = await createCategory();
+    const ruled = await createCategory({ parentId: top.id, withdrawal: 'perishable' });
+    const child = await createCategory({ parentId: ruled.id });
+    const product = await newProduct({ categoryId: child.id });
+
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/api/categories/${ruled.id}`,
+      headers: withCsrf(csrf, accessCookie(admin)),
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().affectedProducts).toBe(1);
+    expect(await ruleOfProduct(product.id)).toMatchObject({ rule: 'allowed' });
+    expect((await lines(ruled.id, 'category.delete'))[0]?.meta).toEqual(
+      expect.arrayContaining([{ field: 'affectedProducts', old: null, new: 1 }]),
+    );
   });
 
   it('leaves the count out of an answer that does not touch the rule', async () => {

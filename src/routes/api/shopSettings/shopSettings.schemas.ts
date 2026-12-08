@@ -96,7 +96,9 @@ const WRITE_REFUSALS =
   'seller email that is not an address). The rules between settings, checked on the values the ' +
   'write would leave: `DELIVERY_PROVIDER_NOT_CONFIGURED`: the method carrier on while the ' +
   'server has no key of the delivery provider. `DELIVERY_SENDER_REQUIRED`: the method carrier ' +
-  'on without deliverySender. `DELIVERY_ZONE_COUNTRY_REPEATED`: a country in two zones ' +
+  'on without deliverySender. `DELIVERY_REGION_NOT_SERVED`: deliverySender in a territory of ' +
+  'another tax and other customs within the code of its country (docs/delivery.md). ' +
+  '`DELIVERY_ZONE_COUNTRY_REPEATED`: a country in two zones ' +
   '(`details.countries`). ' +
   '`DELIVERY_ZONE_NAME_REPEATED`: two zones of one name (`details.names`). ' +
   '`PICKUP_DETAILS_REQUIRED`: the pickup method on with a blank ' +
@@ -133,7 +135,9 @@ const WRITE_REFUSALS =
   'provider makes receipts and invoiceMode is not every_order (a receipt registers an invoice). ' +
   '`RECEIPT_MOMENT_FIXED`: receiptMoment other than the one the law of the provider fixes ' +
   '(`details.moment`). `RECEIPT_SELLER_COUNTRY_NOT_SUPPORTED`: sellerCountry not one the ' +
-  'provider serves (`details.supported`).';
+  'provider serves (`details.supported`). `RECEIPT_MAX_ORDER_TOTAL_REQUIRED`: the receipt of the ' +
+  'provider is a simplified invoice up to `details.limit` (fiskaly: 3000, Spain) and maxOrderTotal ' +
+  'is none or larger.';
 
 // what turning a language off does, in the description of both writes
 const LOCALES_OFF_TEXT =

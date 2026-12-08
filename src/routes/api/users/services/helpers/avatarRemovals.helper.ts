@@ -67,6 +67,7 @@ export async function sendAvatarRemovedEmail(
     });
 
     await sendEmail({
+      mail: 'avatarRemoved',
       to: args.to,
       subject,
       text,

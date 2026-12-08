@@ -121,14 +121,16 @@ describe('POST /api/auth/password/forgot', () => {
     expect(mails).toHaveLength(0);
   });
 
-  it('mails nothing for an account that signs in through oauth', async () => {
+  // decision 16 of the check of the logic: an account of a provider sets its first password by the
+  // link sent to its address
+  it('mails the link to an account that signs in through oauth too', async () => {
     const user = await newUser({ authProvider: 'GITHUB', providerSub: `github-${Date.now()}` });
     const mails = watchMail();
 
     const res = await forgot(user.email);
 
     expect(res.json()).toEqual({ message: GENERIC_FORGOT });
-    expect(mails).toHaveLength(0);
+    expect(mails).toHaveLength(1);
   });
 
   // anyone can ask for a link for any email: until the password really changes,
@@ -180,22 +182,21 @@ describe('POST /api/auth/password/reset', () => {
 
   // a link mailed while the account was local, and a provider took the account over since: it has
   // no password, the link would give it one
-  it('refuses the link of an account that signs in with a provider and changes nothing', async () => {
+  it('sets the first password of an account that signs in with a provider, which keeps its provider', async () => {
     const user = await newUser({ authProvider: 'GITHUB', providerSub: `github-${Date.now()}` });
     const token = await createResetToken(user.id);
 
     const res = await reset(token, 'new-password-7');
 
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ errorCode: 'RESET_TOKEN_INVALID_OR_EXPIRED' });
-    expect(
-      await asAdmin((tx) =>
-        tx.user.findUniqueOrThrow({
-          where: { id: user.id },
-          select: { passwordHash: true, authProvider: true },
-        }),
-      ),
-    ).toEqual({ passwordHash: null, authProvider: 'GITHUB' });
+    expect(res.statusCode).toBe(200);
+    const row = await asAdmin((tx) =>
+      tx.user.findUniqueOrThrow({
+        where: { id: user.id },
+        select: { passwordHash: true, authProvider: true },
+      }),
+    );
+    expect(row.passwordHash).not.toBeNull();
+    expect(row.authProvider).toBe('GITHUB');
   });
 
   it('sets the new password with a reset link', async () => {

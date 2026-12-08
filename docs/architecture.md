@@ -90,7 +90,8 @@ Cartlify/
 │   │   ├── reviews/
 │   │   ├── admin/
 │   │   ├── root/
-│   │   ├── newsletters/        # the subscription, the pages behind the mail links, campaigns, subscribers, the blocklist, the webhook of the mail provider
+│   │   ├── newsletters/        # the subscription, the pages behind the mail links, campaigns, subscribers, the blocklist
+│   │   ├── mail/               # the webhook of the mail provider: the events of the mails of the newsletters and of the buyers
 │   │   ├── shopSettings/       # the data of the shop root changes without a deploy (public, admin and root routes)
 │   │   ├── system/             # health, readiness
 │   │   ├── chat/

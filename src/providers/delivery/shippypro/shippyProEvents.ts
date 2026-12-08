@@ -3,9 +3,10 @@ import type { DeliveryEvent, DeliveryEventKind } from '../types.js';
 // The events of the webhook of ShippyPro in our words. It posts one event a request:
 // ORDER_SHIPPED - the label was made; ORDER_ERROR - it was not; TRACKING_UPDATE - what the carrier
 // reported, with a code of a closed list the same for every carrier (code 0-6, extendedCode with
-// four digits). Only what the shop acts on is kept: the carrier has the parcel, it was delivered,
-// it goes back, it is back, it is lost. Every other code (data received, the exceptions of the
-// 5xxx that are none of these) is dropped; a code it could not map (9999) is read by its code
+// four digits). What the shop acts on is kept: the carrier has the parcel, it was delivered, it
+// goes back, it is back, it is lost, and an exception of the 5xxx that is none of these (held at
+// the customs, damaged, a wrong address) is a problem the admin is told of with its code. The data
+// received (1xxx, code 0 and 1) is dropped; a code it could not map (9999) is read by its code
 
 // extendedCode: 2000-4999 the carrier has the parcel (picked up, on the way, at the courier, at a
 // point, a failed attempt); 6000 delivered, 6900 marked delivered by hand; 5630 returning to the
@@ -16,13 +17,15 @@ function kindOfExtended(code: number): DeliveryEventKind | null {
   if (code === 5630) return 'returning';
   if (code === 5640) return 'returned';
   if (code === 5330 || code === 5340) return 'lost';
+  if (code >= 5000 && code <= 5999) return 'problem';
   return null;
 }
 
 // code, when the event has no extendedCode: 2 on the way, 3 at the courier, 4 a failed attempt,
-// 6 delivered
+// 5 an exception (a problem: it does not tell which), 6 delivered
 function kindOfCode(code: number): DeliveryEventKind | null {
   if (code === 2 || code === 3 || code === 4) return 'collected';
+  if (code === 5) return 'problem';
   if (code === 6) return 'delivered';
   return null;
 }
@@ -59,6 +62,7 @@ export function readShippyProEvents(body: unknown, received = new Date()): Deliv
 
   let kind: DeliveryEventKind | null;
   let at = received;
+  let carrierCode: string | null = null;
 
   switch (name) {
     case 'ORDER_SHIPPED':
@@ -78,6 +82,12 @@ export function readShippyProEvents(body: unknown, received = new Date()): Deliv
             ? kindOfCode(code)
             : null;
       at = dateOf(event.date, received);
+      carrierCode =
+        extended !== null && extended !== 9999
+          ? String(extended)
+          : code !== null
+            ? String(code)
+            : null;
       break;
     }
     default:
@@ -95,6 +105,7 @@ export function readShippyProEvents(body: unknown, received = new Date()): Deliv
       trackingNumber: text(event.TrackingNumber) ?? text(event.tracking),
       // its list of codes does not tell a refusal of the recipient from a parcel nobody collected
       refused: false,
+      code: carrierCode,
     },
   ];
 }

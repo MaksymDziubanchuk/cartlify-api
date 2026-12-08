@@ -81,10 +81,7 @@ async function sentOrder(units: number) {
   const { orderId, paymentId } = await placePaidOrderOf(app, csrf, buyer, [
     { item: product, quantity: units },
   ]);
-  expect(
-    (await j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' }))
-      .statusCode,
-  ).toBe(200);
+  expect((await j.post(admin, `/api/orders/${orderId}/shipments`)).statusCode).toBe(200);
   return { buyer, product, orderId, paymentId };
 }
 

@@ -262,6 +262,9 @@ describe('GET /api/users/:userId for an admin', () => {
         isVerified: true,
         locale: 'uk',
         phone: '+380501234567',
+        blockedAt: null,
+        blockReason: null,
+        blockNote: null,
         openChatThreadId: null,
         avatarRemovals: 0,
         avatarRemovalsLimit: 2,
@@ -292,6 +295,9 @@ describe('GET /api/users/:userId for an admin', () => {
       role: 'USER',
       authProvider: 'GITHUB',
       isVerified: false,
+      blockedAt: null,
+      blockReason: null,
+      blockNote: null,
       openChatThreadId: null,
       avatarRemovals: 0,
       avatarRemovalsLimit: 2,
@@ -399,6 +405,26 @@ describe('GET /api/users/:userId for an admin', () => {
     expect(res.json()).toMatchObject({ openChatThreadId: null });
   });
 
+  // the totals of the orders of a person are a sum over several orders: money of the shop (CLAUDE.md,
+  // the right of the money)
+  it('gives an admin without the right of the money the orders of a person without their totals', async () => {
+    const target = await newUser();
+    const product = await createProduct({ price: 10 });
+    await placeOrder(app, csrf, target, product, 'cart');
+    const ordersOf = async (viewer: Awaited<ReturnType<typeof newUser>>) =>
+      (await profileOf(target.id, accessCookie(viewer), { include: 'orders' })).json().orders;
+
+    expect(await ordersOf(await newUser({ role: 'ADMIN', money: false }))).toEqual([
+      expect.objectContaining({ total: null }),
+    ]);
+    expect(await ordersOf(await newUser({ role: 'ADMIN' }))).toEqual([
+      expect.objectContaining({ total: 10 }),
+    ]);
+    expect(await ordersOf(await newUser({ role: 'ROOT' }))).toEqual([
+      expect.objectContaining({ total: 10 }),
+    ]);
+  });
+
   it('gives the lists the checkboxes ask for, newest first, of the last 30 days', async () => {
     const target = await newUser();
     const product = await createProduct({ price: 10 });
@@ -471,6 +497,58 @@ describe('GET /api/users/:userId for an admin', () => {
     expect(Date.parse(body.accountLog[0].createdAt)).toBeGreaterThan(
       Date.parse(body.accountLog[1].createdAt),
     );
+  });
+
+  // an admin does not see who root is, from where, with what or when (docs/features.md): the account
+  // log of root is no list of an admin, a period narrowed around a line would tell when root logged in
+  it('gives an admin no login of root, of any period, and root all of them', async () => {
+    const target = await newUser({ role: 'ROOT' });
+    await createAccountLog(target, daysAgo(1), {
+      role: 'ROOT',
+      ipAddress: '203.0.113.7',
+      userAgent: 'Firefox',
+    });
+
+    const admin = accessCookie(await newUser({ role: 'ADMIN' }));
+    const ofAdmin = await profileOf(target.id, admin, { include: 'accountLog,consents' });
+    const narrowed = await profileOf(target.id, admin, {
+      include: 'accountLog',
+      from: daysAgo(2).toISOString(),
+      to: new Date().toISOString(),
+    });
+    const ofRoot = await profileOf(target.id, accessCookie(await newUser({ role: 'ROOT' })), {
+      include: 'accountLog',
+    });
+
+    expect(ofAdmin.statusCode).toBe(200);
+    expect(ofAdmin.json().accountLog).toEqual([]);
+    expect(narrowed.statusCode).toBe(200);
+    expect(narrowed.json().accountLog).toEqual([]);
+    expect(ofRoot.json().accountLog).toEqual([
+      expect.objectContaining({
+        ipAddress: '203.0.113.7',
+        userAgent: 'Firefox',
+        createdAt: expect.any(String),
+      }),
+    ]);
+  });
+
+  // an admin knows which root it is (the id and the role), never its person
+  it('shows an admin the id and the role of root, its email, name and phone hidden', async () => {
+    const target = await newUser({ role: 'ROOT', name: 'Owner' });
+
+    const ofAdmin = await profileOf(target.id, accessCookie(await newUser({ role: 'ADMIN' })));
+    const ofRoot = await profileOf(target.id, accessCookie(await newUser({ role: 'ROOT' })));
+
+    expect(ofAdmin.statusCode).toBe(200);
+    expect(ofAdmin.json()).toMatchObject({
+      id: target.id,
+      role: 'ROOT',
+      email: 'hidden',
+      name: 'hidden',
+    });
+    expect(JSON.stringify(ofAdmin.json())).not.toContain(target.email);
+    expect(ofRoot.json()).toMatchObject({ id: target.id, email: target.email, name: 'Owner' });
   });
 
   it('gives only the lists that are checked', async () => {

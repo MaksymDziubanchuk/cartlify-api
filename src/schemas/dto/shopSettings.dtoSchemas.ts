@@ -15,6 +15,7 @@ const dateTimeSchema = { type: 'string', format: 'date-time' } as const;
 // variable of the price was held to before root set it here
 const moneySchema = {
   type: ['number', 'null'],
+  'x-money': 'buyer',
   exclusiveMinimum: 0,
   maximum: 99999999.99,
   multipleOf: MONEY_STEP,
@@ -46,6 +47,7 @@ const deliveryZoneSchema = {
         '(PUT /api/root/countries/:country writes the record and puts it in a zone).',
     },
     manualPrice: {
+      'x-money': 'buyer',
       type: ['number', 'null'],
       minimum: 0,
       maximum: 99999999.99,
@@ -200,6 +202,14 @@ const valueProperties = {
     maximum: 30,
     description: 'Days of grace the shop adds to the legal minimum of a withdrawal.',
   },
+  pickupKeepDays: {
+    type: 'integer',
+    minimum: 1,
+    maximum: 60,
+    description:
+      'Days a pickup ready at the shop waits before the buyer is reminded by mail, and as many ' +
+      'after the reminder before the system registers the refusal and gives all the money back.',
+  },
   newsletterLimitCount: {
     type: 'integer',
     minimum: 1,
@@ -276,7 +286,9 @@ const valueProperties = {
     description:
       'The shop takes the tax in its own country: then sellerCountry, sellerTaxId and ' +
       'sellerTaxIdLabel are needed, the record of sellerCountry with its rates, and a rule in the ' +
-      'record of every country without customs. Null: not set, no tax is taken.',
+      'record of every country without customs. Null: not set, no tax is taken. A change of ' +
+      'whether the shop takes the tax while orders wait for their payment waits for them ' +
+      '(vatPayerNext of the answer): the value in force stays until none waits.',
   },
   sellerTaxIdLabel: {
     anyOf: [textsInputSchema({ maxLength: 30, description: 'The label.' }), { type: 'null' }],
@@ -362,12 +374,29 @@ const shopCurrencySchema = {
     "start. A currency of display is the front's own (docs/languages.md).",
 } as const;
 
+// the change of the tax of the shop that waits, read only: the server writes it
+const vatPayerNextSchema = {
+  type: ['boolean', 'null'],
+  description:
+    'A change of vatPayer root asked for that waits for the orders that wait for their payment ' +
+    '(their tax was fixed at their confirmation by the rule in force): the value vatPayer takes ' +
+    'once none waits any more (paid, or its reservation over), which the server checks every ' +
+    'minute; null when nothing waits. Meanwhile no order is confirmed ' +
+    '(SHOP_VAT_CHANGE_PENDING) and root has the alert `tax_vat_change_pending`. A write of ' +
+    'vatPayer back to the value in force drops it.',
+} as const;
+
 const shopSettingsValuesResponseSchema = {
   $id: 'shopSettingsValuesResponseSchema',
   type: 'object',
   additionalProperties: false,
-  properties: { ...valueProperties, logoUrl: textSchema, shopCurrency: shopCurrencySchema },
-  required: [...valueRequired, 'logoUrl', 'shopCurrency'],
+  properties: {
+    ...valueProperties,
+    logoUrl: textSchema,
+    shopCurrency: shopCurrencySchema,
+    vatPayerNext: vatPayerNextSchema,
+  },
+  required: [...valueRequired, 'logoUrl', 'shopCurrency', 'vatPayerNext'],
 } as const;
 
 const publicShopSettingsResponseSchema = {

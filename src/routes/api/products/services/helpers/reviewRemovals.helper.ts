@@ -47,6 +47,7 @@ export async function sendReviewRemovedEmail(
     });
 
     await sendEmail({
+      mail: 'reviewRemoved',
       to: args.to,
       subject,
       text,

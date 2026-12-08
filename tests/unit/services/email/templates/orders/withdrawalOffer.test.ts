@@ -3,7 +3,10 @@ import { describe, expect, it } from '@jest/globals';
 import { buildOrderDeliveredTemplate } from '@services/email/templates/orders/orderDelivered.template.js';
 import { buildOrderPaidTemplate } from '@services/email/templates/orders/orderPaid.template.js';
 import { buildOrderShippedTemplate } from '@services/email/templates/orders/orderShipped.template.js';
-import { withdrawalOfferOf } from '@services/email/templates/orders/withdrawalNotice.js';
+import {
+  withdrawalNoticeOf,
+  withdrawalOfferOf,
+} from '@services/email/templates/orders/withdrawalNotice.js';
 
 // the offer to withdraw in the mails of an order: a sentence and the link of the page of withdrawal
 // (its code after the #), in the mails of the payment, the shipment and the delivery
@@ -218,5 +221,24 @@ describe('the mail of a delivered order', () => {
 
     expect(text.indexOf('How is it?')).toBeGreaterThan(-1);
     expect(text.indexOf('Withdraw here:')).toBeGreaterThan(text.indexOf('How is it?'));
+  });
+});
+
+// the reason stands alone after the name of the item in the mail ("- Tea: perishable goods"): a
+// phrase of its own in every language, the condition of a conditional kind as it is in the law (the
+// right holds until the goods are mixed: Directive 2011/83/EU, art. 16(f))
+describe('the reasons of the items without the right', () => {
+  it('names each reason as a phrase of its own, the condition the right holds under in every language', () => {
+    const reason = (withdrawal: 'mixed' | 'perishable', locale: string) =>
+      withdrawalNoticeOf(
+        [{ name: 'Tea', withdrawal }],
+        withdrawal === 'mixed' ? 'conditional' : 'none',
+        locale,
+      )[0]!.reason;
+
+    expect(reason('mixed', 'es')).toContain('mientras no se hayan mezclado');
+    expect(reason('mixed', 'es')).not.toContain('mientras estén mezclados');
+    expect(reason('perishable', 'uk')).toBe('товари, що швидко псуються чи втрачають придатність');
+    expect(reason('mixed', 'uk')).toMatch(/^товари, які/);
   });
 });

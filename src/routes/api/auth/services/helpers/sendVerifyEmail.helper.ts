@@ -37,6 +37,7 @@ export async function sendVerifyEmail(args: SendVerifyEmailArgs): Promise<void> 
 
   try {
     await sendEmail({
+      mail: 'verifyEmail',
       to: args.to,
       subject,
       text,

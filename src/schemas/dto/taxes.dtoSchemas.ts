@@ -24,6 +24,7 @@ const countrySchema = {
 // above zero to the cent, at most what an amount of the shop holds
 const amountSchema = {
   type: 'number',
+  'x-money': 'shop',
   exclusiveMinimum: 0,
   maximum: 99999999.99,
   multipleOf: MONEY_STEP,
@@ -60,6 +61,7 @@ const zoneSchema = {
       description: 'The zone of the delivery the country goes into; a new name makes a zone.',
     },
     manualPrice: {
+      'x-money': 'buyer',
       type: ['number', 'null'],
       minimum: 0,
       maximum: 99999999.99,
@@ -154,6 +156,7 @@ const rateSchema = {
       description: 'The tax group (GET /api/root/tax-groups); null: the main rate.',
     },
     rate: {
+      'x-money': 'shop',
       type: 'number',
       minimum: 0,
       maximum: 100,
@@ -365,7 +368,13 @@ const postTaxGroupBodySchema = {
     rates: {
       type: 'object',
       propertyNames: { pattern: '^[A-Z]{2}$' },
-      additionalProperties: { type: 'number', minimum: 0, maximum: 100, multipleOf: 0.01 },
+      additionalProperties: {
+        type: 'number',
+        'x-money': 'shop',
+        minimum: 0,
+        maximum: 100,
+        multipleOf: 0.01,
+      },
       description:
         'The rate of the group in each country that has rates, { country: percent }: every such ' +
         'country is needed, the rate is in force from the start.',

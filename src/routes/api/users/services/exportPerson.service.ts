@@ -91,6 +91,11 @@ export async function exportPerson({
           createdAt: true,
           updatedAt: true,
           deletedAt: true,
+          // a block of the account is data about the person: when, the reason of the list and the
+          // words root wrote to them (they got the same in the mail of the block)
+          blockedAt: true,
+          blockReason: true,
+          blockNote: true,
         },
       });
       if (!row) throw new NotFoundError('USER_NOT_FOUND');

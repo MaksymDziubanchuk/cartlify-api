@@ -66,7 +66,7 @@ const listDateField = (description: string) =>
   ({ type: 'string', format: 'date-time', description }) as const;
 
 const listDaysField = (description: string) =>
-  ({ type: 'integer', minimum: 1, maximum: 3650, description }) as const;
+  ({ type: 'integer', 'x-money': 'none', minimum: 1, maximum: 3650, description }) as const;
 
 const returnsListQuerySchema = {
   $id: 'returnsListQuerySchema',
@@ -166,6 +166,13 @@ const returnsListQuerySchema = {
         'of the card): it waits for them, or goes outside the app ' +
         '(`POST /api/returns/{returnId}/refund/outside`); false: the others.',
     },
+    moneyAwaitsManager: {
+      type: 'boolean',
+      description:
+        'true: the money of some row whose goods are on the shelf waits for root or an admin root ' +
+        'allowed to handle the money (`moneyAwaitsManager` of the row: an admin without the right ' +
+        'put the goods there, so the money does not go by itself); false: the others.',
+    },
     moneyDueWithinDays: listDaysField(
       'The money of some row is due and not back (or on its way), and its 14 days from the ' +
         'statement end within so many days from now.',
@@ -263,14 +270,26 @@ const returnListItemSchema = {
       description: 'A statement of the form without the code: when an admin accepted it.',
     },
     units: { type: 'integer' },
-    amount: { type: 'number', description: 'The money of all the rows.' },
-    refundedAmount: { type: 'number', description: 'The money of the rows that went back.' },
+    amount: {
+      'x-money': 'shop',
+      type: ['number', 'null'],
+      description:
+        'The money of all the rows; null for an admin without the right of the money (the card ' +
+        'of the statement has it).',
+    },
+    refundedAmount: {
+      'x-money': 'shop',
+      type: ['number', 'null'],
+      description:
+        'The money of the rows that went back; null for an admin without the right of the money.',
+    },
     moneyLeft: {
+      'x-money': 'shop',
       type: ['number', 'null'],
       description:
         'What an open statement still has to send the buyer: the rows owed, the delivery that ' +
         'goes with them and the way back the shop pays (the total of moneyLeft of its card). ' +
-        'Null for a closed statement.',
+        'Null for a closed statement, and for an admin without the right of the money.',
     },
     goods: {
       type: 'object',
@@ -288,9 +307,9 @@ const returnListItemSchema = {
       additionalProperties: false,
       description: 'The units by the state of the money.',
       properties: {
-        notRefunded: { type: 'integer' },
+        notRefunded: { 'x-money': 'none', type: 'integer' },
         pending: { type: 'integer' },
-        refunded: { type: 'integer' },
+        refunded: { 'x-money': 'none', type: 'integer' },
         refused: { type: 'integer' },
         failed: { type: 'boolean', description: 'The last transfer of some row failed.' },
       },
@@ -329,7 +348,11 @@ const returnsListResponseSchema = {
   additionalProperties: false,
   properties: {
     items: { type: 'array', items: returnListItemSchema },
-    total: { type: 'integer', description: 'Of the filter, not only of the page.' },
+    total: {
+      'x-money': 'none',
+      type: 'integer',
+      description: 'Of the filter, not only of the page.',
+    },
     limit: { type: 'integer' },
     nextCursor: { type: ['string', 'null'] },
   },
@@ -347,8 +370,20 @@ const returnsShipmentParamsSchema = {
   required: ['returnId', 'shipmentId'],
 } as const;
 
+const returnsItemParamsSchema = {
+  $id: 'returnsItemParamsSchema',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    returnId: idPathParam('the statement'),
+    itemId: idPathParam('the row of the statement'),
+  },
+  required: ['returnId', 'itemId'],
+} as const;
+
 const costField = {
   type: 'number',
+  'x-money': 'shop',
   minimum: 0,
   maximum: 99_999_999.99,
   multipleOf: MONEY_STEP,
@@ -429,6 +464,7 @@ const returnsShipmentCostBodySchema = {
   properties: {
     cost: costField,
     buyerPaid: {
+      'x-money': 'shop',
       type: 'number',
       minimum: 0,
       maximum: 99_999_999.99,
@@ -475,16 +511,19 @@ const returnParcelSchema = {
     },
     confirmedBy: person,
     buyerPaid: {
+      'x-money': 'buyer',
       type: ['number', 'null'],
       description:
         'A parcel to the shop: what the buyer paid the carrier, as they told it or as the admin ' +
         'set it from the receipt; none when nobody told it.',
     },
     cost: {
+      'x-money': 'shop',
       type: ['number', 'null'],
       description:
         'What the shop paid the carrier, from the money journal (the first cost and its ' +
-        'corrections); none until an admin writes one above 0.',
+        'corrections); none until an admin writes one above 0, and for an admin without the ' +
+        'right of the money.',
     },
     itemIds: {
       type: 'array',
@@ -581,6 +620,24 @@ const returnsCreateBodySchema = {
       maximum: MAX_ID,
       description: 'The statement of the same order this one extends.',
     },
+    contactEmail: {
+      type: 'string',
+      format: 'email',
+      maxLength: 254,
+      description:
+        'Where the mails of the statement go, in place of the email of the account: the address a ' +
+        'buyer wrote from (an account deleted has none the shop mails). Only for an order of a ' +
+        'deleted account (RETURN_CONTACT_NOT_ALLOWED).',
+    },
+    contactName: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 200,
+      pattern: '\\S',
+      description:
+        'The name the mails of the statement greet, with contactEmail. Only for an order of a ' +
+        'deleted account (RETURN_CONTACT_NOT_ALLOWED).',
+    },
   },
   required: ['orderId', 'items', 'basis', 'reason'],
 } as const;
@@ -624,6 +681,7 @@ const returnsReceiveBodySchema = {
             description: 'Required with not_accepted, refused with any other result.',
           },
           paidUnits: {
+            'x-money': 'none',
             type: 'integer',
             minimum: 0,
             maximum: UNITS_MAX,
@@ -691,6 +749,7 @@ const returnsRefundBodySchema = {
         properties: {
           itemId: { type: 'integer', minimum: 1, maximum: MAX_ID, description: 'A row to refund.' },
           amount: {
+            'x-money': 'shop',
             type: 'number',
             minimum: 0,
             maximum: 99_999_999.99,
@@ -702,6 +761,7 @@ const returnsRefundBodySchema = {
       },
     },
     returnShippingDeduction: {
+      'x-money': 'shop',
       type: 'number',
       exclusiveMinimum: 0,
       maximum: 99_999_999.99,
@@ -732,6 +792,7 @@ const returnsRefundOutsideBodySchema = {
         'The day the money really went: never of the future and never before the order was paid.',
     },
     returnShippingDeduction: {
+      'x-money': 'shop',
       type: 'number',
       exclusiveMinimum: 0,
       maximum: 99_999_999.99,
@@ -769,6 +830,7 @@ const returnsMoneyReceivedBodySchema = {
             description: 'A row of the statement.',
           },
           amount: {
+            'x-money': 'shop',
             type: 'number',
             exclusiveMinimum: 0,
             maximum: 99_999_999.99,
@@ -850,10 +912,12 @@ const returnItemSchema = {
     notAcceptedReason: { type: ['string', 'null'], enum: [...RETURN_NOT_ACCEPTED_REASONS, null] },
     money: { type: 'string', enum: [...RETURN_MONEY] },
     amount: {
+      'x-money': 'buyer',
       type: 'number',
       description: 'What the units cost the buyer, lowered by root when amountNote says why.',
     },
     paid: {
+      'x-money': 'buyer',
       type: 'number',
       description:
         'What the buyer has had of the amount: the transfers sent or on their way and the money ' +
@@ -865,6 +929,7 @@ const returnItemSchema = {
     goodsSetAt: nullableDateTime,
     goodsSetBy: person,
     paidUnits: {
+      'x-money': 'none',
       type: 'integer',
       minimum: 0,
       description:
@@ -874,6 +939,7 @@ const returnItemSchema = {
         'or by the decision. The lines of the money journal name the rows they pay: a row names none.',
     },
     paidUnitsLeft: {
+      'x-money': 'none',
       type: 'integer',
       minimum: 0,
       description:
@@ -902,6 +968,15 @@ const returnItemSchema = {
       enum: [...RETURN_CLOSE_CODES, null],
       description: 'Why root closed the row without a refund.',
     },
+    moneyAwaitsManager: {
+      type: 'boolean',
+      description:
+        'The money of the row waits for root or an admin root allowed to handle the money: an ' +
+        'admin without the right put its goods back on the shelf (a cancel, a step back, an ' +
+        'acceptance), so it does not go by itself, whatever the right of that admin becomes ' +
+        'later. Their transfer (`POST /api/returns/{returnId}/refund`) takes the mark off the rows ' +
+        'of the statement; the alert `returns_money_to_send` counts such statements.',
+    },
   },
   required: [
     'id',
@@ -922,6 +997,7 @@ const returnItemSchema = {
     'paidUnitsLeft',
     'refundFailure',
     'refusedCode',
+    'moneyAwaitsManager',
   ],
 } as const;
 
@@ -955,6 +1031,7 @@ const returnMoneyMoveSchema = {
         'the id is below 0); whole: a movement without parts.',
     },
     amount: {
+      'x-money': 'shop',
       type: 'number',
       description: 'Signed: above 0 to the shop, below 0 to the buyer or to a carrier.',
     },
@@ -1104,6 +1181,7 @@ const returnsResponseSchema = {
     },
     closeNote: { type: ['string', 'null'] },
     refundedTotal: {
+      'x-money': 'buyer',
       type: 'number',
       description:
         'How much of the money went back to the buyer by this statement in all: what the ' +
@@ -1117,6 +1195,7 @@ const returnsResponseSchema = {
         'A dispute of the payment of the order is open at the bank: a transfer waits for its end ' +
         '(RETURN_REFUND_DISPUTED) unless the provider lets the payment be refunded.',
     },
+    bouncedMails: { $ref: 'bouncedMailsSchema#' },
     handRefundPending: {
       type: 'boolean',
       description:
@@ -1150,7 +1229,7 @@ const returnsResponseSchema = {
         rows: { type: 'number' },
         delivery: { type: 'number' },
         wayBack: { type: 'number' },
-        total: { type: 'number' },
+        total: { 'x-money': 'buyer', type: 'number' },
         due: { type: 'number' },
         covered: { type: 'number' },
         paymentLeft: { type: 'number' },
@@ -1160,7 +1239,9 @@ const returnsResponseSchema = {
     money: {
       type: 'array',
       items: returnMoneyMoveSchema,
-      description: 'The movements of the money of the statement, the oldest first.',
+      description:
+        'The movements of the money of the statement, the oldest first; empty for an admin ' +
+        'without the right of the money (lines of the money journal are money of the shop).',
     },
     createdAt: dateTime,
     updatedAt: dateTime,
@@ -1309,6 +1390,7 @@ const returnsResponseSchema = {
     'refundedTotal',
     'disputeOpen',
     'handRefundPending',
+    'bouncedMails',
     'bankMoneyPending',
     'moneyLeft',
     'money',
@@ -1343,6 +1425,7 @@ const returnsMoneyReceivedCorrectionBodySchema = {
             description: 'A row of the line.',
           },
           amount: {
+            'x-money': 'shop',
             type: 'number',
             minimum: 0,
             maximum: 99_999_999.99,
@@ -1353,6 +1436,7 @@ const returnsMoneyReceivedCorrectionBodySchema = {
       },
     },
     amount: {
+      'x-money': 'shop',
       type: 'number',
       minimum: 0,
       maximum: 99_999_999.99,
@@ -1381,6 +1465,7 @@ export const returnsDtoSchemas = [
   returnsListResponseSchema,
   returnsParamsSchema,
   returnsShipmentParamsSchema,
+  returnsItemParamsSchema,
   returnsShipmentBodySchema,
   returnsShipmentCostBodySchema,
   returnsSplitBodySchema,

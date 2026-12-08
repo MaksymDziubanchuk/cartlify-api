@@ -240,7 +240,7 @@ const patchAttribute = {
     ),
     409: error(
       '`ATTRIBUTE_NAME_TAKEN`: another characteristic has the name (`details.attributeId`); ' +
-        '`ATTRIBUTE_TYPE_LOCKED`: the type cannot change while a variant has a value of it (`details.reason`: variants, `details.variantsCount`, `details.productsTotal`, `details.productIds` of up to 20) or the characteristic has values of a choice (`details.reason`: options, `details.optionsCount`).',
+        '`ATTRIBUTE_TYPE_LOCKED`: the type cannot change while a variant has a value of it (`details.reason`: variants, `details.variantsCount`, `details.productsTotal`, `details.productIds` of up to 20) or the characteristic has values of a choice (`details.reason`: options, `details.optionsCount`). `ATTRIBUTE_VALUES_OUTSIDE`: the bounds or the digits of a number sent would leave a value a variant has outside them (`details.variantsCount`, `details.productsTotal`, `details.productIds` of up to 20); the admin changes those values first.',
     ),
     ...common,
   },

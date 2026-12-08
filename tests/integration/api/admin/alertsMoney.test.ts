@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 
+import { waitingStatementsOf } from '@routes/api/payments/services/helpers/statementsByThemselves.helper.js';
+
 import { accessCookie } from '../../../helpers/actors.js';
 import { alertsOf, writeAlertNumbers } from '../../../helpers/alerts.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
@@ -15,7 +17,7 @@ import {
   type TestProduct,
   type TestUser,
 } from '../../../helpers/factories.js';
-import { placePaidOrder } from '../../../helpers/payments.js';
+import { placePaidOrder, placePaidOrderOf } from '../../../helpers/payments.js';
 import { returnFlows } from '../../../helpers/returnFlows.js';
 import {
   closeOpenSessions,
@@ -60,6 +62,8 @@ const newUser = async (opts: Parameters<typeof createUser>[0] = {}) => {
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
+  // the admin who works the statements has the right of the money: what the buyer paid for the
+  // parcel back is a sum (CLAUDE.md, the right of the money, 2)
   admin = await newUser({ role: 'ADMIN' });
   root = await newUser({ role: 'ROOT' });
 });
@@ -113,8 +117,8 @@ const decide = (lineId: number, items: Record<string, unknown>[]) =>
 
 describe('the kinds of the money', () => {
   it('are root s and a money admin s, each naming its list', async () => {
-    const plain = await newUser({ role: 'ADMIN' });
-    const manager = await newUser({ role: 'ADMIN' });
+    const plain = await newUser({ role: 'ADMIN', money: false });
+    const manager = await newUser({ role: 'ADMIN', money: false });
     await giveMoneyRight(root.id, manager.id);
     const kinds = (await alerts.alerts(plain)).map((alert) => alert.kind);
     const managerKinds = (await alerts.alerts(manager)).map((alert) => alert.kind);
@@ -124,6 +128,7 @@ describe('the kinds of the money', () => {
       'compensation_refunds_failed',
       'bank_money_to_decide',
       'returns_money_short',
+      'returns_money_to_send',
     ]) {
       expect(kinds).not.toContain(kind);
       expect(managerKinds).toContain(kind);
@@ -230,5 +235,103 @@ describe('returns_money_short', () => {
     expect(sent.statusCode).toBe(200);
 
     await expectListed(root, 'returns_money_short', narrow, [], [card.id]);
+  });
+});
+
+// an admin without the right of the money cancels a paid order: the cancel passes, its money waits
+// for root or an admin with the right (CLAUDE.md, the right of the money, 3), whatever the right of
+// that admin becomes later; the transfer of one of them takes the mark off
+describe('returns_money_to_send', () => {
+  it('counts the cancel of an admin without the right until a person with the right sends its money', async () => {
+    const clerk = await newUser({ role: 'ADMIN', money: false });
+    const buyer = await newUser({ name: 'Anna Koval' });
+    const product = await createProduct({ price: 10, stock: 10 });
+    products.push(product);
+    const { orderId } = await placePaidOrder(app, csrf, buyer, product, { quantity: 1 });
+    const item = await asAdmin((tx) =>
+      tx.orderItem.findFirstOrThrow({ where: { orderId }, select: { id: true, quantity: true } }),
+    );
+    const made = await post(
+      '/api/returns',
+      {
+        orderId,
+        items: [{ orderItemId: item.id, quantity: item.quantity }],
+        basis: 'other',
+        reason: 'shop_cancel',
+      },
+      clerk,
+    );
+    expect(made.statusCode).toBe(201);
+    const card = made.json();
+    expect(card.items).toEqual([
+      expect.objectContaining({
+        goods: 'to_stock',
+        money: 'not_refunded',
+        moneyAwaitsManager: true,
+      }),
+    ]);
+    const narrow = { userId: buyer.id };
+
+    await expectCases(root, 'returns_money_to_send', narrow, [card.id]);
+    // the right root gives the admin later decides nothing about this money
+    await giveMoneyRight(root.id, clerk.id);
+    await expectListed(clerk, 'returns_money_to_send', narrow, [card.id]);
+
+    const sent = await post(`/api/returns/${card.id}/refund`, {}, clerk);
+    expect(sent.statusCode).toBe(200);
+    expect(sent.json().items).toEqual([expect.objectContaining({ moneyAwaitsManager: false })]);
+
+    await expectListed(root, 'returns_money_to_send', narrow, [], [card.id]);
+  });
+
+  // the transfer of a person with the right is their decision on the rows it sends, not on the
+  // others (item 4 of the last round of the logic): a row left keeps its mark, the alert keeps the
+  // statement, and its money does not go by itself
+  it('keeps the mark of a row the transfer of a person with the right did not send', async () => {
+    const clerk = await newUser({ role: 'ADMIN', money: false });
+    const buyer = await newUser({ name: 'Anna Koval' });
+    const mug = await createProduct({ price: 10, stock: 10 });
+    const lamp = await createProduct({ price: 30, stock: 10 });
+    products.push(mug, lamp);
+    const { orderId } = await placePaidOrderOf(app, csrf, buyer, [
+      { item: mug, quantity: 1 },
+      { item: lamp, quantity: 1 },
+    ]);
+    const items = await asAdmin((tx) =>
+      tx.orderItem.findMany({
+        where: { orderId },
+        orderBy: { id: 'asc' },
+        select: { id: true, quantity: true },
+      }),
+    );
+    const made = await post(
+      '/api/returns',
+      {
+        orderId,
+        items: items.map((one) => ({ orderItemId: one.id, quantity: one.quantity })),
+        basis: 'other',
+        reason: 'shop_cancel',
+      },
+      clerk,
+    );
+    expect(made.statusCode).toBe(201);
+    const card = made.json();
+    const rows = card.items as { id: number; moneyAwaitsManager: boolean }[];
+    expect(rows.map((one) => one.moneyAwaitsManager)).toEqual([true, true]);
+
+    const sent = await post(`/api/returns/${card.id}/refund`, { itemIds: [rows[0]!.id] }, root);
+
+    expect(sent.statusCode).toBe(200);
+    expect(
+      (sent.json().items as { id: number; moneyAwaitsManager: boolean }[]).map((one) => [
+        one.id,
+        one.moneyAwaitsManager,
+      ]),
+    ).toEqual([
+      [rows[0]!.id, false],
+      [rows[1]!.id, true],
+    ]);
+    await expectCases(root, 'returns_money_to_send', { userId: buyer.id }, [card.id]);
+    expect(await waitingStatementsOf(orderId)).toEqual([]);
   });
 });

@@ -536,7 +536,6 @@ const findOrdersForBotContext = async (
       carrier: true,
       trackingNumber: true,
       trackingUrl: true,
-      rolledBackAt: true,
       state: true,
     },
   });
@@ -583,10 +582,8 @@ const findOrdersForBotContext = async (
   return orders.map((order) => {
     const shipments = sends.filter((send) => send.orderId === order.id);
 
-    // the parcels on their way, as the buyer sees them: not taken back, the carrier has or had them
-    const onTheirWay = shipments.filter(
-      (send) => !send.rolledBackAt && SHOWN_STATES.includes(send.state),
-    );
+    // the parcels on their way, as the buyer sees them: the carrier has or had them
+    const onTheirWay = shipments.filter((send) => SHOWN_STATES.includes(send.state));
 
     return {
       id: order.id,
@@ -594,11 +591,10 @@ const findOrdersForBotContext = async (
       total: Number(order.total),
       createdAt: order.createdAt.toISOString(),
       paidAt: order.paidAt?.toISOString() ?? null,
-      // a send taken back, a step taken back, a transfer of money that failed, an order held back
-      // from its sending or a payment the bank disputes is for an admin, the bot says nothing of
-      // it. A cancellation is not: the bot tells that it is cancelled and where the money is
+      // a step taken back, a transfer of money that failed, an order held back from its sending or
+      // a payment the bank disputes is for an admin, the bot says nothing of it. A cancellation is
+      // not: the bot tells that it is cancelled and where the money is
       unusual:
-        shipments.some((send) => send.rolledBackAt !== null) ||
         order.stepBackAt !== null ||
         failed.has(order.id) ||
         (Array.isArray(order.holds) && order.holds.length > 0) ||

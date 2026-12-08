@@ -2,11 +2,13 @@ import { Prisma } from '@prisma/client';
 
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
+import { seesShopMoney } from '@db/moneyManager.helper.js';
 import { decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
 import { decimalToNumber } from '@helpers/safeNormalizer.js';
+import { actorOf } from '@helpers/rootHidden.js';
 import { textInSql } from '@helpers/texts.js';
 import { shopCurrency } from '@providers/payments/index.js';
-import { BadRequestError } from '@utils/errors.js';
+import { BadRequestError, ForbiddenError } from '@utils/errors.js';
 
 import { utcTime } from './helpers/accountingSql.helper.js';
 
@@ -85,6 +87,8 @@ export type StockBatchesArgs = {
   inStock?: boolean | undefined;
   expired?: boolean | undefined;
   expiresBy?: string | undefined;
+  // one batch: the answer of a correction (no filter of the query)
+  batchId?: number | undefined;
   sortBy: AdminStockBatchesSortBy;
   sortOrder: AdminReportSortOrder;
   limit: number;
@@ -139,6 +143,7 @@ function readCursor(text: string, args: StockBatchesArgs): Cursor {
 function filtersOf(args: StockBatchesArgs): Prisma.Sql {
   const parts: Prisma.Sql[] = [Prisma.sql`true`];
 
+  if (args.batchId !== undefined) parts.push(Prisma.sql`b.id = ${args.batchId}::int`);
   if (args.productId !== undefined) parts.push(Prisma.sql`b."productId" = ${args.productId}::int`);
   if (args.variantId !== undefined) parts.push(Prisma.sql`b."variantId" = ${args.variantId}::int`);
   if (args.deliveryId !== undefined) {
@@ -238,14 +243,20 @@ const toItem = (row: BatchRow): AdminStockBatchDto => ({
   supplier: row.supplier,
   document: row.document,
   note: row.note,
-  receivedBy:
-    row.actorId === null ? null : { id: row.actorId as UserId, role: row.actorRole as Role },
+  receivedBy: row.actorId === null ? null : actorOf(row.actorId, row.actorRole as Role),
   createdAt: row.createdAt,
 });
 
 export async function listStockBatches(
   args: StockBatchesArgs,
 ): Promise<GetAdminStockBatchesResponseDto> {
+  // what the goods cost the shop is money of the shop: an admin without the right of the money
+  // gets the batches without it, and no order by it
+  const money = await seesShopMoney({ actorId: Number(args.actorId), actorRole: args.actorRole });
+  if (!money && (args.sortBy === 'unitCost' || args.sortBy === 'value')) {
+    throw new ForbiddenError('MONEY_MANAGER_REQUIRED');
+  }
+
   const cursor = args.cursor ? readCursor(args.cursor, args) : null;
   const where = filtersOf(args);
 
@@ -330,7 +341,9 @@ export async function listStockBatches(
 
   return {
     currency: shopCurrency(),
-    items: pageRows.map(toItem),
+    items: pageRows.map((row) =>
+      money ? toItem(row) : { ...toItem(row), unitCost: null, value: null },
+    ),
     limit: args.limit,
     nextCursor: hasNext ? cursorOf(pageRows.at(-1)!, args) : null,
     total,

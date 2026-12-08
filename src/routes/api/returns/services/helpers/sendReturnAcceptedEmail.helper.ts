@@ -2,10 +2,12 @@ import env from '@config/env.js';
 import { shopSettings } from '@config/shopSettings.js';
 import { tx } from '@db/client.js';
 import { setAdminContext } from '@db/dbContext.service.js';
+import { isDeletedEmail } from '@helpers/deletedEmail.js';
 import { failureOf } from '@helpers/failureOf.js';
 import { mailLocaleOf } from '@helpers/locale.js';
 import { returnCodeOf, SEND_BACK_DAYS } from '@helpers/returns.js';
 import { sendEmail } from '@routes/api/auth/services/helpers/sendEmail.helper.js';
+import { queueDutyMail, whileOwed } from '@services/email/mailDuty.js';
 import { itemNameOf } from '@routes/api/orders/services/helpers/itemName.helper.js';
 import { buildReturnAcceptedTemplate } from '@services/email/templates/returns/returnAccepted.template.js';
 
@@ -74,12 +76,20 @@ function loadReturn(returnId: number) {
 // stay with the shop and the money follows; for sent goods, where to send them, by when (the days
 // count from the acceptance: until then the person was asked to send nothing), who pays the carrier
 // and to write the carrier and the number to the shop. To the email of the form, in the shop's
-// language, greeted by the name of the form, with no link. A failure is only logged, with the
-// statement id and not the address
+// language, greeted by the name of the form, with no link. A failure is logged with the statement id
+// and not the address, and tried again by the worker of the money (the days to send the goods count
+// from it: services/email/mailDuty.ts)
+// a mail owed: it stands in the queue of the mails tried again while it goes (whileOwed)
 export async function sendReturnAcceptedEmail(
   returnId: number,
   log: ReturnMailLogger,
 ): Promise<void> {
+  await whileOwed({ kind: 'return.accepted', args: [returnId] }, () =>
+    sendReturnAcceptedEmailOnce(returnId, log),
+  );
+}
+
+async function sendReturnAcceptedEmailOnce(returnId: number, log: ReturnMailLogger): Promise<void> {
   try {
     const row = await loadReturn(returnId);
 
@@ -87,6 +97,8 @@ export async function sendReturnAcceptedEmail(
       log.warn({ returnId }, 'return accepted mail skipped: the statement is gone');
       return;
     }
+    // the address of a deleted account leads nowhere: no mail
+    if (isDeletedEmail(row.contactEmail)) return;
 
     // a form has no account to read a language from
     const locale = mailLocaleOf(null);
@@ -114,8 +126,20 @@ export async function sendReturnAcceptedEmail(
       logoUrl: shopSettings().logoUrl,
     });
 
-    await sendEmail({ to: row.contactEmail, subject, text, html });
+    await sendEmail({
+      mail: 'returnAccepted',
+      about: { returnId },
+      to: row.contactEmail,
+      subject,
+      text,
+      html,
+    });
   } catch (err) {
+    await queueDutyMail(
+      { kind: 'return.accepted', args: [returnId] },
+      { entityType: 'other', entityId: null, returnId },
+      log,
+    );
     log.error({ ...failureOf(err), returnId }, 'return accepted mail was not sent');
   }
 }

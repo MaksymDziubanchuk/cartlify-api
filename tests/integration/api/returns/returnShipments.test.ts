@@ -13,7 +13,7 @@ import {
   type TestProduct,
   type TestUser,
 } from '../../../helpers/factories.js';
-import { placeOrderOf, seenStatusOf } from '../../../helpers/orders.js';
+import { placeOrderOf } from '../../../helpers/orders.js';
 import { inOwnerTx } from '../../../helpers/ownerDb.js';
 import { payByCard } from '../../../helpers/stripe.js';
 import { journalsOf, stepOf } from '../../../helpers/returnLog.js';
@@ -395,10 +395,7 @@ describe('the card of a statement', () => {
       tx.orderItem.findMany({ where: { orderId }, orderBy: { id: 'asc' }, select: { id: true } }),
     );
     // sent: the goods are with the buyer and come back by a parcel
-    const shipped = await send('PATCH', `/api/orders/${orderId}/status`, {
-      from: await seenStatusOf(orderId),
-      status: 'shipped',
-    });
+    const shipped = await send('POST', `/api/orders/${orderId}/shipments`, {});
     expect(shipped.statusCode).toBe(200);
     const res = await send('POST', '/api/returns', {
       orderId,

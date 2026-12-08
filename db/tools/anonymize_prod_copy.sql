@@ -43,6 +43,45 @@ BEGIN
       -- the counts of the avatars and the reviews taken away and the time of the last login: they
       -- name no one
       ('users', 'avatarRemovals'), ('users', 'reviewRemovals'), ('users', 'lastLoginAt'),
+      -- a change of the email: the address waiting for its confirmation and the one before the
+      -- change are addresses of people, they are emptied below
+      ('users', 'pendingEmail'), ('users', 'previousEmail'),
+      -- a block of an account: when and the reason of the list name no one; the note is the words
+      -- of root about the person and the hash is made with the secret of prod, both emptied below
+      ('users', 'blockedAt'), ('users', 'blockReason'), ('users', 'blockNote'),
+      ('users', 'blockedEmailHash'),
+      -- the digest of the alerts of the staff: hours and a time
+      ('users', 'alertDigestHours'), ('users', 'alertDigestAt'),
+      -- the wrong codes of the second step counted on a session: the sessions go below
+      ('user_tokens', 'failedCodes'), ('user_tokens', 'codesPausedUntil'),
+      -- the language a consent was given in
+      ('legal_acceptances', 'locale'),
+      -- marks and times of an order that name no one; the id of its payment page stays as the id of
+      -- its payment does; the labels not kept hold ids of parcels at the provider, emptied below
+      ('orders', 'fraudDecided'), ('orders', 'paidMailAt'), ('orders', 'paidMailFailedAt'),
+      ('orders', 'paymentPage'), ('orders', 'unkeptParcels'), ('orders', 'pickupReadyAt'),
+      ('orders', 'pickupRemindedAt'),
+      -- the mails of the moves an order owes its buyer: kinds of mails, they name no one
+      ('orders', 'statusMails'),
+      -- the mails of the buyer that did not arrive: the reason is the words of a foreign mail server
+      -- (it may name the address), emptied below
+      ('orders', 'bouncedMails'), ('returns', 'bouncedMails'),
+      -- when the mails of the buyer arrived: kinds of mails and moments, they name no one
+      ('orders', 'mailsReached'), ('returns', 'mailsReached'),
+      -- our number of a parcel made before a change of the delivery: the id of the order and a count
+      ('order_deliveries', 'staleParcelRef'), ('order_deliveries', 'staleParcelCarrier'),
+      -- times, a mode and a code of the carrier: they name no one
+      ('order_shipments', 'customsInvoice'), ('order_shipments', 'deliveredAt'),
+      ('order_shipments', 'revivedAt'), ('order_shipments', 'problemAt'),
+      ('order_shipments', 'problemEventAt'),
+      ('order_shipments', 'problemCode'), ('order_shipments', 'problemClearedAt'),
+      -- the mark that an admin set the end of a parcel: a flag
+      ('order_shipments', 'stateByHand'), ('order_shipments', 'stateByHandAt'),
+      -- the money of a row of a statement, and the mark that it waits for a person with the right
+      ('return_items', 'paidDelivery'), ('return_items', 'paidUnits'),
+      ('return_items', 'splitFromId'), ('return_items', 'moneyAwaitsManager'),
+      -- the fee of the provider on a line of the money journal
+      ('money_log', 'fee'), ('money_log', 'feeCurrency'), ('money_log', 'feeAt'),
       ('user_tokens', 'id'), ('user_tokens', 'userId'), ('user_tokens', 'type'),
       ('user_tokens', 'token'), ('user_tokens', 'expiresAt'), ('user_tokens', 'usedAt'),
       ('user_tokens', 'createdAt'), ('user_tokens', 'revokedAt'), ('user_tokens', 'sessionId'),
@@ -79,8 +118,7 @@ BEGIN
       ('order_shipments', 'id'), ('order_shipments', 'orderId'), ('order_shipments', 'returnId'),
       ('order_shipments', 'direction'), ('order_shipments', 'carrier'),
       ('order_shipments', 'trackingNumber'), ('order_shipments', 'trackingUrl'),
-      ('order_shipments', 'expense'), ('order_shipments', 'shippedAt'),
-      ('order_shipments', 'rolledBackAt'), ('order_shipments', 'recordedById'),
+      ('order_shipments', 'shippedAt'), ('order_shipments', 'recordedById'),
       ('order_shipments', 'confirmedAt'), ('order_shipments', 'confirmedById'),
       ('order_shipments', 'buyerPaid'), ('order_shipments', 'createdAt'),
       ('order_shipments', 'updatedAt'), ('order_shipments', 'providerParcelId'),
@@ -228,6 +266,8 @@ BEGIN
       -- the countries the shop sells to with their tax, and the tax groups: the shop's
       ('shop_countries', '*'),
       ('tax_groups', '*'),
+      -- the ids of the deliveries and the write-offs of the stock: the shop's
+      ('stock_marks', '*'),
       -- the tax documents: the copy of the buyer is made up below, the rest names the sale
       ('tax_documents', '*')
   )
@@ -277,7 +317,13 @@ SET
   "providerSub" = CASE
     WHEN "providerSub" IS NULL THEN NULL
     ELSE 'anonymized-' || id
-  END
+  END,
+  -- the addresses of a change of the email, the words of root about a blocked person and the hash
+  -- of the address of a blocked account that was deleted
+  "pendingEmail" = NULL,
+  "previousEmail" = NULL,
+  "blockNote" = NULL,
+  "blockedEmailHash" = NULL
 WHERE NOT (
   role IN ('ADMIN', 'ROOT')
   AND "deletedAt" IS NULL
@@ -400,6 +446,13 @@ SET
   "trackingUrl" = CASE WHEN "trackingUrl" IS NOT NULL THEN 'https://example.com/track/' || id END,
   "providerParcelId" = CASE WHEN "providerParcelId" IS NOT NULL THEN 'PARCEL' || id END,
   "labelUrl" = CASE WHEN "labelUrl" IS NOT NULL THEN 'https://example.com/label/' || id END;
+
+-- the labels not kept of an order hold the ids of parcels at the provider
+UPDATE cartlify.orders SET "unkeptParcels" = '[]'::jsonb WHERE "unkeptParcels" <> '[]'::jsonb;
+
+-- the mails that did not arrive: the reasons are the words of foreign mail servers
+UPDATE cartlify.orders SET "bouncedMails" = '[]'::jsonb WHERE "bouncedMails" <> '[]'::jsonb;
+UPDATE cartlify.returns SET "bouncedMails" = '[]'::jsonb WHERE "bouncedMails" <> '[]'::jsonb;
 
 UPDATE cartlify.shipment_boxes
 SET

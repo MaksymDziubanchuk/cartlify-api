@@ -66,6 +66,8 @@ beforeAll(async () => {
   root = await createUser({ role: 'ROOT' });
   cashier = await createUser({ role: 'ADMIN' });
   await giveMoneyRight(root.id, cashier.id);
+  // the money journal is for an admin root allowed to handle the money (decision 21)
+  await giveMoneyRight(root.id, admin.id);
   userIds.push(admin.id, root.id, cashier.id);
 });
 
@@ -92,10 +94,7 @@ async function withdrawn(units: number, name = 'Desk lamp', card?: string) {
     [{ item: product, quantity: units }],
     card ? { card } : {},
   );
-  expect(
-    (await j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' }))
-      .statusCode,
-  ).toBe(200);
+  expect((await j.post(admin, `/api/orders/${orderId}/shipments`)).statusCode).toBe(200);
   const mails = watchMail();
   expect((await j.post(buyer, `/api/orders/${orderId}/withdrawal`)).statusCode).toBe(201);
 
@@ -254,7 +253,7 @@ describe('the goods that never come', () => {
 // bank transfer and the admin with the right of the money records it on the row of the statement
 describe('the money paid ahead the buyer gives back', () => {
   it('is recorded on the row: the statement has nothing back, Stripe is asked for nothing', async () => {
-    const { buyer, notice, returnId, paymentId, mails } = await withdrawn(1);
+    const { buyer, notice, returnId, paymentId, mails, orderId } = await withdrawn(1);
     await sendParcel(notice);
     expect(
       (await j.post(admin, `/api/returns/${returnId}/proof/confirm`, { buyerPaid: 0 })).statusCode,
@@ -265,6 +264,11 @@ describe('the money paid ahead the buyer gives back', () => {
       (await receive(returnId, [{ itemId: row.id, quantity: 1, goods: 'not_arrived' }])).statusCode,
     ).toBe(200);
     const before = mailsTo(mails, buyer.email, '').length;
+    // all of the order went back with its money: it is cancelled
+    expect((await cardOf(returnId)).order).toMatchObject({
+      status: 'cancelled',
+      returnStatus: 'full',
+    });
 
     // the admin with the right reads the row in the card of the statement and records the 10 the
     // buyer paid back
@@ -283,9 +287,23 @@ describe('the money paid ahead the buyer gives back', () => {
     expect(back.json().items).toEqual([
       expect.objectContaining({ goods: 'not_arrived', money: 'refunded' }),
     ]);
-    // the buyer gave the money: no mail
+    // what the buyer gave back is no return any more (decision 7 of the final check of the logic):
+    // the goods stay with the buyer and so does the order, which stands by its parcel again
+    expect(back.json().order).toMatchObject({ status: 'shipped', returnStatus: 'declined' });
+    expect((await j.get(buyer, `/api/orders/${orderId}`)).json()).toMatchObject({
+      status: 'shipped',
+    });
+    // the buyer gave the money and has the goods: no mail at all, neither of the money nor of the
+    // order that stands again by its parcel (no "shipped" or "delivered" for goods the buyer holds)
     expect(mailsTo(mails, buyer.email, '')).toHaveLength(before);
+    expect(mailsTo(mails, buyer.email, `Order #${orderId} is shipped`)).toEqual([]);
     expect((await refundsOf(paymentId)).map((refund) => refund.amount)).toEqual([1000]);
+    // and none is left for the worker of the money to send later
+    const [owed] = await asAdmin(
+      (tx) => tx.$queryRaw<{ mails: unknown }[]>`
+        select "statusMails" as mails from cartlify.orders where id = ${orderId}::int`,
+    );
+    expect(owed!.mails).toEqual([]);
   });
 });
 

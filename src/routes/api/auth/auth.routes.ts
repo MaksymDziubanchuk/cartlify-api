@@ -83,6 +83,23 @@ export default async function authRouter(app: FastifyInstance) {
     },
     authController.postPasswordForgot,
   );
+  // the links of a change of the email (decision 16 of the check of the logic)
+  app.post(
+    '/email/confirm',
+    {
+      preHandler: [authGuard, ...requestLimits.mail],
+      schema: authSchema.setEmailConfirmSchema,
+    },
+    authController.postEmailConfirm,
+  );
+  app.post(
+    '/email/undo',
+    {
+      preHandler: [authGuard, ...requestLimits.mail],
+      schema: authSchema.setEmailUndoSchema,
+    },
+    authController.postEmailUndo,
+  );
   app.post(
     '/password/reset',
     {

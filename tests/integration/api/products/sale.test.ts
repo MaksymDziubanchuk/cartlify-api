@@ -5,6 +5,7 @@ import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, withCsrf, type Csrf } from '../../../helpers/csrf.js';
 import { asAdmin } from '../../../helpers/db.js';
+import { afterAHeldWrite } from '../../../helpers/interleave.js';
 import {
   closeSessions,
   createProduct,
@@ -810,6 +811,53 @@ describe('PATCH /api/products/:productId/sale for the variants of a product', ()
       details: { variantIds: [variantIds[1]] },
     });
     expect((await saleRowOf(variantIds[0]!)).salePrice).toBeNull();
+  });
+
+  // a sale stays in the row of a variant taken out of sale and is on again when the variant comes
+  // back: the route takes it off as from any other variant
+  it('takes the sale off a variant taken out of sale', async () => {
+    const { product, variantIds } = await newProductOfThree();
+    await patchSale(product.id, { sale: { percent: 50, endsAt: inMs(DAY) } });
+    await markVariantDeleted(variantIds[1]!);
+
+    const named = await patchSale(product.id, { variantIds: [variantIds[1]], sale: null });
+
+    expect(named.statusCode).toBe(200);
+    expect(named.json().variants).toEqual([
+      expect.objectContaining({ id: variantIds[1], status: 'removed' }),
+    ]);
+    expect((await saleRowOf(variantIds[1]!)).salePrice).toBeNull();
+    expect((await saleRowOf(variantIds[0]!)).salePrice).toBe(10);
+  });
+
+  // the variant was taken out of sale while the request waited for its row: it gets no sale
+  it('puts no sale on a variant taken out of sale while the request waited for it', async () => {
+    const { product, variantIds } = await newProductOfThree();
+
+    const res = await afterAHeldWrite(
+      async (db) => {
+        await db.as({ role: 'ADMIN', userId: admin.id });
+        await db.rows(
+          `update cartlify.product_variants set "deletedAt" = now() at time zone 'UTC'
+           where id = $1 returning id`,
+          variantIds[1],
+        );
+      },
+      'product_variants',
+      () =>
+        patchSale(product.id, {
+          variantIds: [variantIds[0], variantIds[1]],
+          sale: { percent: 10, endsAt: inMs(DAY) },
+        }),
+    );
+
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({
+      errorCode: 'VARIANT_NOT_FOUND',
+      details: { variantIds: [variantIds[1]] },
+    });
+    expect((await saleRowOf(variantIds[0]!)).salePrice).toBeNull();
+    expect((await saleRowOf(variantIds[1]!)).salePrice).toBeNull();
   });
 
   it('answers 404 for a product none of whose variants is for sale', async () => {

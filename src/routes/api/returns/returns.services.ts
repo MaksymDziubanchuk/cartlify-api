@@ -12,6 +12,7 @@ import { recordReturnShipment } from './services/recordReturnShipment.service.js
 import { refundReturn } from './services/refundReturn.service.js';
 import { setReturnShipmentCost } from './services/setReturnShipmentCost.service.js';
 import { splitReturn } from './services/splitReturn.service.js';
+import { undoReturnResult } from './services/undoReturnResult.service.js';
 
 export const returnsServices = {
   acceptReturn,
@@ -29,4 +30,5 @@ export const returnsServices = {
   refundReturn,
   setReturnShipmentCost,
   splitReturn,
+  undoReturnResult,
 };

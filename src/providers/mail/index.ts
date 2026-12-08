@@ -32,9 +32,9 @@ export const mailProvider: MailProvider = pickProvider(
   providers,
 );
 
-// where the provider reports the events of the mails of the newsletters (the route lives in the
-// newsletters, newsletters.webhook.routes.ts); outside the request rate limit
-export const MAIL_WEBHOOK_PATH = `/api/newsletters/${mailProvider.name}/webhook`;
+// where the provider reports the events of the mails, of the newsletters and of the buyers (the
+// route is the module src/routes/api/mail); outside the request rate limit
+export const MAIL_WEBHOOK_PATH = `/api/mail/${mailProvider.name}/webhook`;
 
 const reasonOf = (err: unknown): unknown =>
   err instanceof AppError ? (err.details as { reason?: unknown } | undefined)?.reason : undefined;

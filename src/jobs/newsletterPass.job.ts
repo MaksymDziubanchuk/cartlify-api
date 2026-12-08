@@ -27,6 +27,8 @@ import {
   mailsSentOnDayOf,
   mailsWaiting,
   releaseRecipients,
+  refreshSnapshot,
+  sendingCampaigns,
   startCampaign,
   type ClaimedRecipient,
 } from '@routes/api/newsletters/services/helpers/sendingStore.helper.js';
@@ -113,6 +115,25 @@ const emptySummary = (reason: NewsletterPassReason): NewsletterPassSummary => ({
 });
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// The campaigns going out take their products again at each pass: a card shows the product as it is
+// then. One whose products cannot be read keeps the cards it has, the next pass tries again
+async function refreshSnapshots(opts: NewsletterPassOptions, now: Date): Promise<void> {
+  for (const campaign of await sendingCampaigns(opts.campaignIds)) {
+    try {
+      const snapshot = await resolveCampaignProducts(
+        campaign.content as unknown as Parameters<typeof resolveCampaignProducts>[0],
+        { now },
+      );
+      await refreshSnapshot(campaign.id, snapshot);
+    } catch (err) {
+      opts.log.warn(
+        { ...failureOf(err), campaignId: campaign.id },
+        'the products of a campaign going out were not taken again',
+      );
+    }
+  }
+}
 
 // Starts the campaigns whose time has come, the oldest first. The limit of the campaigns of the shop is
 // asked again for each, as the shop sets it now (it may have been lowered since the campaign was
@@ -390,6 +411,7 @@ export async function runNewsletterPass(
     const launch = await launchDueCampaigns(opts, clock());
     summary.launched = launch.launched;
     summary.cancelled = launch.cancelled;
+    await refreshSnapshots(opts, clock());
     summary.reason = await sendWithinLimit(opts, summary, clock, deadlineAt);
     await clearHalted(opts, summary);
     summary.finished = await finishCampaigns(clock(), opts.campaignIds);

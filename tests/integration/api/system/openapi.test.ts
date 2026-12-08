@@ -98,7 +98,7 @@ describe('GET /documentation/json', () => {
     ['get', '/api/favorites'],
     ['get', '/api/auth/csrf'],
     ['post', '/api/payments/stripe/webhook'],
-    ['post', '/api/newsletters/sendgrid/webhook'],
+    ['post', '/api/mail/sendgrid/webhook'],
   ])('asks no csrf header of %s %s', (method, path) => {
     const security = operation(method, path).security ?? [];
 
@@ -146,7 +146,7 @@ describe('the users routes', () => {
     [
       'delete',
       '/api/users/{userId}',
-      ['200', '400', '401', '403', '404', '409', '414', '429', '500', '503'],
+      ['200', '400', '401', '403', '404', '409', '413', '414', '415', '429', '500', '503'],
     ],
     [
       'delete',
@@ -634,7 +634,7 @@ describe('the payments routes', () => {
     // that fails, 503 for a server without its key
     [
       'post',
-      '/api/newsletters/sendgrid/webhook',
+      '/api/mail/sendgrid/webhook',
       ['200', '400', '401', '409', '413', '415', '500', '503'],
     ],
   ])('lists only the answers %s %s can give', (method, path, statuses) => {
@@ -788,7 +788,7 @@ describe('the refusals every route shares', () => {
       '/health/',
       '/ready/',
       '/api/payments/stripe/webhook',
-      '/api/newsletters/sendgrid/webhook',
+      '/api/mail/sendgrid/webhook',
       '/api/delivery/shippypro/webhook',
     ];
     const counted = operations().filter(({ path }) => !free.includes(path));

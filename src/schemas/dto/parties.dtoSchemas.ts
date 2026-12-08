@@ -120,7 +120,11 @@ const partiesListResponseSchema = {
   additionalProperties: false,
   properties: {
     items: { type: 'array', items: { $ref: 'partiesDetailResponseSchema#' } },
-    total: { type: 'integer', description: 'How many parties match, whatever the page.' },
+    total: {
+      'x-money': 'none',
+      type: 'integer',
+      description: 'How many parties match, whatever the page.',
+    },
     limit: { type: 'integer' },
     nextCursor: { type: ['string', 'null'] },
   },

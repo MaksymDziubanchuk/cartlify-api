@@ -208,6 +208,47 @@ describe('the setup of the app', () => {
     }
   });
 
+  // the admin started the setup in two browsers and confirms both at once: the first app wins, the
+  // other browser is told the app is set up, and the code of the winner opens the next login
+  it('lets one of two browsers that confirm the setup at once win', async () => {
+    const admin = await newUser({ role: 'ADMIN' });
+    const browsers = await Promise.all(
+      [1, 2].map(async () => {
+        const started = await postTwoFactor(
+          app,
+          csrf,
+          '/setup',
+          ticketCookieOf(await firstStep(admin)),
+        );
+        expect(started.statusCode).toBe(200);
+        return { ticket: ticketCookieOf(started), testApp: newTestApp(started.json().secret) };
+      }),
+    );
+
+    const answers = await Promise.all(
+      browsers.map((browser) =>
+        postTwoFactor(app, csrf, '/setup/confirm', browser.ticket, {
+          code: codeOf(browser.testApp),
+        }),
+      ),
+    );
+
+    expect(answers.map((answer) => answer.statusCode).sort()).toEqual([200, 409]);
+    expect(answers.find((answer) => answer.statusCode === 409)!.json()).toMatchObject({
+      errorCode: 'TWO_FACTOR_ALREADY_ENABLED',
+    });
+    expect(await auditEvents(admin.id)).toEqual(['two_factor.enable']);
+    const winner = browsers[answers.findIndex((answer) => answer.statusCode === 200)]!;
+    const login = await postTwoFactor(
+      app,
+      csrf,
+      '/verify',
+      ticketCookieOf(await firstStep(admin)),
+      { code: codeOf(winner.testApp) },
+    );
+    expect(login.statusCode).toBe(200);
+  });
+
   it('refuses the confirmation of a ticket the setup did not start', async () => {
     const admin = await newUser({ role: 'ADMIN' });
     const res = await postTwoFactor(
@@ -262,6 +303,20 @@ describe('the code of a login', () => {
     const again = await verify(user, { code });
     expect(again.statusCode).toBe(401);
     expect(again.json()).toMatchObject({ errorCode: 'TWO_FACTOR_CODE_INVALID' });
+  });
+
+  // the ticket holds no state of the server: a copy of a ticket that opened a session opens one more
+  // within its ten minutes, with the next code of the app (the code is the guard, docs/two-factor.md)
+  it('takes a ticket that opened a session once more with the next code of the app', async () => {
+    const { user, testApp } = await enrolled();
+    const ticket = ticketCookieOf(await firstStep(user));
+
+    const first = await postTwoFactor(app, csrf, '/verify', ticket, { code: codeOf(testApp) });
+    const second = await postTwoFactor(app, csrf, '/verify', ticket, { code: codeOf(testApp) });
+
+    expect(first.statusCode).toBe(200);
+    expect(second.statusCode).toBe(200);
+    expect(await loginLines(user.id)).toBe(2);
   });
 
   it('opens the session for a recovery code, mails the owner and writes the journal; the code works once', async () => {

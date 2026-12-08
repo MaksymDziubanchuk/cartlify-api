@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { prisma } from '@db/client.js';
 
 import { inRolledBackTx, type Actor, type DbSession } from '../../helpers/db.js';
-import { paidOrderOf, type DeliveryRule, type Items } from '../../helpers/dbOrders.js';
+import { paidOrderOf, shipIn, type DeliveryRule, type Items } from '../../helpers/dbOrders.js';
 import {
   DECIDE,
   SYSTEM,
@@ -76,7 +76,7 @@ let rounded: TestProduct[];
 
 beforeAll(async () => {
   buyer = await createUser();
-  admin = await createUser({ role: 'ADMIN' });
+  admin = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
   first = await createProduct({ price: 10, stock: 400 });
   second = await createProduct({ price: 15, stock: 400 });
@@ -113,10 +113,7 @@ async function soldOrder(db: DbSession, shipped = true): Promise<Sold> {
   const orderId = await paidOrderOf(db, buyer.id, admin.id, items, DELIVERY);
   if (shipped) {
     await asAdmin(db);
-    await db.rows(
-      `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-      orderId,
-    );
+    await shipIn(db, orderId);
   }
   return {
     orderId,

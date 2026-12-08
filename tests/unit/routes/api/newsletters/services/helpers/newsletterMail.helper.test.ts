@@ -58,8 +58,8 @@ describe('newsletterMailFor, for a reader', () => {
       subscriber: { manageToken: 'READER_TOKEN', unsubscribeToken: 'LEAVE_TOKEN' },
     });
 
-    expect(mail.html).toContain('http://localhost:3000/newsletter/manage#token=READER_TOKEN');
-    expect(mail.text).toContain('http://localhost:3000/newsletter/manage#token=READER_TOKEN');
+    expect(mail.html).toContain('https://shop.example.com/newsletter/manage#token=READER_TOKEN');
+    expect(mail.text).toContain('https://shop.example.com/newsletter/manage#token=READER_TOKEN');
     expect(mail.html).not.toContain('LEAVE_TOKEN');
     expect(mail.headers).toEqual({
       'List-Unsubscribe': '<http://localhost:4000/api/newsletters/unsubscribe/LEAVE_TOKEN?c=41>',

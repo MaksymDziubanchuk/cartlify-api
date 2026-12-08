@@ -1,8 +1,10 @@
 import { Prisma } from '@prisma/client';
 import type { AuthProvider, Role } from '@prisma/client';
-import { InternalError, ForbiddenError } from '@utils/errors.js';
+import { ConflictError, InternalError, ForbiddenError } from '@utils/errors.js';
 import { setAdminContext, setUserContext } from '@db/dbContext.service.js';
 import { cutProfileText } from '@helpers/profileText.js';
+
+import { isEmailHeld } from './emailHeld.helper.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -75,6 +77,10 @@ export async function upsertOAuthUserByEmail(
 
   // a provider account we have not seen: create the user, or find it by email below
   if (!u) {
+    // an address kept for someone makes no new account (the one before a change of the email of
+    // another account, the mailbox of a blocked account)
+    if (await isEmailHeld(tx, email)) throw new ConflictError('EMAIL_ALREADY_IN_USE');
+
     const inserted = await tx.$queryRaw<OAuthUserRow[]>`
       insert into cartlify.users (
         email,

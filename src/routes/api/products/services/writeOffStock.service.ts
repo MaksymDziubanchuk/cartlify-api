@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 
 import { isRetryableTxError, tx } from '@db/client.js';
+import { seesShopMoney } from '@db/moneyManager.helper.js';
 import { shopToday } from '@helpers/shopDay.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { writeStockOperationAuditLog } from '@db/adminAudit.helper.js';
@@ -41,6 +42,9 @@ export async function writeOffStock(dto: WriteOffStockDto): Promise<WriteOffStoc
   assertAdminActor(actorId, actorRole);
 
   const writeOff = normalizeWriteOffInput(dto);
+  // what a unit cost is money of the shop: an admin without the right of the money writes the units
+  // off and is not told it (the stock log keeps it)
+  const money = await seesShopMoney({ actorId: Number(actorId), actorRole });
   const items: WriteOffItem[] = await withVariantIds(writeOff.items, dto, { deleted: true });
   const variantIds = [...new Set(items.map((item) => item.variantId))].sort((a, b) => a - b);
   const writeOffId = dto.writeOffId?.toLowerCase() ?? randomUUID();
@@ -146,7 +150,7 @@ export async function writeOffStock(dto: WriteOffStockDto): Promise<WriteOffStoc
             batches: taken[index]!.map((line): WriteOffTakenDto => ({
               batchId: line.batchId,
               quantity: line.quantity,
-              unitCost: Number(line.unitCost),
+              unitCost: money ? Number(line.unitCost) : null,
             })),
           })),
           variants: stockSummaryOf(after, await expiredUnitsOf(db, variantIds)),

@@ -65,6 +65,7 @@ import { BadRequestError } from '@utils/errors.js';
 import { partyFromFormFields } from '@helpers/party.js';
 import { formTextField, formTextsOf, type TextsPatch } from '@helpers/texts.js';
 import { formParts } from '@helpers/formParts.js';
+import requireMoneyManager from '@middlewares/requireMoneyManager.js';
 import { MAX_ID } from '@schemas/idPathParam.js';
 import {
   reserveNextProductId,
@@ -488,6 +489,9 @@ const updateProductById: ControllerRouter<
         else popularityOverrideUntil = t;
       }
     }
+    // the guard of the route sees no parts of a form: the tax of a product is money of the shop, for
+    // root and an admin with the right of the money (decision 1 of the fourth check)
+    if (taxGroupId !== undefined || taxExceptions !== undefined) await requireMoneyManager(req);
     description = formTextsOf(description as string | undefined, descriptionLanguages);
   } else {
     // a json body changes the fields; the pictures are the business of the gallery routes

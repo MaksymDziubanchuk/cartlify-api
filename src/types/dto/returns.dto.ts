@@ -1,3 +1,4 @@
+import type { BouncedMailDto } from './orders.dto.js';
 import type {
   MoneyPart,
   MoneyPurpose,
@@ -58,6 +59,9 @@ export interface ReturnItemDto {
   refundFailure: { code: RefundFailure; text: string | null } | null;
   // why root closed the row without a refund
   refusedCode: ReturnCloseCode | null;
+  // the money of the row waits for root or an admin with the right of the money: an admin without
+  // it put the goods on the shelf, and their transfer takes the mark off
+  moneyAwaitsManager: boolean;
 }
 
 export interface ReturnDto {
@@ -97,6 +101,8 @@ export interface ReturnDto {
   // a dispute of the payment is open at the bank; a refund made by hand waits for root
   disputeOpen: boolean;
   handRefundPending: boolean;
+  // the mails of the statement that did not arrive at its email (orders.dto.ts, BouncedMailDto)
+  bouncedMails: BouncedMailDto[];
   // what a bank took for a dispute lost on an order sent waits for root
   bankMoneyPending: boolean;
   // what the statement still owes, what money already with the buyer covers, what the provider can
@@ -348,6 +354,10 @@ export interface CreateReturnBodyDto {
   // a moment of the past: when a parcel was refused at the door
   statedAt?: string;
   extendsId?: number;
+  // where the mails of the statement go when not to the account (a buyer of a deleted account
+  // wrote from another address): the email and the name the buyer gave
+  contactEmail?: string;
+  contactName?: string;
 }
 
 export interface CreateReturnDto extends CreateReturnBodyDto {
@@ -402,6 +412,19 @@ export interface ConfirmReturnProofDto extends ReturnParcelConfirmDto {
   actorId: UserId;
   actorRole: Role;
   returnId: number;
+}
+
+// POST /api/returns/:returnId/items/:itemId/result-undo
+export interface ReturnItemParamsDto {
+  returnId: number | string;
+  itemId: number | string;
+}
+
+export interface UndoReturnResultDto {
+  actorId: UserId;
+  actorRole: Role;
+  returnId: number;
+  itemId: number;
 }
 
 // POST /api/returns/:returnId/accept
@@ -587,6 +610,7 @@ export interface GetReturnsQueryDto {
   extended?: boolean;
   moneyHeld?: boolean;
   moneyShort?: boolean;
+  moneyAwaitsManager?: boolean;
   sortBy?: ReturnsSortBy;
   sortDir?: ReturnsSortDir;
   limit?: number;
@@ -617,8 +641,9 @@ export interface ReturnListItemDto {
   acceptedAt: string | null;
   // the units of all the rows, and the money of them
   units: number;
-  amount: number;
-  refundedAmount: number;
+  // the sums are null for an admin without the right of the money
+  amount: number | null;
+  refundedAmount: number | null;
   // what an open statement still has to send the buyer (the rows owed, their delivery, the way back:
   // the total of the money left of its card); null for a closed one
   moneyLeft: number | null;

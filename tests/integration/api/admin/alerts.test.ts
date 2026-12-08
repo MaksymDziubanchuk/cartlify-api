@@ -1,8 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/globals';
 
+import { shopSettings } from '@config/shopSettings.js';
 import { setUserContext } from '@db/dbContext.service.js';
 import { closeRedis, connectRedis } from '@redis/client.js';
+import { REDIS_ALERT_KINDS } from '@routes/api/admin/services/alerts.service.js';
 
 import { accessCookie } from '../../../helpers/actors.js';
 import { writeAlertNumbers } from '../../../helpers/alerts.js';
@@ -22,7 +24,7 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import { takeLogs } from '../../../helpers/logs.js';
-import { deliveryBody, placeOrder, seenStatusOf } from '../../../helpers/orders.js';
+import { deliveryBody, placeOrder, recordSend } from '../../../helpers/orders.js';
 import { moveClock } from '../../../helpers/payments.js';
 import { asAdmin, testTx } from '../../../helpers/db.js';
 import { resetShopSettings, setShopSettings } from '../../../helpers/shopSettings.js';
@@ -54,7 +56,7 @@ const newUser = async (opts: Parameters<typeof createUser>[0] = {}) => {
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
-  admin = await newUser({ role: 'ADMIN' });
+  admin = await newUser({ role: 'ADMIN', money: false });
   root = await newUser({ role: 'ROOT' });
 });
 
@@ -89,6 +91,7 @@ const ADMIN_KINDS = [
   'paid_orders_waiting',
   'shipped_orders_waiting',
   'pickup_not_collected',
+  'pickup_refusal_soon',
   'shipped_without_cost',
   'shipped_without_tracking',
   'parcels_not_collected',
@@ -96,6 +99,7 @@ const ADMIN_KINDS = [
   'parcels_coming_back',
   'parcels_lost',
   'parcels_ahead_of_order',
+  'parcels_problem',
   'out_of_stock',
   'low_stock',
   'products_without_shipping_data',
@@ -104,20 +108,14 @@ const ADMIN_KINDS = [
   'expiring_batches',
   'expired_batches',
   'chats_waiting',
-  'late_refunds',
-  'late_refunds_in_transit',
-  'late_refunds_failed',
-  'return_refunds_in_transit',
-  'return_refunds_failed',
-  'dispute_refunds_in_transit',
-  'disputes_to_answer',
-  'disputes_lost',
   'returns_manual_check',
   'returns_proof_waiting',
   'returns_goods_not_sent',
   'returns_money_late',
   'returns_goods_late',
+  'buyer_mails_bounced',
   'worker_stalled',
+  'automation_failed',
   'delivery_provider_down',
   'shop_settings_incomplete',
   'shop_locale_missing',
@@ -212,14 +210,10 @@ const runClock = (ms: number) => {
 
 const day = (days: number) => new Date(Date.now() + days * DAY).toISOString().slice(0, 10);
 
-// a paid order sent by hand the way an admin sends it: the status with the carrier, no cost yet
+// a paid order sent by hand the way an admin sends it: the send with the carrier, no cost yet
 async function sentOrder(actor: TestUser): Promise<number> {
   const orderId = await paidOrder();
-  const res = await change(actor, 'PATCH', `/api/orders/${orderId}/status`, {
-    from: await seenStatusOf(orderId),
-    status: 'shipped',
-    shipments: [{ carrier: 'DHL' }],
-  });
+  const res = await recordSend(app, csrf, actor, orderId, [{ carrier: 'DHL' }]);
   expect(res.statusCode).toBe(200);
   return orderId;
 }
@@ -236,16 +230,28 @@ const paidOrder = async () =>
 const shippedOrder = async () =>
   placeOrder(app, csrf, await newUser(), await createProduct({ price: 10, stock: 5 }), 'shipped');
 
-// the kinds of root alone, after the kinds of the newsletters: the refunds made by hand root decides
-// on, the warnings and the reviews of the provider, the actions of the admins
+// the kinds of root (and of an admin with the right of the money, the money ones), after the kinds
+// of the newsletters: each kind of refund apart, the disputes and the fees in another money (their
+// lists are the finances), the refunds made by hand root decides on, the warnings and the reviews of
+// the provider, then root alone: the actions of the admins and the tax
 const ROOT_KINDS = [
+  'late_refunds',
+  'late_refunds_in_transit',
+  'late_refunds_failed',
+  'return_refunds_in_transit',
+  'return_refunds_failed',
   'hand_refunds_in_transit',
   'hand_refunds_failed',
   'compensation_refunds_in_transit',
   'compensation_refunds_failed',
+  'dispute_refunds_in_transit',
   'dispute_refunds_failed',
+  'disputes_to_answer',
+  'disputes_lost',
+  'payment_fees_foreign',
   'bank_money_to_decide',
   'returns_money_short',
+  'returns_money_to_send',
   'hand_refunds_to_explain',
   'hand_refunds_to_decide',
   'fraud_warnings',
@@ -254,10 +260,12 @@ const ROOT_KINDS = [
   'receipts_not_issued',
   'receipts_refused',
   'admin_actions',
+  'shop_mails_bouncing',
   'tax_threshold_near',
   'tax_threshold_passed',
   'tax_threshold_dropped',
   'tax_sales_stopped',
+  'tax_vat_change_pending',
   'tax_parcel_limit_refusals',
   'tax_rate_soon',
   'tax_threshold_period_ended',
@@ -357,7 +365,7 @@ describe('GET /api/admin/alerts', () => {
   });
 
   it('names a kind not followed too, and with subscribed=true only the kinds that are followed', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     await turn(someone, 'low_stock', true);
     await turn(someone, 'chats_waiting', true);
 
@@ -373,7 +381,7 @@ describe('GET /api/admin/alerts', () => {
   });
 
   it('counts nothing of a kind with numbers until the actor writes them: the server gives none', async () => {
-    const fresh = await createUser({ role: 'ADMIN' });
+    const fresh = await createUser({ role: 'ADMIN', money: false });
     userIds.push(fresh.id);
     await createProduct({ price: 10, stock: 5 });
 
@@ -422,7 +430,7 @@ describe('GET /api/admin/alerts', () => {
 
 describe('the cases of each kind: the alert counts what its list shows', () => {
   it('paid orders to ship', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const paid = await paidOrder();
     const shipped = await shippedOrder();
 
@@ -439,7 +447,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   // an order held from its sending waits for the bank or for root, not for the shop to send it:
   // the provider reviews its payment here (review.opened holds it the way the webhook does)
   it('paid orders to ship leave out an order something holds, until the hold goes', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const held = await paidOrder();
     const review = `prv_alerts_${held}`;
     await asAdmin(
@@ -462,7 +470,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('shipped orders not delivered for the days of the threshold', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const shipped = await shippedOrder();
     await setThreshold(someone, 'shipped_orders_waiting', 2);
 
@@ -486,7 +494,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('shipped orders left out when they are pickups, which have a kind of their own', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const { address: _address, ...person } = deliveryBody;
     const pickup = await placeOrder(
       app,
@@ -529,7 +537,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('pickups ready and not collected for the days of the threshold', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const { address: _address, ...person } = deliveryBody;
     const pickup = await placeOrder(
       app,
@@ -549,19 +557,57 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
     await expectCounted(someone, 'pickup_not_collected', pickup);
   });
 
-  it('sends the shop owes something for and has written no cost of, for the days of the threshold', async () => {
+  // the buyer was reminded to collect a pickup and the system refuses it as many days later: the
+  // shop is told at once, whatever an admin follows (no threshold), with the moment of the refusal
+  // (fable-final-3, V1: a pickup handed over and not marked collected)
+  it('pickups the system will refuse, at once, with the moment of the refusal', async () => {
+    const someone = await newUser({ role: 'ADMIN', money: false });
+    const { address: _address, ...person } = deliveryBody;
+    const pickupOf = async () =>
+      placeOrder(
+        app,
+        csrf,
+        await newUser(),
+        await createProduct({ price: 10, stock: 5 }),
+        'shipped',
+        1,
+        { ...person, method: 'pickup' },
+      );
+    const reminded = await pickupOf();
+    const waiting = await pickupOf();
+
+    expect((await alertOf(someone, 'pickup_refusal_soon')).threshold).toBeNull();
+    await expectNotCounted(someone, 'pickup_refusal_soon', reminded);
+    await asAdmin(
+      (tx) =>
+        tx.$queryRaw`select cartlify.mark_pickup_reminded(${reminded}::int, null::timestamp) as marked`,
+    );
+
+    await expectCounted(someone, 'pickup_refusal_soon', reminded);
+    await expectNotCounted(someone, 'pickup_refusal_soon', waiting);
+    const page = await listOf(someone, 'pickup_refusal_soon', { q: reminded, limit: 100 });
+    const row = page.items.find((one) => one.id === reminded) as
+      { id: number; pickupRefusalAt?: string } | undefined;
+    const { pickupRemindedAt } = await asAdmin((tx) =>
+      tx.order.findUniqueOrThrow({ where: { id: reminded }, select: { pickupRemindedAt: true } }),
+    );
+    expect(row?.pickupRefusalAt).toBe(
+      new Date(pickupRemindedAt!.getTime() + shopSettings().pickupKeepDays * DAY).toISOString(),
+    );
+    expect(
+      theOrderIn(await listOf(someone, 'pickup_refusal_soon', { q: waiting, limit: 100 }), waiting),
+    ).toEqual([]);
+  });
+
+  // the cost waits for a person with the right of the money (group money): no threshold, a send
+  // without its cost is a case at once
+  it('sends the shop has written no cost of, at once', async () => {
+    // the cost of a send is written by an admin with the right of the money
     const someone = await newUser({ role: 'ADMIN' });
     const sent = await sentOrder(someone);
     const [send] = await sendsOf(sent);
-    await setThreshold(someone, 'shipped_without_cost', 2);
 
-    expect(
-      theOrderIn(await listOf(someone, 'shipped_without_cost', { q: sent, limit: 100 }), sent),
-    ).toEqual([]);
-    await expectNotCounted(someone, 'shipped_without_cost', sent);
-
-    runClock(3 * DAY);
-
+    expect((await alertOf(someone, 'shipped_without_cost')).threshold).toBeNull();
     expect(
       theOrderIn(await listOf(someone, 'shipped_without_cost', { q: sent, limit: 100 }), sent),
     ).toEqual([sent]);
@@ -578,27 +624,10 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
     await expectNotCounted(someone, 'shipped_without_cost', sent);
   });
 
-  it('a send taken back that the shop owes nothing for is no case', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
-    const sent = await sentOrder(someone);
-    // rolled back and the send is not owed
-    const back = await change(someone, 'PATCH', `/api/orders/${sent}/status`, {
-      from: await seenStatusOf(sent),
-      status: 'paid',
-      keepShippingCost: false,
-    });
-    expect(back.statusCode).toBe(200);
-    await setThreshold(someone, 'shipped_without_cost', 1);
-
-    runClock(2 * DAY);
-
-    await expectNotCounted(someone, 'shipped_without_cost', sent);
-  });
-
   // the cases of the kinds about the stock and the shipping data are variants: a product with three
   // variants without stock is three cases, a variant taken out of sale is none
   it('variants of the catalog that lack the weight or the sizes', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const bare = await createProduct({ price: 10, stock: 3 });
     const whole = await createProduct({
       price: 10,
@@ -622,7 +651,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('counts the shipping data of each variant of a product on its own', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const product = await createProduct({
       price: 10,
       stock: 3,
@@ -659,7 +688,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   }
 
   it('variants that lack a characteristic their category requires', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const { id: categoryId } = await createCategory();
     const colour = await requiredIn(categoryId);
     const lacks = await createProduct({ categoryId, price: 10, stock: 3 });
@@ -674,7 +703,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('counts the variants of a product that lack it one by one, and not those taken out of sale', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const { id: categoryId } = await createCategory();
     await requiredIn(categoryId);
     const product = await createProduct({ categoryId, price: 10, stock: 3 });
@@ -692,7 +721,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('counts the variants of a category that inherits the requirement of its parent', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const { id: parentId } = await createCategory();
     const { id: childId } = await createCategory({ parentId });
     await requiredIn(parentId);
@@ -702,7 +731,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('does not count the variants of a product removed from the catalog as lacking a required characteristic', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const { id: categoryId } = await createCategory();
     await requiredIn(categoryId);
     const removed = await createProduct({ categoryId, price: 10, stock: 3 });
@@ -712,7 +741,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('products none of whose variants a buyer sees', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const { id: categoryId } = await createCategory();
     const noPicture = await createProduct({ categoryId, price: 10, stock: 3 });
     await stripVariantImages(noPicture.variantId);
@@ -736,7 +765,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('does not count a product removed from the catalog as hidden from buyers: it was removed on purpose', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const removed = await createProduct({ price: 10, stock: 3 });
     await deleteProductFromCatalog(removed.id);
 
@@ -744,7 +773,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('variants of the catalog with no free units', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const none = await createProduct({ price: 10, stock: 0 });
     const some = await createProduct({ price: 10, stock: 3 });
 
@@ -759,7 +788,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('counts a product with three variants without stock as three cases, the ones in sale only', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const product = await createProduct({ price: 10, stock: 0 });
     const second = await createVariant(product.id, { price: 10, stock: 0 });
     const third = await createVariant(product.id, { price: 10, stock: 0 });
@@ -781,7 +810,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('counts the variants of a product removed from the catalog in none of the kinds of the stock', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const none = await createProduct({ price: 10, stock: 0 });
     const few = await createProduct({ price: 10, stock: 2 });
     await deleteProductFromCatalog(none.id);
@@ -793,7 +822,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('variants of the catalog with free units up to the threshold', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const few = await createProduct({ price: 10, stock: 2 });
     const more = await createProduct({ price: 10, stock: 8 });
 
@@ -815,7 +844,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('counts the free units of each variant on its own, and not those of a variant taken out of sale', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     // the product has plenty in all, but one variant has few
     const product = await createProduct({ price: 10, stock: 20 });
     const few = await createVariant(product.id, { price: 10, stock: 2 });
@@ -831,7 +860,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('batches whose last good day is within the days of the threshold', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const product = await createProduct({ price: 10, stock: 0 });
     const soon = await receiveBatch(product.id, { quantity: 3, expiresAt: day(3) });
     const later = await receiveBatch(product.id, { quantity: 3, expiresAt: day(30) });
@@ -850,7 +879,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('batches that are over with units left', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const product = await createProduct({ price: 10, stock: 0 });
     const over = await receiveBatch(product.id, { quantity: 3, expiresAt: day(1) });
     const good = await receiveBatch(product.id, { quantity: 3, expiresAt: day(30) });
@@ -865,7 +894,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('shows the batches of a variant taken out of sale, in the kinds of the batches', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const product = await createProduct({ price: 10, stock: 0 });
     const soon = await receiveBatch(product.id, { quantity: 3, expiresAt: day(3) });
     const over = await receiveBatch(product.id, { quantity: 3, expiresAt: day(1) });
@@ -885,7 +914,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('shows the batches of a variant by its id in the lists of the kinds of the batches', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const product = await createProduct({ price: 10, stock: 0 });
     const other = await createVariant(product.id, { price: 10, stock: 0 });
     const ofFirst = await receiveBatch(product.id, { quantity: 1, expiresAt: day(2) });
@@ -900,7 +929,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
   });
 
   it('chats with a message that waits for an admin', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     const waiting = await createChatThread((await newUser()).id, { type: 'admin' });
     const bot = await createChatThread((await newUser()).id, { type: 'bot' });
 
@@ -926,7 +955,7 @@ describe('the cases of each kind: the alert counts what its list shows', () => {
 
   it('the actions of the admins for root within the hours of the threshold', async () => {
     const someRoot = await newUser({ role: 'ROOT' });
-    const someAdmin = await newUser({ role: 'ADMIN' });
+    const someAdmin = await newUser({ role: 'ADMIN', money: false });
     const orderId = await paidOrder();
     const ofAdmin = await logLine(someAdmin, orderId, 'note');
     const ofRoot = await logLine(someRoot, orderId, 'note');
@@ -956,7 +985,7 @@ describe('the subscriptions to the alerts', () => {
     (await subscriptionsOf(actor)).find((item) => item.kind === kind);
 
   it('has no kind followed and no number written for a new admin: the server gives none', async () => {
-    const fresh = await createUser({ role: 'ADMIN' });
+    const fresh = await createUser({ role: 'ADMIN', money: false });
     userIds.push(fresh.id);
     const items = await subscriptionsOf(fresh);
 
@@ -967,8 +996,8 @@ describe('the subscriptions to the alerts', () => {
       shipped_orders_waiting: { value: null, min: 1, max: 365, unit: 'days', window: null },
       low_stock: { value: null, min: 1, max: 100_000, unit: 'units', window: null },
       expiring_batches: { value: null, min: 1, max: 365, unit: 'days', window: null },
-      late_refunds_in_transit: { value: null, min: 1, max: 365, unit: 'days', window: null },
       worker_stalled: { value: null, min: 60, max: 86_400, unit: 'seconds', window: null },
+      automation_failed: { value: null, min: 1, max: 720, unit: 'hours', window: null },
     });
   });
 
@@ -979,11 +1008,13 @@ describe('the subscriptions to the alerts', () => {
     expect(await itemOf(fresh, 'admin_actions')).toEqual({
       kind: 'admin_actions',
       subscribed: false,
+      mail: 'none',
       threshold: { value: null, min: 1, max: 720, unit: 'hours', window: null },
     });
     expect(await itemOf(fresh, 'tax_parcel_limit_refusals')).toEqual({
       kind: 'tax_parcel_limit_refusals',
       subscribed: false,
+      mail: 'none',
       threshold: {
         value: null,
         min: 1,
@@ -995,8 +1026,8 @@ describe('the subscriptions to the alerts', () => {
   });
 
   it('follows a kind with numbers only once they are written, and keeps them while it is followed', async () => {
-    const first = await createUser({ role: 'ADMIN' });
-    const second = await createUser({ role: 'ADMIN' });
+    const first = await createUser({ role: 'ADMIN', money: false });
+    const second = await createUser({ role: 'ADMIN', money: false });
     userIds.push(first.id, second.id);
 
     const early = await turn(first, 'low_stock', true);
@@ -1027,14 +1058,19 @@ describe('the subscriptions to the alerts', () => {
   it.each(['variants_missing_required', 'products_hidden_from_buyers'])(
     'follows %s and stops for one admin, a kind without a threshold',
     async (kind) => {
-      const first = await newUser({ role: 'ADMIN' });
-      const second = await newUser({ role: 'ADMIN' });
-      expect(await itemOf(first, kind)).toEqual({ kind, subscribed: false, threshold: null });
+      const first = await newUser({ role: 'ADMIN', money: false });
+      const second = await newUser({ role: 'ADMIN', money: false });
+      expect(await itemOf(first, kind)).toEqual({
+        kind,
+        subscribed: false,
+        threshold: null,
+        mail: 'none',
+      });
 
       const on = await turn(first, kind, true);
 
       expect(on.statusCode).toBe(200);
-      expect(on.json()).toEqual({ kind, subscribed: true, threshold: null });
+      expect(on.json()).toEqual({ kind, subscribed: true, threshold: null, mail: 'none' });
       expect((await alertOf(first, kind)).subscribed).toBe(true);
       expect((await alertOf(second, kind)).subscribed).toBe(false);
       // the notifications ask for the kinds that are followed
@@ -1046,7 +1082,7 @@ describe('the subscriptions to the alerts', () => {
   );
 
   it('takes a kind turned off twice as off', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     await turn(someone, 'chats_waiting', false);
 
     const again = await turn(someone, 'chats_waiting', false);
@@ -1075,8 +1111,8 @@ describe('the subscriptions to the alerts', () => {
 
 describe('PUT /api/admin/alerts/subscriptions/:kind/threshold', () => {
   it('keeps the threshold an admin sets, for that admin only, until it is taken away', async () => {
-    const first = await newUser({ role: 'ADMIN' });
-    const second = await newUser({ role: 'ADMIN' });
+    const first = await newUser({ role: 'ADMIN', money: false });
+    const second = await newUser({ role: 'ADMIN', money: false });
 
     const res = await setThreshold(first, 'shipped_orders_waiting', 3);
 
@@ -1084,6 +1120,7 @@ describe('PUT /api/admin/alerts/subscriptions/:kind/threshold', () => {
     expect(res.json()).toEqual({
       kind: 'shipped_orders_waiting',
       subscribed: false,
+      mail: 'none',
       threshold: { value: 3, min: 1, max: 365, unit: 'days', window: null },
     });
     expect((await alertOf(first, 'shipped_orders_waiting')).threshold).toBe(3);
@@ -1098,7 +1135,7 @@ describe('PUT /api/admin/alerts/subscriptions/:kind/threshold', () => {
   });
 
   it('keeps a kind followed followed when its threshold changes', async () => {
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     await turn(someone, 'low_stock', true);
 
     const res = await setThreshold(someone, 'low_stock', 20);
@@ -1136,14 +1173,18 @@ describe('PUT /api/admin/alerts/subscriptions/:kind/threshold', () => {
     ['shipped_orders_waiting', 366, { min: 1, max: 365 }],
     ['worker_stalled', 30, { min: 60, max: 86_400 }],
   ])('answers ALERT_THRESHOLD_INVALID for %s at %p', async (kind, value, range) => {
-    const res = await setThreshold(await newUser({ role: 'ADMIN' }), kind, value);
+    const res = await setThreshold(await newUser({ role: 'ADMIN', money: false }), kind, value);
 
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ errorCode: 'ALERT_THRESHOLD_INVALID', details: range });
   });
 
   it.each([0, 1.5, 'often', null])('refuses a threshold of %p', async (value) => {
-    const res = await setThreshold(await newUser({ role: 'ADMIN' }), 'low_stock', value);
+    const res = await setThreshold(
+      await newUser({ role: 'ADMIN', money: false }),
+      'low_stock',
+      value,
+    );
 
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ errorCode: 'VALIDATION_ERROR' });
@@ -1152,7 +1193,7 @@ describe('PUT /api/admin/alerts/subscriptions/:kind/threshold', () => {
   it.each(['paid_orders_waiting', 'variants_missing_required', 'products_hidden_from_buyers'])(
     'answers ALERT_THRESHOLD_NOT_FOUND for %s, a kind without a threshold',
     async (kind) => {
-      const res = await setThreshold(await newUser({ role: 'ADMIN' }), kind, 3);
+      const res = await setThreshold(await newUser({ role: 'ADMIN', money: false }), kind, 3);
 
       expect(res.statusCode).toBe(404);
       expect(res.json()).toMatchObject({ errorCode: 'ALERT_THRESHOLD_NOT_FOUND' });
@@ -1160,7 +1201,11 @@ describe('PUT /api/admin/alerts/subscriptions/:kind/threshold', () => {
   );
 
   it('answers ALERT_KIND_NOT_FOUND for a kind of root for an admin', async () => {
-    const res = await setThreshold(await newUser({ role: 'ADMIN' }), 'admin_actions', 3);
+    const res = await setThreshold(
+      await newUser({ role: 'ADMIN', money: false }),
+      'admin_actions',
+      3,
+    );
 
     expect(res.statusCode).toBe(404);
     expect(res.json()).toMatchObject({ errorCode: 'ALERT_KIND_NOT_FOUND' });
@@ -1177,8 +1222,8 @@ describe('PUT /api/admin/alerts/subscriptions/:kind/threshold', () => {
 describe('a case of an alert put aside', () => {
   it('leaves the count of the admin who put it aside, for that admin only', async () => {
     const orderId = await paidOrder();
-    const someone = await newUser({ role: 'ADMIN' });
-    const other = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
+    const other = await newUser({ role: 'ADMIN', money: false });
 
     const res = await dismiss(someone, 'paid_orders_waiting', orderId);
 
@@ -1194,7 +1239,7 @@ describe('a case of an alert put aside', () => {
 
   it('is listed for the admin and comes back when the admin takes it back', async () => {
     const orderId = await paidOrder();
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     await dismiss(someone, 'paid_orders_waiting', orderId);
 
     expect((await dismissalsOf(someone)).json()).toEqual({
@@ -1217,15 +1262,10 @@ describe('a case of an alert put aside', () => {
 
   it('goes by itself once the case is over', async () => {
     const orderId = await paidOrder();
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     await dismiss(someone, 'paid_orders_waiting', orderId);
 
-    const shipped = await app.inject({
-      method: 'PATCH',
-      url: `/api/orders/${orderId}/status`,
-      headers: withCsrf(csrf, accessCookie(someone)),
-      payload: { from: await seenStatusOf(orderId), status: 'shipped' },
-    });
+    const shipped = await recordSend(app, csrf, someone, orderId);
     expect(shipped.statusCode).toBe(200);
 
     expect((await alertOf(someone, 'paid_orders_waiting')).dismissed).toBe(0);
@@ -1234,7 +1274,7 @@ describe('a case of an alert put aside', () => {
 
   it('takes a case put aside twice as aside', async () => {
     const orderId = await paidOrder();
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     await dismiss(someone, 'paid_orders_waiting', orderId);
 
     const again = await dismiss(someone, 'paid_orders_waiting', orderId);
@@ -1248,7 +1288,7 @@ describe('a case of an alert put aside', () => {
     ['a kind with no cases', 'worker_stalled'],
     ['a kind of root for an admin', 'admin_actions'],
   ])('answers ALERT_KIND_NOT_FOUND for %s', async (_case, kind) => {
-    const res = await dismiss(await newUser({ role: 'ADMIN' }), kind, 1);
+    const res = await dismiss(await newUser({ role: 'ADMIN', money: false }), kind, 1);
 
     expect(res.statusCode).toBe(404);
     expect(res.json()).toMatchObject({ errorCode: 'ALERT_KIND_NOT_FOUND' });
@@ -1265,7 +1305,7 @@ describe('a case of an alert put aside', () => {
   // not put aside or taken back
   it('counts every case while Redis is down and puts none aside', async () => {
     const orderId = await paidOrder();
-    const someone = await newUser({ role: 'ADMIN' });
+    const someone = await newUser({ role: 'ADMIN', money: false });
     await dismiss(someone, 'paid_orders_waiting', orderId);
     await closeRedis();
 
@@ -1283,5 +1323,31 @@ describe('a case of an alert put aside', () => {
     }
 
     expect((await alertOf(someone, 'paid_orders_waiting')).dismissed).toBe(1);
+  });
+
+  // a kind counted from what Redis keeps does not know its state without Redis: its count is null,
+  // never a quiet 0 (fable-recheck4, 20); a kind of the database counts as before
+  it('tells no count of a kind kept in Redis while Redis is down', async () => {
+    const owner = await newUser({ role: 'ROOT' });
+    await writeAlertNumbers(owner, {
+      worker_stalled: { value: 180 },
+      automation_failed: { value: 24 },
+    });
+    await closeRedis();
+
+    let alerts: { alerts: { kind: string; count: number | null }[] };
+    try {
+      alerts = await alertsOf(owner);
+    } finally {
+      await connectRedis(app.log);
+    }
+
+    const countOf = (kind: string) => alerts.alerts.find((alert) => alert.kind === kind)?.count;
+    // the kinds root follows with their numbers written (a kind without them counts nothing)
+    for (const kind of ['worker_stalled', 'automation_failed', 'newsletter_sending_halted']) {
+      expect(REDIS_ALERT_KINDS.has(kind as never)).toBe(true);
+      expect(countOf(kind)).toBeNull();
+    }
+    expect(countOf('paid_orders_waiting')).toEqual(expect.any(Number));
   });
 });

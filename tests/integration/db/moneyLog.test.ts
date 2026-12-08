@@ -5,7 +5,7 @@ import { prisma } from '@db/client.js';
 import { MONEY_LOG_EVENTS } from '@config/journalEvents.js';
 
 import { inCommittedTx, inRolledBackTx, type Actor } from '../../helpers/db.js';
-import { paidOrderOf } from '../../helpers/dbOrders.js';
+import { PICKUP, paidOrderOf } from '../../helpers/dbOrders.js';
 import { inOwnerTx, type OwnerSession } from '../../helpers/ownerDb.js';
 import {
   closeSessions,
@@ -526,12 +526,13 @@ describe('an order that something holds is not sent', () => {
   // the holds are written by the functions of the database that follow the provider and decide for
   // root (a later step of the money work); here the guard and the check of the order, with the list
   // written as the owner writes it. The order is one the payment left (committed: the owner is
-  // another connection), every change the test makes is rolled back
+  // another connection), every change the test makes is rolled back; a pickup, whose status an
+  // admin steps (an order sent by parcels follows them, delivery.test.ts)
   let orderId: number;
 
   beforeAll(async () => {
     orderId = await inCommittedTx((db) =>
-      paidOrderOf(db, buyer.id, admin.id, [[product.variantId, 1]]),
+      paidOrderOf(db, buyer.id, admin.id, [[product.variantId, 1]], {}, PICKUP),
     );
   });
 

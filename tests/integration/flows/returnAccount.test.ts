@@ -21,6 +21,7 @@ import {
   withdrawalLinkIn,
 } from '../../helpers/returnJourney.js';
 import { refundsOf } from '../../helpers/stripe.js';
+import { giveMoneyRight } from '../../helpers/moneyManager.js';
 
 // The buyer withdraws from their account (docs/return-scenarios.md, 1 and 2), each step with what
 // its actor sees: the buyer the page of the order and the mails, the admin the list and the cards.
@@ -41,6 +42,8 @@ beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
   admin = await createUser({ role: 'ADMIN' });
+  // the money ahead of the goods is for an admin root allowed to handle the money (decision 10)
+  await giveMoneyRight((await createUser({ role: 'ROOT' })).id, admin.id);
   userIds.push(admin.id);
 });
 
@@ -108,10 +111,7 @@ describe('the buyer withdraws from their account', () => {
 
   it('after the order was sent: the parcel by the link of the mail, the money ahead of the goods, the goods in', async () => {
     const { buyer, product, orderId, paymentId } = await buyerWithOrder(2);
-    expect(
-      (await j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' }))
-        .statusCode,
-    ).toBe(200);
+    expect((await j.post(admin, `/api/orders/${orderId}/shipments`)).statusCode).toBe(200);
     const before = await stockOf(product);
     const mails = watchMail();
 
@@ -175,10 +175,7 @@ describe('the buyer withdraws from their account', () => {
 
   it('writes the parcel on the page of the order in the account, and the admin sees it on the card', async () => {
     const { buyer, orderId } = await buyerWithOrder(1);
-    expect(
-      (await j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' }))
-        .statusCode,
-    ).toBe(200);
+    expect((await j.post(admin, `/api/orders/${orderId}/shipments`)).statusCode).toBe(200);
     const mails = watchMail();
     const made = await j.post(buyer, `/api/orders/${orderId}/withdrawal`);
     const returnId = made.json().withdrawals[0].id as number;

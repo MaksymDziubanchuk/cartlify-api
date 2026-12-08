@@ -3,6 +3,7 @@ import { shopSettings } from '@config/shopSettings.js';
 import { greetingOf } from '@services/email/greeting.js';
 import { renderTemplate } from '@services/email/renderTemplate.js';
 import { sellerLineOf } from '@services/email/seller.js';
+import { mailMoment } from '../mailTime.js';
 
 // the second step of the login of an admin or root was set up (enabled) or moved to a new app
 // (replaced), root reset it (reset), or an admin or root logged in with a recovery code (recovery:
@@ -21,9 +22,6 @@ export type TwoFactorNoticeTemplateArgs = {
   locale: string;
 };
 
-// "2026-11-25 09:05 UTC"
-const utcMinute = (date: Date) => `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
-
 // the mail itself is twoFactorNotice.html and twoFactorNotice.txt next to this file
 export function buildTwoFactorNoticeTemplate(args: TwoFactorNoticeTemplateArgs): {
   subject: string;
@@ -37,7 +35,11 @@ export function buildTwoFactorNoticeTemplate(args: TwoFactorNoticeTemplateArgs):
   if (!loginUrl) throw new Error('LOGIN_URL_REQUIRED');
 
   const key = (name: string) => `twoFactorNotice.${args.kind}${name}`;
-  const words = { appName, at: utcMinute(args.at), left: String(args.recoveryCodesLeft ?? 0) };
+  const words = {
+    appName,
+    at: mailMoment(args.at, locale),
+    left: String(args.recoveryCodesLeft ?? 0),
+  };
 
   const values = {
     lang: locale,

@@ -455,8 +455,8 @@ describe('buildReturnClosedTemplate', () => {
       'We sent you €10.00. It goes back the way you paid. Your bank shows it within a few days.',
     );
     expect(html).toContain('It goes back the way you paid.');
-    expect(text).toContain('Returned to you:\n- Desk lamp x 1');
-    expect(text).toContain('Not returned:\n- Notebook x 2 (the package was opened)');
+    expect(text).toContain('Money returned for:\n- Desk lamp x 1');
+    expect(text).toContain('No money returned for:\n- Notebook x 2 (the package was opened)');
     expect(html).toContain('the package was opened');
   });
 
@@ -469,7 +469,7 @@ describe('buildReturnClosedTemplate', () => {
 
     expect(text).toContain('No money is returned for this statement.');
     expect(text).not.toContain('It goes back the way you paid.');
-    expect(text).not.toContain('Returned to you:');
+    expect(text).not.toContain('Money returned for:');
   });
 
   // where the money came from, each told as the buyer finds it
@@ -566,7 +566,7 @@ describe('buildReturnClosedTemplate', () => {
   it('leaves the list of the declined out when every unit went back', () => {
     const { text } = buildReturnClosedTemplate({ ...base, declined: [] });
 
-    expect(text).not.toContain('Not returned:');
+    expect(text).not.toContain('No money returned for:');
   });
 
   it.each([
@@ -597,7 +597,7 @@ describe('buildReturnClosedTemplate', () => {
       hideItems: true,
     });
 
-    for (const part of ['Desk lamp', 'Notebook', 'Returned to you:', 'Not returned:']) {
+    for (const part of ['Desk lamp', 'Notebook', 'Money returned for:', 'No money returned for:']) {
       expect(text).not.toContain(part);
       expect(html).not.toContain(part);
     }
@@ -617,9 +617,9 @@ describe('buildReturnClosedTemplate', () => {
     const uk = buildReturnClosedTemplate({ ...base, locale: 'uk' });
     const es = buildReturnClosedTemplate({ ...base, locale: 'es' });
 
-    expect(en.text).toContain('Returned to you:');
-    expect(uk.text).toContain('Повернено вам:');
-    expect(es.text).toContain('Devuelto a ti:');
+    expect(en.text).toContain('Money returned for:');
+    expect(uk.text).toContain('Гроші повернено за:');
+    expect(es.text).toContain('Dinero devuelto por:');
     expect(uk.subject).toContain('закрито');
     expect(es.subject).toContain('cerró');
     expect(uk.text).toContain('Ми надіслали вам 10');
@@ -690,13 +690,13 @@ describe('buildReturnReceivedTemplate', () => {
     shippingPaidBy: 'buyer' as const,
   };
 
-  it('is the notice of the statement with its date and time in utc, and lists what it names', () => {
+  it('is the notice of the statement with its date and time in the zone of the shop, and lists what it names', () => {
     const { subject, text, html } = buildReturnReceivedTemplate(base);
 
     expect(subject).toBe('Cartlify — Withdrawal from order #42 registered');
-    expect(text).toContain('on 2 November 2026 at 10:05 (UTC).');
+    expect(text).toContain('on 2 November 2026 at 11:05 (Europe/Madrid).');
     expect(text).toContain('- Desk lamp x 2');
-    expect(html).toContain('2 November 2026 at 10:05 (UTC)');
+    expect(html).toContain('2 November 2026 at 11:05 (Europe/Madrid)');
   });
 
   // the time zone of the shop: the time of the statement names it, the day to send by is its day
@@ -822,17 +822,17 @@ describe('buildReturnReceivedTemplate', () => {
       }
     });
 
-    it('tells a statement an admin checks by hand that nothing is sent yet, names no goods, and says whom to write if it was not them', () => {
+    // the acknowledgement of a withdrawal holds what was stated, its date and its time (Directive
+    // 2011/83/EU, art. 11a, by Directive 2023/2673): the units the person stated, which the form
+    // showed them once they gave the facts of the recipient
+    it('tells a statement an admin checks by hand that nothing is sent yet, names the units stated, and says whom to write if it was not them', () => {
       const { text, html } = buildReturnReceivedTemplate({ ...form, manualCheck: true, proofUrl });
 
       expect(text).toContain('Our team checks your statement against the order and writes to you.');
       expect(text).toContain('Please do not send anything until then.');
       expect(text).toContain('If you did not make this statement, write to us.');
-      // anybody who knows the number of an order and the name of its recipient can send one: the
-      // mail does not tell what the order holds
-      expect(text).not.toContain('Desk lamp');
-      expect(html).not.toContain('Desk lamp');
-      expect(html).not.toContain('>Qty<');
+      expect(text).toContain('Desk lamp');
+      expect(html).toContain('Desk lamp');
       expect(() =>
         buildReturnReceivedTemplate({ ...form, manualCheck: true, items: [] }),
       ).not.toThrow();

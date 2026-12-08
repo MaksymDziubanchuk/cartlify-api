@@ -1,4 +1,5 @@
 import { failureCodeOf, failureOf } from '@helpers/failureOf.js';
+import { markWorkerBeat, markWorkerStarted, markWorkerStopped } from '@redis/workerBeats.js';
 import { asAutomation, writeSystemFailure } from '@db/systemLog.helper.js';
 
 import { voidPendingParcels } from '../routes/api/orders/services/voidParcels.service.js';
@@ -25,6 +26,7 @@ async function sweep(log: WorkerLogger): Promise<void> {
   try {
     const voided = await asAutomation('worker.parcel_void', () => voidPendingParcels(log));
     if (voided > 0) log.info({ voided }, 'parcel void worker voided parcels');
+    await markWorkerBeat('parcel_void');
   } catch (err: unknown) {
     // a failure of the sweep is logged and the next run tries again; the parcels keep waiting
     log.error(failureOf(err), 'parcel void worker failed');
@@ -46,6 +48,7 @@ async function sweep(log: WorkerLogger): Promise<void> {
 
 export function startParcelVoidWorker(log: WorkerLogger): void {
   if (timer) return;
+  markWorkerStarted('parcel_void');
 
   timer = setInterval(() => {
     if (currentRun) return;
@@ -60,6 +63,7 @@ export function startParcelVoidWorker(log: WorkerLogger): void {
 }
 
 export async function stopParcelVoidWorker(): Promise<void> {
+  markWorkerStopped('parcel_void');
   if (timer) {
     clearInterval(timer);
     timer = null;

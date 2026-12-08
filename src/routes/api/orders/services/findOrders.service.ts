@@ -2,8 +2,9 @@ import type { Prisma } from '@prisma/client';
 
 import { undoneTx, tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
+import { seesShopMoney } from '@db/moneyManager.helper.js';
 import { toCsv, type CsvColumn } from '@helpers/csv.js';
-import { InternalError, isAppError } from '@utils/errors.js';
+import { ForbiddenError, InternalError, isAppError } from '@utils/errors.js';
 
 import {
   freshenUnconfirmedOrders,
@@ -22,9 +23,18 @@ import {
   shipmentCostsOf,
 } from './helpers/index.js';
 import { ordersOfParcelCase } from './helpers/parcelCases.helper.js';
+import { pickupsRefusedSoon } from './helpers/pickupRefusal.helper.js';
 
-import type { FindOrdersDto, GetOrdersResponseDto, OrderBuyerDto } from 'types/dto/orders.dto.js';
+import type {
+  FindOrdersDto,
+  GetOrdersResponseDto,
+  OrderBuyerDto,
+  OrderListItemDto,
+  OrderResponseDto,
+} from 'types/dto/orders.dto.js';
 import type { UserId } from 'types/ids.js';
+
+const ONE_SNAPSHOT = { isolationLevel: 'RepeatableRead' } as const;
 
 // the buyer an admin sees in each row; a deleted account keeps its id and the name Guest
 const buyerSelect = { id: true, name: true, email: true, deletedAt: true } as const;
@@ -50,9 +60,16 @@ const parcelOrderIdsOf = (
     ? ordersOfParcelCase(tx, q.parcels, q.parcelsMadeTo)
     : undefined;
 
+// the pickups the system refuses soon the list asks, in its transaction; none without the filter
+const pickupOrderIdsOf = (
+  tx: Prisma.TransactionClient,
+  q: ReturnType<typeof normalizeFindOrdersInput>,
+) => (q.pickups === 'refusal_due' ? pickupsRefusedSoon(tx) : undefined);
+
 const whereOf = (
   q: ReturnType<typeof normalizeFindOrdersInput>,
   parcelOrderIds: number[] | undefined,
+  pickupOrderIds: number[] | undefined,
 ) =>
   buildOrdersWhere({
     actorId: q.actorId,
@@ -82,14 +99,66 @@ const whereOf = (
     receipts: q.receipts,
     receiptsMadeTo: q.receiptsMadeTo,
     parcelOrderIds,
+    pickupOrderIds,
     withoutParcels: q.parcels === 'none',
     sortBy: q.sortBy,
   });
+
+// an order of the list as its card gives it, or, for an admin without the right of the money
+// (decision 21 of the check of the logic), with none of its money: the sums, the prices of the
+// items and of the delivery, the tax, what the carriers cost, the lines of the money journal, the
+// money the statements gave back. Added up over the list, they are the money of the shop; the card
+// of an order keeps them
+function withMoneyOf(order: OrderResponseDto, money: boolean): OrderListItemDto {
+  if (money) return order;
+  const { tax: _tax, ...rest } = order;
+  return {
+    ...rest,
+    itemsTotal: null,
+    total: null,
+    items: order.items.map(({ tax: _itemTax, ...item }) => ({
+      ...item,
+      unitPrice: null,
+      totalPrice: null,
+    })),
+    delivery: order.delivery && { ...order.delivery, price: null },
+    ...(order.shipments
+      ? { shipments: order.shipments.map((send) => ({ ...send, cost: null })) }
+      : {}),
+    ...(order.money ? { money: [] } : {}),
+    ...(order.returnUnits
+      ? { returnUnits: { ...order.returnUnits, refundedTotal: null, netTotal: null } }
+      : {}),
+    ...(order.deliveryQuotes
+      ? { deliveryQuotes: order.deliveryQuotes.map((quote) => ({ ...quote, price: null })) }
+      : {}),
+    ...(order.withdrawals
+      ? {
+          withdrawals: order.withdrawals.map((statement) => ({
+            ...statement,
+            refundedTotal: null,
+            refunds: statement.refunds.map((refund) => ({
+              ...refund,
+              amount: null,
+              deduction: null,
+            })),
+            items: statement.items.map((item) => ({ ...item, amount: null })),
+            parcels: statement.parcels.map((parcel) => ({ ...parcel, buyerPaid: null })),
+          })),
+        }
+      : {}),
+  };
+}
 
 export async function findOrders(dto: FindOrdersDto): Promise<GetOrdersResponseDto> {
   const q = normalizeFindOrdersInput(dto);
   const { actorId, actorRole, limit, cursor, sortBy, sortDir } = q;
   const isAdmin = actorRole === 'ADMIN' || actorRole === 'ROOT';
+  // the sums of the orders of the shop are money of the shop: an admin without the right of the
+  // money sees the money of an order in its card only (decision 13 of the second check), so the
+  // list gives them none, and no order by it
+  const money = !isAdmin || (await seesShopMoney({ actorId: Number(actorId), actorRole }));
+  if (!money && sortBy === 'total') throw new ForbiddenError('MONEY_MANAGER_REQUIRED');
 
   // the oldest send without a cost is a value of many rows: that sort reads the ids first
   const byMissingCost = sortBy === 'shippingCostMissingSince';
@@ -104,7 +173,7 @@ export async function findOrders(dto: FindOrdersDto): Promise<GetOrdersResponseD
       // set rls session context
       await setUserContext(tx, { userId: actorId, role: actorRole });
 
-      const baseWhere = whereOf(q, await parcelOrderIdsOf(tx, q));
+      const baseWhere = whereOf(q, await parcelOrderIdsOf(tx, q), await pickupOrderIdsOf(tx, q));
       const where = cursorWhere ? { AND: [baseWhere, cursorWhere] } : baseWhere;
 
       // unconfirmed orders of the user show current prices and no hidden variants (nothing of it
@@ -162,14 +231,16 @@ export async function findOrders(dto: FindOrdersDto): Promise<GetOrdersResponseD
 
       return {
         items: pageRows.map((row) => ({
-          ...mapOrderRowToResponse(row, context, isAdmin ? 'admin' : 'buyer'),
+          ...withMoneyOf(mapOrderRowToResponse(row, context, isAdmin ? 'admin' : 'buyer'), money),
           ...(isAdmin ? { buyer: buyerOf(buyers.get(row.userId)!) } : {}),
         })),
         limit,
         nextCursor,
         total,
       };
-    });
+      // one snapshot for every read of the page: an order, its buyer and its parts are seen as they
+      // were together, never an order whose buyer another request removed in between
+    }, ONE_SNAPSHOT);
   } catch (err) {
     if (isAppError(err)) throw err;
     throw new InternalError({ reason: 'ORDERS_LIST_UNEXPECTED' }, err);
@@ -196,8 +267,7 @@ type CsvOrder = {
     note: string | null;
     price: unknown;
   } | null;
-  // the sends a carrier has or had that were not rolled back, the first one first, with what the
-  // shop pays the carrier for each (the money journal), none while it is not written
+  // the sends a carrier has or had, the first one first, with what the shop pays the carrier for each (the money journal), none while it is not written
   shipments: { carrier: string | null; trackingNumber: string | null; cost: number | null }[];
   user: { email: string; deletedAt: Date | null };
   items: {
@@ -254,10 +324,13 @@ const CSV_COLUMNS: CsvColumn<CsvOrder>[] = [
   { header: 'House', kind: 'text', value: (row) => row.delivery?.house },
   { header: 'Apartment', kind: 'text', value: (row) => row.delivery?.apartment },
   { header: 'Note', kind: 'text', value: (row) => row.delivery?.note },
+  // the money columns (the delivery price, the total, the shipping cost) are empty for an admin
+  // without the right of the money (findOrdersCsv)
   {
     header: 'Delivery price',
     kind: 'money',
-    value: (row) => (row.delivery ? Number(row.delivery.price) : null),
+    value: (row) =>
+      row.delivery && row.delivery.price !== null ? Number(row.delivery.price) : null,
   },
   {
     header: 'Items',
@@ -271,7 +344,11 @@ const CSV_COLUMNS: CsvColumn<CsvOrder>[] = [
     kind: 'text',
     value: (row) => (weightOf(row).complete ? 'yes' : 'no'),
   },
-  { header: 'Total', kind: 'money', value: (row) => Number(row.total) },
+  {
+    header: 'Total',
+    kind: 'money',
+    value: (row) => (row.total === null ? null : Number(row.total)),
+  },
   // an order in several parcels: every send, the costs added up
   {
     header: 'Carrier',
@@ -292,12 +369,14 @@ export async function findOrdersCsv(
   dto: FindOrdersDto,
 ): Promise<{ fileName: string; body: string }> {
   const q = normalizeFindOrdersInput(dto);
+  const money = await seesShopMoney({ actorId: Number(q.actorId), actorRole: q.actorRole });
+  if (!money && q.sortBy === 'total') throw new ForbiddenError('MONEY_MANAGER_REQUIRED');
 
   try {
     const rows = await tx(async (tx) => {
       await setUserContext(tx, { userId: q.actorId, role: q.actorRole });
 
-      const where = whereOf(q, await parcelOrderIdsOf(tx, q));
+      const where = whereOf(q, await parcelOrderIdsOf(tx, q), await pickupOrderIdsOf(tx, q));
       // the oldest send without a cost is a value of many rows: that sort reads the ids first
       const byMissingCost =
         q.sortBy === 'shippingCostMissingSince'
@@ -348,13 +427,12 @@ export async function findOrdersCsv(
         ? byMissingCost.map((id) => found.find((order) => order.id === id)!)
         : found;
 
-      // the sends a carrier has or had that were not rolled back, the first one first (a parcel
-      // only made, or voided, is no send)
+      // the sends a carrier has or had, the first one first (a parcel only made, or voided, is no
+      // send)
       const sends = await tx.orderShipment.findMany({
         where: {
           orderId: { in: orders.map((order) => order.id) },
           returnId: null,
-          rolledBackAt: null,
           state: { notIn: ['created', 'void_pending', 'voided'] },
         },
         orderBy: [{ shippedAt: 'asc' }, { id: 'asc' }],
@@ -373,16 +451,19 @@ export async function findOrdersCsv(
 
       return orders.map((order) => ({
         ...order,
+        // none of the money for an admin without the right of it (withMoneyOf)
+        total: money ? order.total : null,
+        delivery: order.delivery && (money ? order.delivery : { ...order.delivery, price: null }),
         shipments: sends
           .filter((send) => send.orderId === order.id)
           .map((send) => ({
             carrier: send.carrier,
             trackingNumber: send.trackingNumber,
-            cost: costs.get(send.id) ?? null,
+            cost: money ? (costs.get(send.id) ?? null) : null,
           })),
         user: buyerOf.get(order.userId)!,
       }));
-    });
+    }, ONE_SNAPSHOT);
 
     return {
       fileName: `cartlify-orders-${new Date().toISOString().slice(0, 10)}.csv`,

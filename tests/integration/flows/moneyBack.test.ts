@@ -33,7 +33,7 @@ import {
 // the right of the money (as root may) said it was for a lamp, all its price (the shop bought it
 // back) or a part of it (a scratch); the lamps come back in a statement and the admin marks at the
 // reception which of them that money paid. The rules and the refusals are
-// api/orders/carrierMoney.test.ts and db/returnMoney.test.ts
+// api/orders/carrierMoney.test.ts and db/returnMoney.shopwide.test.ts
 
 let app: FastifyInstance;
 let csrf: Csrf;
@@ -90,9 +90,7 @@ const dbNow = async () =>
 describe('money a carrier pays for a send it lost', () => {
   it('is recorded by root on the send: money of the shop, the cost of the send stays', async () => {
     const { orderId } = await paidOrder();
-    const shipped = await j.patch(admin, `/api/orders/${orderId}/status`, {
-      from: 'paid',
-      status: 'shipped',
+    const shipped = await j.post(admin, `/api/orders/${orderId}/shipments`, {
       shipments: [{ carrier: 'DHL', trackingNumber: '1Z999AA10123456784', cost: 6 }],
     });
     expect(shipped.statusCode).toBe(200);
@@ -151,10 +149,7 @@ describe('money already with the buyer for a lamp of the order', () => {
   // for, says it was for one lamp
   async function paidByHand(cents: number, note: string) {
     const { buyer, orderId, paymentId } = await paidOrder();
-    expect(
-      (await j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' }))
-        .statusCode,
-    ).toBe(200);
+    expect((await j.post(admin, `/api/orders/${orderId}/shipments`)).statusCode).toBe(200);
     const byHand = await refundAtStripe(paymentId, { amount: cents });
     expect((await deliver(app, await stripeEvent('refund.created', byHand.id))).statusCode).toBe(
       200,
@@ -297,7 +292,7 @@ describe('money already with the buyer for a lamp of the order', () => {
         (await j.post(admin, `/api/returns/${returnId}/proof/confirm`, { buyerPaid: 0 }))
           .statusCode,
       ).toBe(200);
-      expect((await j.post(admin, `/api/returns/${returnId}/refund`)).statusCode).toBe(200);
+      expect((await j.post(cashier, `/api/returns/${returnId}/refund`)).statusCode).toBe(200);
       expect(await stripeSums(paymentId)).toEqual([1000, 1000]);
 
       // the lamp that comes is the one bought back: the buyer had its price twice

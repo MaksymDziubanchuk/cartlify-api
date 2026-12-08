@@ -594,6 +594,8 @@ export interface DeleteProductByIdDto {
 
 export interface DeleteProductByIdResponseDto {
   message: string;
+  // the orders that wait for their payment with a variant of it
+  waitingOrderIds: number[];
 }
 
 // CREATE REVIEW
@@ -834,7 +836,8 @@ export interface WriteOffStockDto extends Omit<WriteOffBodyDto, 'items'> {
 export interface WriteOffTakenDto {
   batchId: number;
   quantity: number;
-  unitCost: number;
+  // null for an admin without the right of the money
+  unitCost: number | null;
 }
 
 export interface WriteOffStockResponseDto {

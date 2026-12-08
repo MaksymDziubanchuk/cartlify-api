@@ -13,6 +13,8 @@ import type { ParcelCase } from '@routes/api/orders/services/helpers/parcelCases
 import type { WithdrawalRight, WithdrawalRuleName } from '@helpers/withdrawal.js';
 import type {
   BuyerReturnDto,
+  BuyerReturnParcelDto,
+  BuyerReturnRefundDto,
   OrderReturnUnitsDto,
   ReturnSummaryDto,
   WithdrawableDto,
@@ -104,17 +106,19 @@ export interface OrderShipmentAdminDto extends OrderShipmentPublicDto {
   id: number;
   // what the shop pays the carrier, empty until it is written
   cost: number | null;
-  // false when the shop owes the carrier nothing for it
-  expense: boolean;
   // empty while the carrier has not taken a parcel of the delivery provider
   shippedAt: Date | null;
-  // when the status went back from shipped; the send stays as history
-  rolledBackAt: Date | null;
-  // a parcel of the delivery provider: when it was delivered, only while it is delivered
+  // when it was delivered, only while it is delivered
   deliveredAt: Date | null;
+  // an admin marked it delivered (it goes back to sent by hand, a later event of the carrier writes
+  // over it)
+  stateByHand: boolean;
   // a parcel of the delivery provider the carrier took while it waited for its void: when the shop
   // learned it (it does not send the order by itself)
   revivedAt: Date | null;
+  // a problem the carrier reported that is none of the states, and its code
+  problemAt: Date | null;
+  problemCode: string | null;
   // a parcel of the delivery provider: the label to print; none for a manual send
   labelUrl: string | null;
   // a parcel with the tax number of the shop on its commercial invoice: sent to the carrier with
@@ -139,8 +143,9 @@ export interface OrderMoneyLineDto {
 // where and to whom the order goes
 export interface OrderDeliveryDto {
   method: DeliveryMethodName;
-  // what the buyer pays for it: fixed when the order is confirmed, the price of now before that
-  price: number;
+  // what the buyer pays for it: fixed when the order is confirmed, the price of now before that;
+  // null for a carrier before it (its price comes with the carriers for the address)
+  price: number | null;
   recipient: { firstName: string; lastName: string; phone: string };
   address: OrderDeliveryAddressDto | null;
   note: string | null;
@@ -155,6 +160,26 @@ export interface OrderDeliverySuggestionDto {
   method: DeliveryMethodName;
   recipient: { firstName: string; lastName: string; phone: string };
   address: OrderDeliveryAddressDto | null;
+}
+
+// a label the provider made that the shop could not keep (POST .../unkept-parcels/:parcelId/confirmation)
+export interface UnkeptParcelDto {
+  parcelId: string;
+  carrierName: string;
+  at: string;
+  // when an admin confirmed it cancelled at the carrier; none while it waits
+  confirmedAt?: string;
+}
+
+// a mail of the buyer that did not arrive (the provider reported a bounce or a drop), kept on its
+// order or statement until the next mail of the kind arrives, the email changes or an admin reached
+// the buyer another way (DELETE /api/orders/:orderId/bounced-mails)
+export interface BouncedMailDto {
+  // the kind of the mail (src/services/email/mailKinds.ts)
+  mail: string;
+  at: string;
+  // the text of the provider, without the address
+  reason: string | null;
 }
 
 export interface OrderResponseDto {
@@ -212,9 +237,17 @@ export interface OrderResponseDto {
   weight?: { grams: number; complete: boolean };
   // admin and root: what keeps the order from its sending, the oldest first
   holds?: OrderHold[];
+  // admin and root: the labels the provider made that the shop could not keep and the carrier
+  // cannot be asked to void, to cancel in the dashboard of the carrier
+  unkeptParcels?: UnkeptParcelDto[];
+  // admin and root: the mails of the buyer about the order that did not arrive
+  bouncedMails?: BouncedMailDto[];
   // admin and root: when the provider warned that the payment of the order, already sent, may be
   // fraud; left out while it did not
   fraudWarnedAt?: Date;
+  // admin and root: a pickup the buyer was reminded to collect, when the system refuses it (the
+  // whole order back, the money with it) unless an admin marks it collected; left out otherwise
+  pickupRefusalAt?: Date;
   // admin and root: the money of the order from the money journal, the oldest first
   money?: OrderMoneyLineDto[];
 }
@@ -369,6 +402,7 @@ export interface DeliveryOptionTaxDto {
   payOnReceipt: boolean;
   refusal:
     | { code: 'TAX_SALES_STOPPED' }
+    | { code: 'TAX_RATE_MISSING'; country: string }
     | { code: 'TAX_PARCEL_LIMIT'; limit: number; withDelivery: boolean; withVat: boolean }
     | { code: 'ORDER_TOTAL_ABOVE_MAXIMUM'; maximum: number }
     | null;
@@ -479,6 +513,8 @@ export interface GetOrdersQueryDto {
   // the parcels made before this time (an iso date-time)
   parcels?: ParcelCase;
   parcelsMadeTo?: string;
+  // the pickups the system refuses soon (pickupRefusal.helper.ts)
+  pickups?: 'refusal_due';
 
   sortBy?: OrdersSortBy;
   sortDir?: OrdersSortDir;
@@ -517,6 +553,7 @@ export interface FindOrdersDto {
   receiptsMadeTo?: Date;
   parcels?: ParcelCase;
   parcelsMadeTo?: Date;
+  pickups?: 'refusal_due';
 
   // without them the list takes the sort of its filters (normalizeFindOrdersInput)
   sortBy?: OrdersSortBy;
@@ -531,8 +568,44 @@ export interface OrderBuyerDto {
   deleted: boolean;
 }
 
+// an order of the list: the order as its card gives it; for an admin without the right of the money
+// none of its money (the sums, the prices of the items and of the delivery, the tax, what the
+// carriers cost, the lines of the money journal: the card keeps them)
+export type OrderListItemDto = Omit<
+  OrderResponseDto,
+  'total' | 'itemsTotal' | 'items' | 'delivery' | 'returnUnits' | 'deliveryQuotes' | 'withdrawals'
+> & {
+  total: number | null;
+  itemsTotal: number | null;
+  items: (Omit<OrderItemDto, 'unitPrice' | 'totalPrice'> & {
+    unitPrice: number | null;
+    totalPrice: number | null;
+  })[];
+  delivery: (Omit<OrderDeliveryDto, 'price'> & { price: number | null }) | null;
+  returnUnits?: Omit<OrderReturnUnitsDto, 'refundedTotal' | 'netTotal'> & {
+    refundedTotal: number | null;
+    netTotal: number | null;
+  };
+  deliveryQuotes?: (Omit<DeliveryQuote, 'price'> & { price: number | null })[];
+  withdrawals?: ListWithdrawalDto[];
+  buyer?: OrderBuyerDto;
+};
+
+// a sum the list of the orders gives an admin without the right of the money as null
+type Hidden<T, K extends keyof T> = Omit<T, K> & { [P in K]: T[P] | null };
+
+export type ListWithdrawalDto = Omit<
+  BuyerReturnDto,
+  'refundedTotal' | 'refunds' | 'items' | 'parcels'
+> & {
+  refundedTotal: number | null;
+  refunds: Hidden<BuyerReturnRefundDto, 'amount' | 'deduction'>[];
+  items: Hidden<BuyerReturnDto['items'][number], 'amount'>[];
+  parcels: Hidden<BuyerReturnParcelDto, 'buyerPaid'>[];
+};
+
 export interface GetOrdersResponseDto {
-  items: Array<OrderResponseDto & { buyer?: OrderBuyerDto }>;
+  items: OrderListItemDto[];
   limit: number;
   nextCursor: string | null;
   total: number;
@@ -554,7 +627,34 @@ export interface UpdateOrderStatusParamsDto {
   orderId: IdParam;
 }
 
-// the send of a shipped step, each part only if known
+// POST /:orderId/shipments: the send by hand of a paid manual order, its parcels (none: one parcel,
+// nothing known of it)
+export interface RecordSendBodyDto {
+  shipments?: ShipmentInputDto[];
+}
+
+export interface RecordSendDto extends RecordSendBodyDto {
+  actorId: UserId;
+  actorRole: Role;
+  orderId: OrderId;
+}
+
+// POST /:orderId/shipments/:shipmentId/state: a step of a parcel an admin takes, from the state the
+// page saw (PARCEL_STATE_CHANGED); with the step to delivered, the moment the carrier delivered it
+export interface StepParcelBodyDto {
+  from: string;
+  state: 'sent' | 'delivered' | 'returning' | 'returned' | 'lost';
+  deliveredAt?: string;
+}
+
+export interface StepParcelDto extends StepParcelBodyDto {
+  actorId: UserId;
+  actorRole: Role;
+  orderId: OrderId;
+  shipmentId: number;
+}
+
+// the send of a manual order, each part only if known
 export interface ShipmentInputDto {
   carrier?: string;
   trackingNumber?: string;
@@ -623,15 +723,12 @@ export interface ShipmentBoxInputDto {
   items: { orderItemId: number; quantity: number }[];
 }
 
+// a step of a pickup: ready (shipped), collected (delivered), and one step back of each
 export interface UpdateOrderStatusBodyDto {
   status: OrderStatus;
   // the status the page saw the order in: the step goes only from it (ORDER_STATUS_CHANGED)
   from: OrderStatus;
-  // with shipped, of a manual order: the parcels it goes in (none: one parcel, nothing known of it)
-  shipments?: ShipmentInputDto[];
-  // with the step back to paid, of a manual order shipped: the cost of the send stays owed or not
-  keepShippingCost?: boolean;
-  // with the step to delivered: the moment the carrier delivered it, now when none is given
+  // with the step to delivered: the moment the buyer collected it, now when none is given
   deliveredAt?: string;
 }
 
@@ -737,23 +834,18 @@ export interface UpdateOrderStatusDto {
   status: OrderStatus;
   // the status the page saw the order in
   from: OrderStatus;
-  shipments?: ShipmentInputDto[];
-  keepShippingCost?: boolean;
   deliveredAt?: string;
   // the step comes from the route of many orders (the admin log tells it)
   bulk?: boolean;
 }
 
-// one step of shipping for many orders, each in a transaction of its own with its own answer
+// one step of many pickups, each in a transaction of its own with its own answer
 export interface UpdateOrdersStatusBodyDto {
   status: 'paid' | 'shipped' | 'delivered';
-  // each order with its own send, and its own choice for a step back
   orders: {
     orderId: OrderId;
     // the status the page saw the order in
     from: OrderStatus;
-    shipments?: ShipmentInputDto[];
-    keepShippingCost?: boolean;
     deliveredAt?: string;
   }[];
 }

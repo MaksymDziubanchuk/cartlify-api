@@ -118,6 +118,7 @@ const retentionProperties = {
       'removed; the campaign with its totals stays.',
   },
   taxDocumentsDays: {
+    'x-money': 'none',
     type: 'integer',
     minimum: 1,
     maximum: LEGAL_MAX_DAYS,
@@ -125,6 +126,24 @@ const retentionProperties = {
       'The copy of the buyer (the name and the address) an invoice, a credit note or a fiscal ' +
       'receipt keeps, counted from the document (the law of the taxes asks years); then it is ' +
       'emptied, the document stays with its number, its lines and its sums (docs/taxes.md).',
+  },
+  unverifiedAccountsDays: {
+    type: 'integer',
+    minimum: 1,
+    maximum: LEGAL_MAX_DAYS,
+    description:
+      'An account registered and never confirmed (the email someone wrote, a name, a password) ' +
+      'is kept this many days from its registration, then made anonymous the way a deletion ' +
+      'makes it; an account with an order stays.',
+  },
+  blockedEmailsDays: {
+    type: 'integer',
+    minimum: 1,
+    maximum: LEGAL_MAX_DAYS,
+    description:
+      'A blocked account that was deleted keeps the keyed hash of its address this many days from ' +
+      'the deletion, so that the address opens no new account; then the hash is emptied and the ' +
+      'address is free.',
   },
 } as const;
 
@@ -139,6 +158,8 @@ const retentionRequired = [
   'newsletterConsentDays',
   'newsletterRecipientsDays',
   'taxDocumentsDays',
+  'unverifiedAccountsDays',
+  'blockedEmailsDays',
 ] as const;
 
 const dateTimeSchema = { type: 'string', format: 'date-time' } as const;

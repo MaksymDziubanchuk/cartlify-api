@@ -73,6 +73,9 @@ async function closeVoided(shipmentId: number, actor: Actor | null, log: Log): P
     return true;
   } catch (err) {
     if (getPgMessage(err) !== 'ORDER_PARCEL_STATE_INVALID') throw err;
+    // an admin confirmed it voided meanwhile (the race with the worker): the void happened, no
+    // failure to tell (fable-recheck4, 31)
+    if ((await parcelStateOf(shipmentId)) === 'voided') return false;
     log.warn({ shipmentId }, 'a parcel voided at the provider moved on before its void');
     if (!actor) {
       await writeSystemFailure(
@@ -88,6 +91,15 @@ async function closeVoided(shipmentId: number, actor: Actor | null, log: Log): P
     }
     return false;
   }
+}
+
+// the state of a parcel now, read apart (after a step that was refused)
+async function parcelStateOf(shipmentId: number): Promise<string | null> {
+  const parcel = await tx(async (db) => {
+    await setAdminContext(db);
+    return db.orderShipment.findUnique({ where: { id: shipmentId }, select: { state: true } });
+  });
+  return parcel?.state ?? null;
 }
 
 // the sweep of the worker: every parcel waiting for its void, the oldest first, a batch after
@@ -187,6 +199,37 @@ export async function voidOrderParcels(
     };
     if ((await voidAtProvider(one, log)) === 'voided') await closeVoided(parcel.id, args, log);
   }
+
+  return readAdminOrder(args, args.orderId);
+}
+
+// POST /api/orders/:orderId/unkept-parcels/:parcelId/confirmation: the admin cancelled a label the
+// shop could not keep in the dashboard of its carrier; the order forgets it
+export async function confirmUnkeptParcel(
+  args: Actor & { orderId: number; parcelId: string },
+): Promise<OrderResponseDto> {
+  await tx(async (db) => {
+    await setUserContext(db, { userId: args.actorId, role: args.actorRole });
+    try {
+      await db.$executeRaw`
+        select cartlify.confirm_unkept_parcel(${args.orderId}::int, ${args.parcelId}::text)
+      `;
+    } catch (err) {
+      if (getPgMessage(err) === 'ORDER_UNKEPT_PARCEL_NOT_FOUND') {
+        throw new NotFoundError('ORDER_UNKEPT_PARCEL_NOT_FOUND');
+      }
+      throw err;
+    }
+    await writeAdminAuditLog(db, {
+      actorId: args.actorId,
+      actorRole: args.actorRole,
+      entityType: 'order',
+      entityId: args.orderId,
+      action: 'ORDER_SHIPMENT_CHANGE',
+      event: 'order.unkept_parcel_confirm',
+      changes: [{ field: 'unkeptParcel', old: args.parcelId, new: 'cancelled' }],
+    });
+  });
 
   return readAdminOrder(args, args.orderId);
 }

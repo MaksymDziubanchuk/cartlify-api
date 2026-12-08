@@ -215,6 +215,7 @@ const KNOWN_PARAMS: Record<string, unknown> = {
   'POST /v1/checkout/sessions': {
     mode: true,
     allowed_payment_method_types: [true],
+    adaptive_pricing: { enabled: true },
     client_reference_id: true,
     metadata: true,
     line_items: [
@@ -267,6 +268,7 @@ const KNOWN_PARAMS: Record<string, unknown> = {
     submit: true,
   },
   'GET /v1/events': { type: true, created: { gte: true }, limit: true },
+  'GET /v1/balance_transactions/:id': {},
 };
 
 // the routes, with :id for the id in the path
@@ -389,6 +391,55 @@ export function startStripeMock(key: string): StripeMock {
       param,
     });
 
+  // the move of money of a charge on the balance, with the fee of Stripe for a card of the EEA
+  // (1.5% and 25 cents): its id follows from the charge, so it is the same each time it is read
+  const chargeTransaction = (payment: PaymentIntent) => {
+    const charge = String(payment.latest_charge);
+    const fee = Math.round(payment.amount * 0.015) + 25;
+    return {
+      id: `txn_${charge.slice(3)}`,
+      object: 'balance_transaction',
+      amount: payment.amount,
+      created: payment.created,
+      currency: payment.currency,
+      fee,
+      net: payment.amount - fee,
+      source: charge,
+      status: 'available',
+      type: 'charge',
+    };
+  };
+
+  // a move of money on the balance by its id: of a charge, of a refund (Stripe keeps no fee of a
+  // refund, nor gives back the one of the charge) or of a dispute
+  const balanceTransactionOf = (id: string): Record<string, unknown> | null => {
+    for (const payment of paymentIntents.values()) {
+      if (payment.latest_charge && chargeTransaction(payment).id === id) {
+        return chargeTransaction(payment);
+      }
+    }
+    const refund = refunds.find((one) => one.balance_transaction === id);
+    if (refund) {
+      return {
+        id,
+        object: 'balance_transaction',
+        amount: -Number(refund.amount),
+        created: refund.created,
+        currency: refund.currency,
+        fee: 0,
+        net: -Number(refund.amount),
+        source: refund.id,
+        status: 'available',
+        type: 'refund',
+      };
+    }
+    for (const dispute of disputes) {
+      const found = dispute.balance_transactions.find((one) => one.id === id);
+      if (found) return found;
+    }
+    return null;
+  };
+
   const noSuchDispute = (id: string) =>
     error(404, { message: `No such dispute: '${id}'`, code: 'resource_missing', param: 'dispute' });
 
@@ -479,6 +530,12 @@ export function startStripeMock(key: string): StripeMock {
     const session: Session = {
       id,
       object: 'checkout.session',
+      // Adaptive Pricing as the request set it (the app turns it off: the page charges in the
+      // currency of the shop)
+      // (a form of the request carries the flag as a text)
+      adaptive_pricing: params.adaptive_pricing
+        ? { enabled: String((params.adaptive_pricing as { enabled?: unknown }).enabled) === 'true' }
+        : null,
       allowed_payment_method_types: types,
       amount_subtotal: total,
       amount_total: total,
@@ -1081,22 +1138,37 @@ export function startStripeMock(key: string): StripeMock {
         return createPaymentMethod(params);
       case 'POST /v1/payment_intents':
         return createPaymentIntent(params);
+      case 'GET /v1/balance_transactions/:id': {
+        const found = balanceTransactionOf(id!);
+        return found
+          ? { status: 200, body: copy(found) }
+          : error(404, {
+              message: `No such balance transaction: '${id!}'`,
+              code: 'resource_missing',
+              param: 'id',
+            });
+      }
       case 'GET /v1/payment_intents/:id': {
         const payment = paymentIntents.get(id!);
         if (!payment) return noSuchPayment(id!, 'intent');
         const body = copy(payment);
         // a field asked to be expanded comes as its object: the charge, with its latest review
         const expand = Object.values((params.expand as Params | undefined) ?? {}).map(String);
-        if (expand.length && !(expand.length === 1 && expand[0] === 'latest_charge.review')) {
+        const taught = ['latest_charge.review', 'latest_charge.balance_transaction'];
+        if (expand.some((field) => !taught.includes(field))) {
           return notTaught(`a payment expanded by ${expand.join(', ')}`);
         }
         if (expand.length && payment.latest_charge) {
           const review = reviews.filter((one) => one.payment_intent === payment.id).at(-1);
+          const transaction = chargeTransaction(payment);
           body.latest_charge = {
             id: payment.latest_charge,
             object: 'charge',
             payment_intent: payment.id,
             review: review ? copy(review) : null,
+            balance_transaction: expand.includes('latest_charge.balance_transaction')
+              ? transaction
+              : transaction.id,
           };
         }
         return { status: 200, body };

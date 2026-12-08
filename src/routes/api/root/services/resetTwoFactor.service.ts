@@ -60,7 +60,14 @@ export async function resetAdminTwoFactor(args: {
   chatWsConnectionManager.closeActor(args.adminId, 'SESSION_CLOSED');
 
   await sendTwoFactorNoticeEmail(
-    { kind: 'reset', to: admin.email, at: now, userName: admin.name, locale: admin.locale },
+    {
+      kind: 'reset',
+      userId: args.adminId,
+      to: admin.email,
+      at: now,
+      userName: admin.name,
+      locale: admin.locale,
+    },
     args.log,
   );
 }

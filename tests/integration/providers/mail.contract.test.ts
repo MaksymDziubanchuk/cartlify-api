@@ -175,6 +175,7 @@ describe(`the mail provider ${mailProvider.name}`, () => {
         harness.eventOf('dropped', tags, 'address_bounced'),
         harness.eventOf('dropped', tags, 'address_complained'),
         harness.eventOf('complained', tags),
+        harness.eventOf('delivered', tags),
       ];
       const request = harness.signed(events);
 
@@ -182,21 +183,28 @@ describe(`the mail provider ${mailProvider.name}`, () => {
 
       const reading = mailProvider.webhook.readEvents(JSON.parse(request.rawBody.toString('utf8')));
 
+      // each event with its time, and the text of the provider about a mail that did not arrive
+      // (never an address); a delivery and a complaint have none
+      const of = (kind: string, dropReason: string | null, reason: unknown) => ({
+        kind,
+        dropReason,
+        reason,
+        at: expect.any(Date),
+        tags: expect.objectContaining(tags),
+      });
       expect(reading).toEqual({
         events: [
-          { kind: 'bounced', dropReason: null, tags: expect.objectContaining(tags) },
-          { kind: 'dropped', dropReason: null, tags: expect.objectContaining(tags) },
-          { kind: 'dropped', dropReason: 'address_bounced', tags: expect.objectContaining(tags) },
-          {
-            kind: 'dropped',
-            dropReason: 'address_complained',
-            tags: expect.objectContaining(tags),
-          },
-          { kind: 'complained', dropReason: null, tags: expect.objectContaining(tags) },
+          of('bounced', null, expect.any(String)),
+          of('dropped', null, expect.any(String)),
+          of('dropped', 'address_bounced', expect.any(String)),
+          of('dropped', 'address_complained', expect.any(String)),
+          of('complained', null, null),
+          of('delivered', null, null),
         ],
         ignored: 1,
         invalid: 0,
       });
+      for (const event of reading!.events) expect(String(event.reason)).not.toContain('@');
     });
 
     it('refuses a batch somebody else signed, or one changed after it was signed', () => {

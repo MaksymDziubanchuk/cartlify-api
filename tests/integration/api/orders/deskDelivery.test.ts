@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/globals';
 
 import { accessCookie } from '../../../helpers/actors.js';
+import { giveMoneyRight } from '../../../helpers/moneyManager.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
 import { getCsrf, type Csrf } from '../../../helpers/csrf.js';
 import {
@@ -16,7 +17,6 @@ import {
   createVariant,
   type TestUser,
 } from '../../../helpers/factories.js';
-import { asAdmin } from '../../../helpers/db.js';
 import { addShipment, deliveryBody, placeOrder, placeOrderOf } from '../../../helpers/orders.js';
 
 // the desk of an admin by what the orders have to do with their delivery: how it goes (by hand or a
@@ -40,6 +40,9 @@ beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
   admin = await newUser({ role: 'ADMIN' });
+  // an admin with the right of the money: the list gives an admin without it no money of the
+  // orders (admin/financeAccess.test.ts)
+  await giveMoneyRight((await newUser({ role: 'ROOT' })).id, admin.id);
 });
 
 afterEach(resetShopSettings);
@@ -92,7 +95,7 @@ async function buyerWithOrders() {
     csrf,
     buyer,
     light,
-    'shipped',
+    'paid',
     1,
     address('PL', '00-950', 'Warsaw'),
   );
@@ -102,7 +105,7 @@ async function buyerWithOrders() {
     csrf,
     buyer,
     unweighed,
-    'shipped',
+    'paid',
     3,
     address('DE', '10115', 'Berlin'),
   );
@@ -157,13 +160,6 @@ describe('GET /api/orders: the delivery filters of an admin', () => {
     ]);
   });
 
-  it('leaves out a send that was rolled back when it looks for a carrier', async () => {
-    const { buyer, warsaw } = await buyerWithOrders();
-    await addShipment(warsaw, { carrier: 'UPS', rolledBack: true });
-
-    expect(sortedIdsOf(await listAs(admin, `userId=${buyer.id}&carrier=ups`))).toEqual([]);
-  });
-
   it('lists the orders shipped without a tracking number', async () => {
     const { buyer, berlin } = await buyerWithOrders();
 
@@ -198,19 +194,6 @@ describe('GET /api/orders: the delivery filters of an admin', () => {
 
     expect(sortedIdsOf(await listAs(admin, `userId=${buyer.id}&shippingCostMissing=true`))).toEqual(
       [berlin],
-    );
-  });
-
-  it('counts a send the shop owes nothing for as no missing cost', async () => {
-    const { buyer, berlin, warsaw } = await buyerWithOrders();
-    // a send of Warsaw with no cost that the shop does not owe, and the one of Berlin made so
-    await addShipment(warsaw, { carrier: 'UPS', expense: false, rolledBack: true });
-    await asAdmin((tx) =>
-      tx.orderShipment.updateMany({ where: { orderId: berlin }, data: { expense: false } }),
-    );
-
-    expect(sortedIdsOf(await listAs(admin, `userId=${buyer.id}&shippingCostMissing=true`))).toEqual(
-      [],
     );
   });
 
@@ -383,7 +366,7 @@ describe('GET /api/orders: the orders sent without a cost, by the send that wait
     const product = await createProduct({ price: 10, stock: 10 });
     const ids: number[] = [];
     for (let i = 0; i < count; i++) {
-      const orderId = await placeOrder(app, csrf, buyer, product, 'shipped');
+      const orderId = await placeOrder(app, csrf, buyer, product, 'paid');
       await addShipment(orderId, { carrier: 'DHL' });
       ids.push(orderId);
     }
@@ -414,13 +397,13 @@ describe('GET /api/orders: the orders sent without a cost, by the send that wait
   it('goes by the oldest send of each order without a cost, not by when the order was made', async () => {
     const buyer = await newUser();
     const product = await createProduct({ price: 10, stock: 10 });
-    const first = await placeOrder(app, csrf, buyer, product, 'shipped');
-    const second = await placeOrder(app, csrf, buyer, product, 'shipped');
+    const first = await placeOrder(app, csrf, buyer, product, 'paid');
+    const second = await placeOrder(app, csrf, buyer, product, 'paid');
     await addShipment(second, { carrier: 'DHL' });
     await addShipment(first, { carrier: 'DHL' });
     // a send of the second written later, and a send with its cost: neither moves it
-    await addShipment(second, { carrier: 'UPS', rolledBack: true });
-    await addShipment(first, { carrier: 'UPS', cost: 3, rolledBack: true });
+    await addShipment(second, { carrier: 'UPS' });
+    await addShipment(first, { carrier: 'UPS', cost: 3 });
 
     expect(idsOf(await missing(buyer))).toEqual([second, first]);
   });

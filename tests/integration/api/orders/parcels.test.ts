@@ -30,6 +30,7 @@ import {
   placeOrder,
   shippingCostOf,
   seenStatusOf,
+  stepParcel,
 } from '../../../helpers/orders.js';
 import { resetShopSettings, setShopSettings } from '../../../helpers/shopSettings.js';
 import { resetShopCountries, withCustoms } from '../../../helpers/shopCountries.js';
@@ -39,6 +40,7 @@ import {
   breakShippyPro,
   mockParcel,
   refuseNextParcel,
+  resetShippyPro,
   useCarriers,
   watchShippyPro,
 } from '../../../helpers/shippyPro.js';
@@ -118,7 +120,7 @@ const parcelsOf = (orderId: number) =>
     tx.orderShipment.findMany({
       where: { orderId, returnId: null },
       orderBy: { id: 'asc' },
-      select: { id: true, state: true, providerParcelId: true, expense: true },
+      select: { id: true, state: true, providerParcelId: true },
     }),
   );
 
@@ -243,16 +245,20 @@ describe('POST /api/orders/:orderId/parcels', () => {
     expect(await parcelsOf(orderId)).toEqual([]);
   });
 
-  it('keeps an order of a carrier from being sent by hand before its parcels are made (409 PARCELS_REQUIRED)', async () => {
+  // an order of a carrier follows its parcels: no send by hand, no step of its status
+  it('keeps an order of a carrier from being sent by hand: its parcels are made by the provider', async () => {
     const { orderId } = await paidOrder();
 
-    const res = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
+    const send = await asStaff('POST', `/api/orders/${orderId}/shipments`);
+    const step = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
       from: await seenStatusOf(orderId),
       status: 'shipped',
     });
 
-    expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({ errorCode: 'PARCELS_REQUIRED' });
+    expect(send.statusCode).toBe(400);
+    expect(send.json()).toMatchObject({ errorCode: 'SHIPMENT_NOT_ALLOWED' });
+    expect(step.statusCode).toBe(409);
+    expect(step.json()).toMatchObject({ errorCode: 'ORDER_STATUS_FOLLOWS_PARCELS' });
     expect(await statusOf(orderId)).toBe('paid');
   });
 
@@ -415,6 +421,511 @@ describe('POST /api/orders/:orderId/parcels', () => {
     expect((await parcelsOf(orderId)).length).toBe(1);
   });
 
+  // the answer of the first try got lost, then the admin corrected the address: the parcel the
+  // provider made carries the old one, so the change voids it and the next try makes a new label
+  it('voids a parcel made before its answer got lost once the address changed, and makes a new one', async () => {
+    const { orderId, mugItem, lampItem } = await paidOrder();
+    await deliveryProvider.createParcel(
+      {
+        reference: `${orderId}-1`,
+        option: {
+          carrierName: 'MockExpress',
+          carrierService: 'Express',
+          connection: '7001',
+        },
+        from: { ...SENDER, email: SENDER.email },
+        to: { ...MADRID, name: 'Ana Garcia', apartment: null, phone: '+34910000000', email: null },
+        boxes: [{ weightGrams: 1200, lengthMm: 300, widthMm: 200, heightMm: 150 }],
+        contents: 'Goods',
+        declaredValue: 50,
+        customs: null,
+        taxNumber: null,
+      },
+      { warn: () => undefined },
+    );
+    const calls = watchShippyPro();
+
+    const changed = await asStaff('PATCH', `/api/orders/${orderId}/delivery`, {
+      address: { ...MADRID, apartment: '4B' },
+    });
+    const res = await asStaff('POST', `/api/orders/${orderId}/parcels`, {
+      parcels: [
+        {
+          boxes: [
+            {
+              ...box([
+                { orderItemId: mugItem, quantity: 2 },
+                { orderItemId: lampItem, quantity: 1 },
+              ]),
+              weightGrams: 1200,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(changed.statusCode).toBe(200);
+    expect(res.statusCode).toBe(200);
+    // the old label is voided, a new one is made
+    expect(calls.filter((call) => call.method === 'VoidShipments')).toHaveLength(1);
+    expect(calls.filter((call) => call.method === 'Ship')).toHaveLength(1);
+    expect((await parcelsOf(orderId)).length).toBe(1);
+    expect(takeLogs({ msg: 'a parcel not kept was voided at the provider' })).toHaveLength(1);
+  });
+
+  // the provider is likely out of reach at the moment of the change too (its lost answer began the
+  // story): the parcel made before is not looked for then, and the next try must not take its label
+  // with the old address just because its boxes are the same
+  it('voids a parcel made before the address changed also when the provider was out of reach at the change', async () => {
+    const { orderId, mugItem, lampItem } = await paidOrder();
+    await deliveryProvider.createParcel(
+      {
+        reference: `${orderId}-1`,
+        option: {
+          carrierName: 'MockExpress',
+          carrierService: 'Express',
+          connection: '7001',
+        },
+        from: { ...SENDER, email: SENDER.email },
+        to: { ...MADRID, name: 'Ana Garcia', apartment: null, phone: '+34910000000', email: null },
+        boxes: [{ weightGrams: 1200, lengthMm: 300, widthMm: 200, heightMm: 150 }],
+        contents: 'Goods',
+        declaredValue: 50,
+        customs: null,
+        taxNumber: null,
+      },
+      { warn: () => undefined },
+    );
+
+    breakShippyPro('unreachable');
+    const changed = await asStaff('PATCH', `/api/orders/${orderId}/delivery`, {
+      address: { ...MADRID, apartment: '4B' },
+    });
+    expect(
+      takeLogs({ msg: 'a parcel made before the change of the delivery was not looked for' }),
+    ).toHaveLength(1);
+    resetShippyPro();
+    const calls = watchShippyPro();
+    const res = await asStaff('POST', `/api/orders/${orderId}/parcels`, {
+      parcels: [
+        {
+          boxes: [
+            {
+              ...box([
+                { orderItemId: mugItem, quantity: 2 },
+                { orderItemId: lampItem, quantity: 1 },
+              ]),
+              weightGrams: 1200,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(changed.statusCode).toBe(200);
+    expect(res.statusCode).toBe(200);
+    // the old label is voided, a new one is made
+    expect(calls.filter((call) => call.method === 'VoidShipments')).toHaveLength(1);
+    expect(calls.filter((call) => call.method === 'Ship')).toHaveLength(1);
+    expect((await parcelsOf(orderId)).length).toBe(1);
+    expect(takeLogs({ msg: 'a parcel not kept was voided at the provider' })).toHaveLength(1);
+    // the order forgets the number once the parcel under it is dealt with
+    const delivery = await asAdmin((tx) =>
+      tx.orderDelivery.findUniqueOrThrow({
+        where: { orderId },
+        select: { staleParcelRef: true },
+      }),
+    );
+    expect(delivery.staleParcelRef).toBeNull();
+  });
+
+  // the label made before the change is found at the next try, its carrier cannot void it, and the
+  // order cannot keep it among its labels not kept either (here the provider gives a label the
+  // database refuses to write): a new parcel under the same number would never match the mark again,
+  // so none is made, the answer is the one of a provider out of reach and the mark waits for the next
+  // try (fable-recheck4, 16 (1))
+  it('makes no parcel while the label made before the change is neither voided nor kept on the order', async () => {
+    const { orderId } = await paidOrder();
+    const old = await deliveryProvider.createParcel(
+      {
+        reference: `${orderId}-1`,
+        option: {
+          carrierName: 'MockExpress',
+          carrierService: 'Express',
+          connection: '7001',
+        },
+        from: { ...SENDER, email: SENDER.email },
+        to: { ...MADRID, name: 'Ana Garcia', apartment: null, phone: '+34910000000', email: null },
+        boxes: [{ weightGrams: 1200, lengthMm: 300, widthMm: 200, heightMm: 150 }],
+        contents: 'Goods',
+        declaredValue: 50,
+        customs: null,
+        taxNumber: null,
+      },
+      { warn: () => undefined },
+    );
+    breakShippyPro('unreachable');
+    const changed = await asStaff('PATCH', `/api/orders/${orderId}/delivery`, {
+      address: { ...MADRID, apartment: '4B' },
+    });
+    expect(changed.statusCode).toBe(200);
+    expect(
+      takeLogs({ msg: 'a parcel made before the change of the delivery was not looked for' }),
+    ).toHaveLength(1);
+    resetShippyPro();
+    jest.spyOn(deliveryProvider, 'findParcel').mockResolvedValueOnce({ ...old, parcelId: ' ' });
+    jest.spyOn(deliveryProvider, 'voidParcel').mockResolvedValueOnce('unsupported');
+    const calls = watchShippyPro();
+
+    const res = await asStaff('POST', `/api/orders/${orderId}/parcels`);
+
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toMatchObject({ errorCode: 'DELIVERY_PROVIDER_UNAVAILABLE' });
+    expect(takeLogs({ errorCode: 'DELIVERY_PROVIDER_UNAVAILABLE' })).toHaveLength(1);
+    expect(
+      takeLogs({
+        msg: 'a parcel made at the provider was not kept: cancel it in the dashboard of the carrier',
+      }),
+    ).toHaveLength(1);
+    expect(takeLogs({ msg: 'a label not kept was not written on its order' })).toHaveLength(1);
+    expect(calls.filter((call) => call.method === 'Ship')).toEqual([]);
+    expect(await parcelsOf(orderId)).toEqual([]);
+    const delivery = await asAdmin((tx) =>
+      tx.orderDelivery.findUniqueOrThrow({
+        where: { orderId },
+        select: { staleParcelRef: true },
+      }),
+    );
+    expect(delivery.staleParcelRef).toBe(`${orderId}-1`);
+  });
+
+  // an order made manual while the provider was out of reach has no try of its parcels that would
+  // look for the label made before: the next change of its delivery looks for it, whatever the
+  // method now, with the carrier of the mark (fable-recheck4, 16)
+  it('voids a parcel made before the order turned manual at the next change of its delivery', async () => {
+    const { orderId } = await paidOrder();
+    await deliveryProvider.createParcel(
+      {
+        reference: `${orderId}-1`,
+        option: {
+          carrierName: 'MockExpress',
+          carrierService: 'Express',
+          connection: '7001',
+        },
+        from: { ...SENDER, email: SENDER.email },
+        to: { ...MADRID, name: 'Ana Garcia', apartment: null, phone: '+34910000000', email: null },
+        boxes: [{ weightGrams: 1200, lengthMm: 300, widthMm: 200, heightMm: 150 }],
+        contents: 'Goods',
+        declaredValue: 50,
+        customs: null,
+        taxNumber: null,
+      },
+      { warn: () => undefined },
+    );
+
+    breakShippyPro('unreachable');
+    const manual = await asStaff('PATCH', `/api/orders/${orderId}/delivery`, { method: 'manual' });
+    expect(manual.statusCode).toBe(200);
+    expect(
+      takeLogs({ msg: 'a parcel made before the change of the delivery was not looked for' }),
+    ).toHaveLength(1);
+    resetShippyPro();
+    const calls = watchShippyPro();
+    const again = await asStaff('PATCH', `/api/orders/${orderId}/delivery`, {
+      address: { ...MADRID, apartment: '4C' },
+    });
+
+    expect(again.statusCode).toBe(200);
+    expect(calls.filter((call) => call.method === 'VoidShipments')).toHaveLength(1);
+    expect(takeLogs({ msg: 'a parcel not kept was voided at the provider' })).toHaveLength(1);
+    const delivery = await asAdmin((tx) =>
+      tx.orderDelivery.findUniqueOrThrow({
+        where: { orderId },
+        select: { staleParcelRef: true },
+      }),
+    );
+    expect(delivery.staleParcelRef).toBeNull();
+  });
+
+  // a parcel made before the address changed whose carrier cannot be asked to void it: the order
+  // keeps it among the labels not kept, and the next try never takes that label with the old address
+  // (its boxes are the same), it makes a new one
+  it('never takes a label not kept, made before the address changed, though its boxes are the same', async () => {
+    const { orderId, mugItem, lampItem } = await paidOrder('Generic');
+    // the carrier as the order has it (its connection is the one of the account of the provider)
+    const option = await asAdmin((tx) =>
+      tx.orderDelivery.findUniqueOrThrow({
+        where: { orderId },
+        select: { carrierName: true, carrierService: true, carrierConnection: true },
+      }),
+    );
+    const old = await deliveryProvider.createParcel(
+      {
+        reference: `${orderId}-1`,
+        option: {
+          carrierName: option.carrierName!,
+          carrierService: option.carrierService!,
+          connection: option.carrierConnection!,
+        },
+        from: { ...SENDER, email: SENDER.email },
+        to: { ...MADRID, name: 'Ana Garcia', apartment: null, phone: '+34910000000', email: null },
+        boxes: [{ weightGrams: 1200, lengthMm: 300, widthMm: 200, heightMm: 150 }],
+        contents: 'Goods',
+        declaredValue: 50,
+        customs: null,
+        taxNumber: null,
+      },
+      { warn: () => undefined },
+    );
+
+    const changed = await asStaff('PATCH', `/api/orders/${orderId}/delivery`, {
+      address: { ...MADRID, apartment: '4B' },
+    });
+    expect(changed.statusCode).toBe(200);
+    expect(
+      takeLogs({
+        msg: 'a parcel made at the provider was not kept: cancel it in the dashboard of the carrier',
+      }),
+    ).toHaveLength(1);
+    const calls = watchShippyPro();
+    const res = await asStaff('POST', `/api/orders/${orderId}/parcels`, {
+      parcels: [
+        {
+          boxes: [
+            {
+              ...box([
+                { orderItemId: mugItem, quantity: 2 },
+                { orderItemId: lampItem, quantity: 1 },
+              ]),
+              weightGrams: 1200,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(calls.filter((call) => call.method === 'Ship')).toHaveLength(1);
+    const made = await parcelsOf(orderId);
+    expect(made).toHaveLength(1);
+    expect(made[0]!.providerParcelId).not.toBe(old.parcelId);
+    const card = (await asStaff('GET', `/api/orders/${orderId}`)).json();
+    expect(card.unkeptParcels).toEqual([
+      { parcelId: old.parcelId, carrierName: 'Generic', at: expect.any(String) },
+    ]);
+  });
+
+  // the fourth check (S1): a label confirmed cancelled stays on the order, so the next parcel of the
+  // order, asked under the same number, never takes it from the provider (fable-recheck4, 18)
+  it('never takes a label not kept that an admin confirmed cancelled, at the next try of the parcels', async () => {
+    const { orderId, mugItem, lampItem } = await paidOrder('Generic');
+    // the carrier as the order has it (its connection is the one of the account of the provider)
+    const option = await asAdmin((tx) =>
+      tx.orderDelivery.findUniqueOrThrow({
+        where: { orderId },
+        select: { carrierName: true, carrierService: true, carrierConnection: true },
+      }),
+    );
+    const old = await deliveryProvider.createParcel(
+      {
+        reference: `${orderId}-1`,
+        option: {
+          carrierName: option.carrierName!,
+          carrierService: option.carrierService!,
+          connection: option.carrierConnection!,
+        },
+        from: { ...SENDER, email: SENDER.email },
+        to: { ...MADRID, name: 'Ana Garcia', apartment: null, phone: '+34910000000', email: null },
+        boxes: [{ weightGrams: 1200, lengthMm: 300, widthMm: 200, heightMm: 150 }],
+        contents: 'Goods',
+        declaredValue: 50,
+        customs: null,
+        taxNumber: null,
+      },
+      { warn: () => undefined },
+    );
+
+    const changed = await asStaff('PATCH', `/api/orders/${orderId}/delivery`, {
+      address: { ...MADRID, apartment: '4B' },
+    });
+    expect(changed.statusCode).toBe(200);
+    expect(
+      takeLogs({
+        msg: 'a parcel made at the provider was not kept: cancel it in the dashboard of the carrier',
+      }),
+    ).toHaveLength(1);
+    // the admin cancels it in the dashboard of the carrier and confirms it: the order keeps the label
+    // with the moment, the provider still finds it under the number of the next parcel
+    const confirmed = await asStaff(
+      'POST',
+      `/api/orders/${orderId}/unkept-parcels/${old.parcelId}/confirmation`,
+    );
+    expect(confirmed.statusCode).toBe(200);
+    const twice = await asStaff(
+      'POST',
+      `/api/orders/${orderId}/unkept-parcels/${old.parcelId}/confirmation`,
+    );
+    expect(twice.json()).toMatchObject({ errorCode: 'ORDER_UNKEPT_PARCEL_NOT_FOUND' });
+    const listed = (await asStaff('GET', '/api/orders?parcels=void_pending&limit=100')).json();
+    expect(listed.items.map((one: { id: number }) => one.id)).not.toContain(orderId);
+    const calls = watchShippyPro();
+    const res = await asStaff('POST', `/api/orders/${orderId}/parcels`, {
+      parcels: [
+        {
+          boxes: [
+            {
+              ...box([
+                { orderItemId: mugItem, quantity: 2 },
+                { orderItemId: lampItem, quantity: 1 },
+              ]),
+              weightGrams: 1200,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(calls.filter((call) => call.method === 'Ship')).toHaveLength(1);
+    const made = await parcelsOf(orderId);
+    expect(made).toHaveLength(1);
+    expect(made[0]!.providerParcelId).not.toBe(old.parcelId);
+    const card = (await asStaff('GET', `/api/orders/${orderId}`)).json();
+    expect(card.unkeptParcels).toEqual([
+      {
+        parcelId: old.parcelId,
+        carrierName: 'Generic',
+        at: expect.any(String),
+        confirmedAt: expect.any(String),
+      },
+    ]);
+  });
+
+  // the carrier changed while the provider did not answer the look for the parcel made before: that
+  // parcel is voided with the carrier that made it, not the one picked now
+  it('voids a parcel made before the change with the carrier that made it', async () => {
+    const { orderId } = await paidOrder();
+    await deliveryProvider.createParcel(
+      {
+        reference: `${orderId}-1`,
+        option: { carrierName: 'MockExpress', carrierService: 'Express', connection: '7001' },
+        from: { ...SENDER, email: SENDER.email },
+        to: { ...MADRID, name: 'Ana Garcia', apartment: null, phone: '+34910000000', email: null },
+        boxes: [{ weightGrams: 1200, lengthMm: 300, widthMm: 200, heightMm: 150 }],
+        contents: 'Goods',
+        declaredValue: 50,
+        customs: null,
+        taxNumber: null,
+      },
+      { warn: () => undefined },
+    );
+
+    jest
+      .spyOn(deliveryProvider, 'findParcel')
+      .mockRejectedValueOnce(new Error('the provider did not answer'));
+    const changed = await asStaff('PATCH', `/api/orders/${orderId}/delivery`, {
+      carrier: CARRIERS.Generic,
+    });
+    expect(changed.statusCode).toBe(200);
+    expect(
+      takeLogs({ msg: 'a parcel made before the change of the delivery was not looked for' }),
+    ).toHaveLength(1);
+    jest.restoreAllMocks();
+    const calls = watchShippyPro();
+    const res = await asStaff('POST', `/api/orders/${orderId}/parcels`);
+
+    expect(res.statusCode).toBe(200);
+    const voids = calls.filter((call) => call.method === 'VoidShipments');
+    expect(voids).toHaveLength(1);
+    expect(JSON.stringify(voids[0])).toContain('MockExpress');
+    expect(takeLogs({ msg: 'a parcel not kept was voided at the provider' })).toHaveLength(1);
+  });
+
+  // the fourth check: a second change keeps on the order the carrier the parcel was asked of, and
+  // the parcel found then is voided with it
+  it('keeps the carrier of the parcel made before through a second change of the delivery', async () => {
+    const { orderId } = await paidOrder();
+    await deliveryProvider.createParcel(
+      {
+        reference: `${orderId}-1`,
+        option: { carrierName: 'MockExpress', carrierService: 'Express', connection: '7001' },
+        from: { ...SENDER, email: SENDER.email },
+        to: { ...MADRID, name: 'Ana Garcia', apartment: null, phone: '+34910000000', email: null },
+        boxes: [{ weightGrams: 1200, lengthMm: 300, widthMm: 200, heightMm: 150 }],
+        contents: 'Goods',
+        declaredValue: 50,
+        customs: null,
+        taxNumber: null,
+      },
+      { warn: () => undefined },
+    );
+    jest
+      .spyOn(deliveryProvider, 'findParcel')
+      .mockRejectedValueOnce(new Error('the provider did not answer'));
+    const carrier = await asStaff('PATCH', `/api/orders/${orderId}/delivery`, {
+      carrier: CARRIERS.Generic,
+    });
+    expect(carrier.statusCode).toBe(200);
+    expect(
+      takeLogs({ msg: 'a parcel made before the change of the delivery was not looked for' }),
+    ).toHaveLength(1);
+    jest.restoreAllMocks();
+    const calls = watchShippyPro();
+
+    const address = await asStaff('PATCH', `/api/orders/${orderId}/delivery`, {
+      address: { ...MADRID, apartment: '4B' },
+    });
+
+    expect(address.statusCode).toBe(200);
+    const voids = calls.filter((call) => call.method === 'VoidShipments');
+    expect(voids).toHaveLength(1);
+    expect(JSON.stringify(voids[0])).toContain('MockExpress');
+    expect(takeLogs({ msg: 'a parcel not kept was voided at the provider' })).toHaveLength(1);
+  });
+
+  // the fourth check: the parcel made before the change is looked for by the next try to make the
+  // parcels too, and an order older than the days the provider is asked about is named there
+  it('warns when the next try finds no parcel made before the change of an order older than the look', async () => {
+    const { orderId } = await paidOrder();
+    jest
+      .spyOn(deliveryProvider, 'findParcel')
+      .mockRejectedValueOnce(new Error('the provider did not answer'));
+    const changed = await asStaff('PATCH', `/api/orders/${orderId}/delivery`, {
+      address: { ...MADRID, apartment: '4B' },
+    });
+    expect(changed.statusCode).toBe(200);
+    takeLogs({ msg: 'a parcel made before the change of the delivery was not looked for' });
+    jest.restoreAllMocks();
+    jest.replaceProperty(deliveryProvider, 'findParcelDays', 0);
+
+    const res = await asStaff('POST', `/api/orders/${orderId}/parcels`);
+
+    expect(res.statusCode).toBe(200);
+    expect(
+      takeLogs({
+        msg: 'a parcel made before the change of the delivery may be older than the provider is asked about: check the dashboard of the carrier',
+      }),
+    ).toEqual([expect.objectContaining({ level: 40, orderId })]);
+  });
+
+  // the provider is asked about the parcels of the last days only: a parcel of an order older than
+  // that may lie there unseen, and the change of the delivery says so for the dashboard of the carrier
+  it('warns when the parcel made before the change may be older than the provider is asked about', async () => {
+    const { orderId } = await paidOrder();
+    jest.replaceProperty(deliveryProvider, 'findParcelDays', 0);
+
+    const changed = await asStaff('PATCH', `/api/orders/${orderId}/delivery`, {
+      address: { ...MADRID, apartment: '4B' },
+    });
+
+    expect(changed.statusCode).toBe(200);
+    expect(
+      takeLogs({
+        msg: 'a parcel made before the change of the delivery may be older than the provider is asked about: check the dashboard of the carrier',
+      }),
+    ).toEqual([expect.objectContaining({ level: 40, orderId })]);
+  });
+
   // the provider made the parcel and no longer tells its cost: the send has none written, which the
   // alert shipped_without_cost asks the admin for (answer 54 of the check of the logic)
   it('takes a parcel found again without the cost the provider does not tell, writing no cost', async () => {
@@ -459,6 +970,16 @@ describe('POST /api/orders/:orderId/parcels', () => {
     const [parcel] = await parcelsOf(orderId);
     expect(await shippingCostOf(parcel!.id)).toBeNull();
     expect(takeLogs({ msg: 'the delivery provider told no cost of the parcel' })).toHaveLength(1);
+
+    // the cost waits for the admin; a voided parcel is owed nothing, so it waits no more
+    const missing = async () =>
+      (await asStaff('GET', `/api/orders?shippingCostMissing=true&q=${orderId}&limit=100`))
+        .json()
+        .items.map((one: { id: number }) => one.id);
+    // q finds the orders whose id holds the digits: the list of this order is whether it is there
+    expect(await missing()).toContain(orderId);
+    expect((await asStaff('POST', `/api/orders/${orderId}/parcels/void`)).statusCode).toBe(200);
+    expect(await missing()).not.toContain(orderId);
   });
 
   it('gives up a parcel the provider made before for another layout, and makes the one asked for', async () => {
@@ -565,6 +1086,45 @@ describe('POST /api/orders/:orderId/parcels', () => {
     expect(await parcelsOf(orderId)).toEqual([]);
     expect(mockParcel(madeId)?.voided).toBe(true);
     expect(takeLogs({ msg: 'a parcel not kept was voided at the provider' })).toHaveLength(1);
+  });
+
+  // a carrier the provider cannot ask to void: the label lives only in its dashboard. The order keeps
+  // it (unkeptParcels), the alert parcels_void_pending holds the order before the admin until the
+  // admin confirms it is cancelled there
+  it('keeps on the order a label not kept that its carrier cannot void, until the admin confirms it is cancelled', async () => {
+    const { orderId } = await paidOrder('Generic');
+    const make = deliveryProvider.createParcel;
+    let madeId = '';
+    jest.spyOn(deliveryProvider, 'createParcel').mockImplementationOnce(async (request, log) => {
+      const made = await make(request, log);
+      madeId = made.parcelId;
+      await cancelPaidOrder(admin.id, orderId);
+      return made;
+    });
+
+    const res = await asStaff('POST', `/api/orders/${orderId}/parcels`);
+    const card = (await asStaff('GET', `/api/orders/${orderId}`)).json();
+    const listed = (await asStaff('GET', '/api/orders?parcels=void_pending&limit=100')).json();
+    const confirmed = await asStaff(
+      'POST',
+      `/api/orders/${orderId}/unkept-parcels/${madeId}/confirmation`,
+    );
+    const after = (await asStaff('GET', `/api/orders/${orderId}`)).json();
+
+    expect(res.statusCode).toBe(409);
+    expect(card.unkeptParcels).toEqual([
+      { parcelId: madeId, carrierName: 'Generic', at: expect.any(String) },
+    ]);
+    expect(listed.items.map((one: { id: number }) => one.id)).toContain(orderId);
+    expect(confirmed.statusCode).toBe(200);
+    expect(after.unkeptParcels).toEqual([
+      expect.objectContaining({ parcelId: madeId, confirmedAt: expect.any(String) }),
+    ]);
+    expect(
+      takeLogs({
+        msg: 'a parcel made at the provider was not kept: cancel it in the dashboard of the carrier',
+      }),
+    ).toHaveLength(1);
   });
 
   // the buyer withdrew from a mug while the provider made the parcel: its unit is back, and the
@@ -697,6 +1257,8 @@ describe('POST /api/orders/:orderId/parcels', () => {
     expect(await parcelsOf(orderId)).toEqual([]);
   });
 
+  // the order is shipped with its first parcel taken (decision 6 of the final check of the logic):
+  // the units left get their parcel all the same
   it('makes the parcel of the units left once the carrier took another parcel of the order', async () => {
     const { orderId, mugItem, lampItem } = await paidOrder();
     const first = await asStaff('POST', `/api/orders/${orderId}/parcels`, {
@@ -721,7 +1283,7 @@ describe('POST /api/orders/:orderId/parcels', () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.json().made).toHaveLength(1);
-    expect(await statusOf(orderId)).toBe('paid');
+    expect(await statusOf(orderId)).toBe('shipped');
     // the lamp only: the mugs are with the carrier
     const [, , rest] = await parcelsOf(orderId);
     const boxes = await asAdmin((tx) =>
@@ -925,11 +1487,7 @@ describe('the void of the parcels to make them again', () => {
     const res = await asStaff('POST', `/api/orders/${orderId}/parcels/void`);
 
     expect(res.statusCode).toBe(200);
-    expect(res.json().shipments[0]).toMatchObject({
-      id: parcel.id,
-      state: 'voided',
-      expense: true,
-    });
+    expect(res.json().shipments[0]).toMatchObject({ id: parcel.id, state: 'voided' });
     expect(await shippingCostOf(parcel.id)).toBe(0);
     // voided at the provider too
     expect(mockParcel((await parcelsOf(orderId))[0]!.providerParcelId!)?.voided).toBe(true);
@@ -954,7 +1512,7 @@ describe('the void of the parcels to make them again', () => {
       `/api/orders/${orderId}/shipments/${parcel!.id}/void-confirmation`,
     );
     expect(confirmed.statusCode).toBe(200);
-    expect(confirmed.json().shipments[0]).toMatchObject({ state: 'voided', expense: true });
+    expect(confirmed.json().shipments[0]).toMatchObject({ state: 'voided' });
     // the shop owes the carrier nothing for it: its cost is not written again
     const cost = await asStaff('PATCH', `/api/orders/${orderId}/shipments/${parcel!.id}`, {
       cost: 3,
@@ -999,9 +1557,17 @@ describe('the void of the parcels to make them again', () => {
   });
 });
 
-describe('an order of a carrier sent by hand', () => {
+describe('an order of a carrier delivered by hand', () => {
+  // the parcels of the order as the carrier took them: the order follows them to shipped
+  const takenByCarrier = async (orderId: number) => {
+    await asAdmin(
+      (tx) =>
+        tx.$executeRaw`update cartlify.order_shipments set state = 'sent', "shippedAt" = (now() at time zone 'UTC') where "orderId" = ${orderId}::int and state = 'created'`,
+    );
+  };
+
   it.each(['returning', 'returned', 'lost'])(
-    'is not delivered by hand while a parcel is %s with units no statement holds',
+    'is not delivered while a parcel is %s with units no statement holds, nor is that parcel',
     async (state) => {
       const { orderId, mugItem, lampItem } = await paidOrder();
       await asStaff('POST', `/api/orders/${orderId}/parcels`, {
@@ -1010,75 +1576,114 @@ describe('an order of a carrier sent by hand', () => {
           { boxes: [box([{ orderItemId: lampItem, quantity: 1 }])] },
         ],
       });
-      expect(
-        (
-          await asStaff('PATCH', `/api/orders/${orderId}/status`, {
-            from: await seenStatusOf(orderId),
-            status: 'shipped',
-          })
-        ).statusCode,
-      ).toBe(200);
-      const [, back] = await parcelsOf(orderId);
+      await takenByCarrier(orderId);
+      expect(await statusOf(orderId)).toBe('shipped');
+      const [sent, back] = await parcelsOf(orderId);
       await asAdmin(
         (tx) =>
           tx.$executeRaw`update cartlify.order_shipments set state = ${state}::cartlify."ParcelState" where id = ${back!.id}`,
       );
 
-      const res = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
-        from: await seenStatusOf(orderId),
-        status: 'delivered',
-      });
+      const delivered = await stepParcel(app, csrf, admin, orderId, sent!.id, 'delivered');
+      const other = await stepParcel(app, csrf, admin, orderId, back!.id, 'delivered');
 
-      expect(res.statusCode).toBe(409);
-      expect(res.json()).toMatchObject({
+      expect(delivered.statusCode).toBe(200);
+      expect(delivered.json().status).toBe('shipped');
+      expect(other.statusCode).toBe(409);
+      expect(other.json()).toMatchObject({
         errorCode: 'PARCEL_STATE_INVALID',
         details: { shipmentId: back!.id, state },
       });
       expect(await statusOf(orderId)).toBe('shipped');
-      expect((await parcelsOf(orderId)).map((one) => one.state)).toEqual(['sent', state]);
+      expect((await parcelsOf(orderId)).map((one) => one.state)).toEqual(['delivered', state]);
     },
   );
 
-  it('is not sent without its parcels; with them, they count as taken and then delivered', async () => {
+  it('is delivered by its parcels the admin marks, once the carrier took them', async () => {
     const { orderId } = await paidOrder();
-
-    const without = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
-      from: await seenStatusOf(orderId),
-      status: 'shipped',
-    });
-    expect(without.statusCode).toBe(409);
-    expect(without.json()).toMatchObject({ errorCode: 'PARCELS_REQUIRED' });
-
     await asStaff('POST', `/api/orders/${orderId}/parcels`);
-    const shipped = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
-      from: await seenStatusOf(orderId),
-      status: 'shipped',
-    });
-    expect(shipped.statusCode).toBe(200);
-    expect(shipped.json().shipments[0]).toMatchObject({
-      state: 'sent',
-      shippedAt: expect.any(String),
-    });
+    await takenByCarrier(orderId);
+    const [parcel] = await parcelsOf(orderId);
 
-    const delivered = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
-      from: await seenStatusOf(orderId),
-      status: 'delivered',
-    });
+    const delivered = await stepParcel(app, csrf, admin, orderId, parcel!.id, 'delivered');
+
     expect(delivered.statusCode).toBe(200);
-    expect(delivered.json().shipments[0]).toMatchObject({ state: 'delivered' });
+    expect(delivered.json()).toMatchObject({
+      status: 'delivered',
+      shipments: [expect.objectContaining({ state: 'delivered', stateByHand: true })],
+    });
   });
 
-  it('refuses parcels of its own: they are made by the provider', async () => {
-    const { orderId } = await paidOrder();
+  // the carrier took one parcel: the order is shipped; the other was voided to be made again, its
+  // units wait for theirs
+  it('is not delivered while units wait for a parcel still to make', async () => {
+    const { orderId, mugItem, lampItem } = await paidOrder();
+    await asStaff('POST', `/api/orders/${orderId}/parcels`, {
+      parcels: [
+        { boxes: [box([{ orderItemId: mugItem, quantity: 2 }])] },
+        { boxes: [box([{ orderItemId: lampItem, quantity: 1 }])] },
+      ],
+    });
+    const [mugs, lamp] = await parcelsOf(orderId);
+    expect(
+      (await asStaff('POST', `/api/orders/${orderId}/parcels/void`, { shipmentId: lamp!.id }))
+        .statusCode,
+    ).toBe(200);
+    await takenByCarrier(orderId);
 
-    const res = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
-      from: await seenStatusOf(orderId),
-      status: 'shipped',
-      shipments: [{ carrier: 'DHL' }],
+    const delivered = await stepParcel(app, csrf, admin, orderId, mugs!.id, 'delivered');
+
+    expect(delivered.statusCode).toBe(200);
+    expect(delivered.json().status).toBe('shipped');
+  });
+
+  // made manual while its parcels waited for their void, and the carrier took one after all (item
+  // 3 of the last round of the logic): the units no live parcel holds are sent by hand, once, and
+  // the order is not delivered while they wait
+  it('sends by hand the units left of an order made manual after the carrier took a parcel, and delivers it only with them', async () => {
+    const { orderId, mugItem, lampItem } = await paidOrder();
+    await asStaff('POST', `/api/orders/${orderId}/parcels`, {
+      parcels: [
+        { boxes: [box([{ orderItemId: mugItem, quantity: 2 }])] },
+        { boxes: [box([{ orderItemId: lampItem, quantity: 1 }])] },
+      ],
+    });
+    const [mugs] = await parcelsOf(orderId);
+    await asAdmin(
+      (tx) =>
+        tx.$executeRaw`update cartlify.order_shipments set state = 'void_pending' where "orderId" = ${orderId}::int`,
+    );
+    const manual = await asStaff('PATCH', `/api/orders/${orderId}/delivery`, { method: 'manual' });
+    expect(manual.statusCode).toBe(200);
+    await asAdmin(
+      (tx) =>
+        tx.$executeRaw`update cartlify.order_shipments set state = 'sent', "shippedAt" = (now() at time zone 'UTC') where id = ${mugs!.id}`,
+    );
+    expect(await statusOf(orderId)).toBe('shipped');
+
+    const mugsDelivered = await stepParcel(app, csrf, admin, orderId, mugs!.id, 'delivered');
+    const rest = await asStaff('POST', `/api/orders/${orderId}/shipments`, {
+      shipments: [{ carrier: 'DHL', trackingNumber: 'D2' }],
+    });
+    const again = await asStaff('POST', `/api/orders/${orderId}/shipments`, {
+      shipments: [{ carrier: 'DHL', trackingNumber: 'D3' }],
     });
 
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ errorCode: 'SHIPMENT_NOT_ALLOWED' });
+    expect(mugsDelivered.json().status).toBe('shipped');
+    expect(rest.statusCode).toBe(200);
+    expect(rest.json().status).toBe('shipped');
+    const send = (await parcelsOf(orderId)).find((one) => one.providerParcelId === null);
+    const boxes = await asAdmin((tx) =>
+      tx.shipmentBox.findMany({ where: { shipmentId: send!.id }, select: { items: true } }),
+    );
+    expect(boxes).toEqual([{ items: [{ orderItemId: lampItem, quantity: 1 }] }]);
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({
+      errorCode: 'ORDER_STATUS_NOT_ALLOWED',
+      details: { status: 'shipped' },
+    });
+    const lampDelivered = await stepParcel(app, csrf, admin, orderId, send!.id, 'delivered');
+    expect(lampDelivered.json().status).toBe('delivered');
   });
 
   it('goes by hand outside the provider once the method is manual, at the price paid', async () => {
@@ -1088,9 +1693,7 @@ describe('an order of a carrier sent by hand', () => {
     expect(manual.statusCode).toBe(200);
     expect(manual.json().delivery).toMatchObject({ method: 'manual', price: 6.5 });
 
-    const shipped = await asStaff('PATCH', `/api/orders/${orderId}/status`, {
-      from: await seenStatusOf(orderId),
-      status: 'shipped',
+    const shipped = await asStaff('POST', `/api/orders/${orderId}/shipments`, {
       shipments: [{ carrier: 'DHL', trackingNumber: 'D1' }],
     });
     expect(shipped.statusCode).toBe(200);

@@ -203,7 +203,7 @@ const withdrawalProofBodySchema = {
       pattern: '^https://[^\\s]+$',
       description: 'A link to follow the parcel (https).',
     },
-    buyerPaid: buyerPaidField,
+    buyerPaid: { ...buyerPaidField, 'x-money': 'buyer' },
   },
   required: ['orderId', 'code', 'returnId', 'carrier', 'trackingNumber'],
 } as const;

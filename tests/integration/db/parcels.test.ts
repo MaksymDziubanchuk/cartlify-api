@@ -130,8 +130,8 @@ const insertBox = (db: DbSession, shipmentId: number, box: Box) =>
 
 const stateOf = async (db: DbSession, shipmentId: number) => {
   await asAdmin(db);
-  const [row] = await db.rows<{ state: string; expense: boolean; shippedAt: string | null }>(
-    `select state::text as state, expense, "shippedAt"::text as "shippedAt"
+  const [row] = await db.rows<{ state: string; shippedAt: string | null }>(
+    `select state::text as state, "shippedAt"::text as "shippedAt"
      from cartlify.order_shipments where id = $1`,
     shipmentId,
   );
@@ -190,7 +190,10 @@ describe('a delivery by a carrier', () => {
       const unpriced = await cartOf(db, owner.id, [[product.variantId, 1]], {
         delivery: CARRIER_DELIVERY,
       });
-      refused(await confirm(db, owner.id, unpriced), 'ORDER_DELIVERY_PRICE_REQUIRED');
+      refused(
+        await confirm(db, owner.id, unpriced, '15 minutes', { flat: null }),
+        'ORDER_DELIVERY_PRICE_REQUIRED',
+      );
 
       await asAdmin(db);
       const rows = await db.rows<{ orderId: number; price: number }>(
@@ -249,7 +252,7 @@ describe('a parcel of the delivery provider', () => {
       const orderId = await paidCarrierOrder(db);
       const id = await parcelOf(db, orderId);
 
-      expect(await stateOf(db, id)).toEqual({ state: 'created', expense: true, shippedAt: null });
+      expect(await stateOf(db, id)).toEqual({ state: 'created', shippedAt: null });
 
       // the buyer sees the parcel of their order, not to write one
       await db.as({ role: 'USER', userId: owner.id });
@@ -362,7 +365,7 @@ describe('a parcel of the delivery provider', () => {
       );
     }));
 
-  it('is voided by an admin or the system: no expense, its cost taken back, and stays voided', () =>
+  it('is voided by an admin or the system: its cost taken back, and stays voided', () =>
     inRolledBackTx(async (db) => {
       const orderId = await paidCarrierOrder(db);
       const id = await parcelOf(db, orderId);
@@ -383,7 +386,7 @@ describe('a parcel of the delivery provider', () => {
         id,
       );
       expect(voided!.r).toEqual({ shipmentId: id, orderId, oldCost: '4.50', changed: true });
-      expect(await stateOf(db, id)).toEqual({ state: 'voided', expense: true, shippedAt: null });
+      expect(await stateOf(db, id)).toEqual({ state: 'voided', shippedAt: null });
       expect(await costOf(db, id)).toBe('0.00');
 
       // voided is the end of it
@@ -524,6 +527,10 @@ describe('the delivery of an order with parcels', () => {
       const orderId = await paidCarrierOrder(db);
       const taken = await parcelOf(db, orderId);
       const never = await parcelOf(db, orderId);
+      // the parcel the carrier took holds every unit
+      for (const item of await itemsOf(db, orderId)) {
+        await insertBox(db, taken, { items: [{ orderItemId: item.id, quantity: item.quantity }] });
+      }
       await asAdmin(db);
       await db.rows('select cartlify.void_order_parcel($1) as r', never);
       await db.rows(
@@ -532,24 +539,110 @@ describe('the delivery of an order with parcels', () => {
          where id = $1`,
         taken,
       );
-      await db.rows(`update cartlify.orders set status = 'shipped' where id = $1`, orderId);
-
-      refused(
-        await db.attempt(
-          `update cartlify.orders
-           set status = 'delivered', "deliveredAt" = (now() at time zone 'utc') - interval '3 days'
-           where id = $1 returning 1`,
-          orderId,
-        ),
-        'ORDER_DELIVERED_AT_INVALID',
-      );
-      const delivered = await db.attempt(
-        `update cartlify.orders
-         set status = 'delivered', "deliveredAt" = (now() at time zone 'utc') - interval '1 day'
-         where id = $1 returning 1`,
+      // the order followed its parcel the carrier took (follow_order_parcels)
+      const [order] = await db.rows<{ status: string }>(
+        'select status::text as status from cartlify.orders where id = $1',
         orderId,
       );
-      expect(delivered).toMatchObject({ ok: true });
+      expect(order!.status).toBe('shipped');
+
+      // the admin marks it delivered: never before its send; the order follows it, at its moment
+      const deliver = (days: number) =>
+        db.attempt(
+          `update cartlify.order_shipments
+           set state = 'delivered', "stateByHand" = true,
+             "deliveredAt" = (now() at time zone 'utc') - make_interval(days => $2::int)
+           where id = $1 returning 1`,
+          taken,
+          days,
+        );
+      refused(await deliver(3), 'PARCEL_DELIVERED_AT_INVALID');
+      expect(await deliver(1)).toMatchObject({ ok: true });
+      const [after] = await db.rows<{ status: string; late: boolean }>(
+        `select status::text as status,
+                "deliveredAt" < (now() at time zone 'utc') - interval '20 hours' as late
+         from cartlify.orders where id = $1`,
+        orderId,
+      );
+      expect(after).toEqual({ status: 'delivered', late: true });
+    }));
+
+  // a person steps a parcel only the ways the step of a parcel takes; the events of the carrier (the
+  // system) move it as they tell (item 1 of the last round of the logic, and its review)
+  it('lets an admin step a parcel of the provider only the ways of the step of a parcel', () =>
+    inRolledBackTx(async (db) => {
+      const orderId = await paidCarrierOrder(db);
+      const step = async (id: number, state: string, actor: 'admin' | 'system') => {
+        await db.as(actor === 'admin' ? { role: 'ADMIN', userId: admin.id } : { role: 'ADMIN' });
+        return db.attempt(
+          `update cartlify.order_shipments
+           set state = $2::cartlify."ParcelState",
+             "shippedAt" = coalesce("shippedAt", date_trunc('milliseconds', now() at time zone 'utc'))
+           where id = $1 returning id`,
+          id,
+          state,
+        );
+      };
+      const made = await parcelOf(db, orderId);
+      const waiting = await parcelOf(db, orderId);
+      // the system sends it to its void (the cancel of the order)
+      await db.as({ role: 'ADMIN' });
+      await db.rows(
+        "update cartlify.order_shipments set state = 'void_pending' where id = $1 returning id",
+        waiting,
+      );
+
+      refused(await step(made, 'delivered', 'admin'), 'ORDER_SHIPMENT_UPDATE_FORBIDDEN');
+      refused(await step(waiting, 'sent', 'admin'), 'ORDER_SHIPMENT_UPDATE_FORBIDDEN');
+      expect(await step(made, 'sent', 'admin')).toMatchObject({ ok: true });
+      expect(await step(made, 'returning', 'system')).toMatchObject({ ok: true });
+      expect(await step(made, 'lost', 'admin')).toMatchObject({ ok: true });
+      refused(await step(made, 'returning', 'admin'), 'ORDER_SHIPMENT_UPDATE_FORBIDDEN');
+    }));
+
+  // an order sent by hand follows its parcels the same way (item 3 of the last round of the logic):
+  // a unit no live parcel holds is still to send, the order is not delivered while it waits, and a
+  // send by hand of the shipped order takes it
+  it('keeps an order sent by hand shipped while a unit waits for its send, and delivers it with the send of the rest', () =>
+    inRolledBackTx(async (db) => {
+      const orderId = await paidCarrierOrder(db, DELIVERY);
+      const [item] = await itemsOf(db, orderId);
+      const send = async (quantity: number) => {
+        await asAdmin(db);
+        const [row] = await db.rows<{ id: number }>(
+          `insert into cartlify.order_shipments ("orderId", "shippedAt")
+           values ($1, date_trunc('milliseconds', now() at time zone 'utc')) returning id`,
+          orderId,
+        );
+        const box = await insertBox(db, row!.id, {
+          items: [{ orderItemId: item!.id, quantity }],
+        });
+        expect(box).toMatchObject({ ok: true });
+        return row!.id;
+      };
+      const deliver = (id: number) =>
+        db.rows(
+          `update cartlify.order_shipments set state = 'delivered', "stateByHand" = true
+           where id = $1 returning id`,
+          id,
+        );
+      const statusOf = async () =>
+        (
+          await db.rows<{ status: string }>(
+            'select status::text as status from cartlify.orders where id = $1',
+            orderId,
+          )
+        )[0]!.status;
+
+      await deliver(await send(1));
+      const waiting = await statusOf();
+      const rest = await send(2);
+      const sentRest = await statusOf();
+      await deliver(rest);
+
+      expect(waiting).toBe('shipped');
+      expect(sentRest).toBe('shipped');
+      expect(await statusOf()).toBe('delivered');
     }));
 });
 

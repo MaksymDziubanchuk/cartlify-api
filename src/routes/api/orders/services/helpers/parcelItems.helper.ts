@@ -54,6 +54,40 @@ export async function itemsToSendOf(
     .filter((item) => item.units > 0);
 }
 
+// the units that travel no live parcel to the buyer holds yet (one not waiting for its void nor
+// voided): the parcels still to make for an order of a carrier, the send by hand still to record for a
+// manual one (an order made manual after the carrier took a parcel of it); an item none of whose
+// units are left is left out
+export async function itemsLeftToSendOf(
+  db: Prisma.TransactionClient,
+  orderId: number,
+): Promise<ItemToSend[]> {
+  const live = await db.orderShipment.findMany({
+    where: {
+      orderId,
+      returnId: null,
+      direction: 'to_buyer',
+      state: { notIn: ['void_pending', 'voided'] },
+    },
+    select: { id: true },
+  });
+  const boxes = live.length
+    ? await db.shipmentBox.findMany({
+        where: { shipmentId: { in: live.map((one) => one.id) } },
+        select: { items: true },
+      })
+    : [];
+  const packed = new Map<number, number>();
+  for (const box of boxes) {
+    for (const item of box.items as BoxItem[]) {
+      packed.set(item.orderItemId, (packed.get(item.orderItemId) ?? 0) + item.quantity);
+    }
+  }
+  return (await itemsToSendOf(db, orderId))
+    .map((item) => ({ ...item, units: item.units - (packed.get(item.orderItemId) ?? 0) }))
+    .filter((item) => item.units > 0);
+}
+
 // the most a box weighs and measures, as the database keeps it (db/06, shipment_boxes_size_chk)
 export const BOX_MAX_WEIGHT_GRAMS = 1_000_000;
 export const BOX_MAX_SIZE_MM = 10_000;
@@ -119,34 +153,4 @@ export function assertLaidOut(boxes: readonly BoxData[], items: readonly ItemToS
     .filter((item) => item.units !== item.packed);
 
   if (wrong.length) throw new BadRequestError('PARCEL_ITEMS_MISMATCH', { items: wrong });
-}
-
-// the live parcels of an order hold every unit that travels: of each item at least the units
-// still to send and never more than the order bought, only items of the order. A unit the carrier
-// took that a statement brought back after (a parcel lost, the goods the buyer sent back) stays
-// in its parcel: it travelled. The parcels to make hold exactly what is left (assertLaidOut)
-export async function liveParcelsHoldAll(
-  db: Prisma.TransactionClient,
-  orderId: number,
-  boxes: readonly (readonly BoxItem[])[],
-): Promise<boolean> {
-  const bought = await db.orderItem.findMany({
-    where: { orderId },
-    select: { id: true, quantity: true },
-  });
-  const toSend = new Map(
-    (await itemsToSendOf(db, orderId)).map((item) => [item.orderItemId, item.units]),
-  );
-  const packed = new Map<number, number>();
-  for (const items of boxes) {
-    for (const item of items) {
-      packed.set(item.orderItemId, (packed.get(item.orderItemId) ?? 0) + item.quantity);
-    }
-  }
-  const ids = new Set(bought.map((item) => item.id));
-  if ([...packed.keys()].some((id) => !ids.has(id))) return false;
-  return bought.every((item) => {
-    const units = packed.get(item.id) ?? 0;
-    return units >= (toSend.get(item.id) ?? 0) && units <= item.quantity;
-  });
 }

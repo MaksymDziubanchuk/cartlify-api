@@ -3,6 +3,7 @@ import type { Prisma, PrismaClient } from '@prisma/client';
 
 import { expiredUnitsOf, freeUnits } from '@db/expiredStock.helper.js';
 import { lastUnitCostsOf } from '@db/lastUnitCost.helper.js';
+import { askMoneyManager } from '@db/moneyManager.helper.js';
 import { variantNamesOf } from '@db/variantNames.helper.js';
 import { saleFieldsOf } from '@helpers/productSale.js';
 import { decimalToNumber } from '@helpers/safeNormalizer.js';
@@ -74,7 +75,8 @@ export function mainVariantOf<T extends { id: number; stock: number; reservedSto
 
 // what an answer needs besides the rows of its variants: the units that are over, the names and the
 // values that tell the variants apart (one query for the whole page, cartlify.variant_names: the one
-// rule of the name), for an admin the cost of the latest delivery, and the characteristics of the
+// rule of the name), for root and an admin with the right of the money the cost of the latest delivery
+// (money of the shop: any other admin gets none, decision 1 of the fourth check), and the characteristics of the
 // variants the answer gives in full (`full`: all the rows, or the ids that are)
 export async function readVariantContext(
   db: DbClient,
@@ -86,7 +88,10 @@ export async function readVariantContext(
   const ids = rows.map((row) => row.id);
   const expired = await expiredUnitsOf(db, ids);
   const names = await variantNamesOf(db, ids, opts.locale);
-  const costs = view === 'admin' ? await lastUnitCostsOf(db, ids) : new Map();
+  const costs =
+    view === 'admin' && (await askMoneyManager(db as Prisma.TransactionClient))
+      ? await lastUnitCostsOf(db, ids)
+      : new Map();
 
   const fullIds = opts.full === true ? ids : Array.isArray(opts.full) ? opts.full : [];
   const attributes = await readCardAttributes(db, fullIds);

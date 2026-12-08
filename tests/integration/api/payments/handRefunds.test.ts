@@ -71,6 +71,8 @@ import { lockVariantRow } from '../../../helpers/variants.js';
 let app: FastifyInstance;
 let csrf: Csrf;
 let admin: TestUser;
+// an admin without the right of the money, for what such an admin may not do
+let clerk: TestUser;
 let root: TestUser;
 // an admin root allowed to handle the money the way root does
 let manager: TestUser;
@@ -86,8 +88,9 @@ beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
   admin = await createUser({ role: 'ADMIN' });
+  clerk = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
-  manager = await createUser({ role: 'ADMIN' });
+  manager = await createUser({ role: 'ADMIN', money: false });
   userIds.push(admin.id, root.id, manager.id);
   await giveMoneyRight(root.id, manager.id);
 });
@@ -219,7 +222,8 @@ const decisionOf = (moneyLogId: number) =>
   );
 
 const refundsListOf = async (query: string) => {
-  const res = await get(`/api/payments/refunds?${query}`);
+  // the refunds of the whole shop: root reads them (the admin of this file has no right of the money)
+  const res = await get(`/api/payments/refunds?${query}`, root);
   expect(res.statusCode).toBe(200);
   return res.json().items as Array<Record<string, unknown>>;
 };
@@ -801,9 +805,9 @@ describe('a refund made by hand while a statement whose money goes by itself wai
       const line = await handLineOf(order.paymentId, byHand.id);
       const withdrawn = await post(`/api/orders/${order.orderId}/withdrawal`, {}, order.buyer);
       expect(withdrawn.statusCode).toBe(201);
-      expect(takeLogs({ msg: 'return refund was not started' })).toEqual([
-        expect.objectContaining({ code: 'RETURN_HAND_REFUND_PENDING' }),
-      ]);
+      // the money waits for root: a line of information (below the level the tests keep), never a
+      // warning or an error
+      expect(takeLogs({ msg: 'return refund was not started' })).toEqual([]);
       expect((await refundsOf(order.paymentId)).map((one) => one.amount)).toEqual([500]);
 
       const decided = await decide(line.id, {
@@ -1058,11 +1062,11 @@ describe('what root may not decide on a refund made by hand', () => {
   it('lets root and an admin root allowed: an admin without the right and a buyer are refused', async () => {
     const order = await shippedWithRefund();
 
-    for (const actor of [admin, order.buyer]) {
+    for (const actor of [clerk, order.buyer]) {
       const res = await decide(order.line.id, { items: [], note: 'x' }, actor);
       expect(res.statusCode).toBe(403);
       expect(res.json()).toMatchObject({
-        errorCode: actor === admin ? 'MONEY_MANAGER_REQUIRED' : 'INSUFFICIENT_ROLE',
+        errorCode: actor === clerk ? 'MONEY_MANAGER_REQUIRED' : 'INSUFFICIENT_ROLE',
       });
     }
 

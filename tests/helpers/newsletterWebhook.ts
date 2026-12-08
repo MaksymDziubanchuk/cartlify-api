@@ -7,7 +7,7 @@ import { signNewsletterWebhook } from './newsletterWebhookKey.js';
 // signed the way SendGrid signs them (tests/helpers/newsletterWebhookKey.ts holds the key pair of the
 // test file, its public half is the SENDGRID_NEWSLETTER_WEBHOOK_KEY the app reads)
 
-export const WEBHOOK_URL = '/api/newsletters/sendgrid/webhook';
+export const WEBHOOK_URL = '/api/mail/sendgrid/webhook';
 export const SIGNATURE_HEADER = 'x-twilio-email-event-webhook-signature';
 export const TIMESTAMP_HEADER = 'x-twilio-email-event-webhook-timestamp';
 

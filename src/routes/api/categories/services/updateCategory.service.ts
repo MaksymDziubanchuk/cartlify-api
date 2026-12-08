@@ -103,9 +103,12 @@ export async function updateCategory({
         ...(withdrawalNorm !== undefined ? { withdrawal: withdrawalNorm } : {}),
       };
 
-      // the rules the products of the branch have before the change, to say how many it moved
+      // the rules the products of the branch have before the change, to say how many it moved: a
+      // rule sent, or another parent, whose rules the branch inherits now
       const rulesBefore =
-        withdrawalNorm !== undefined ? await withdrawalsOfBranch(tx, categoryIdRaw) : null;
+        withdrawalNorm !== undefined || parentId !== undefined
+          ? await withdrawalsOfBranch(tx, categoryIdRaw)
+          : null;
 
       const after = await tx.category.update({
         where: { id: categoryIdRaw },
@@ -157,6 +160,12 @@ export async function updateCategory({
         affectedProducts = [...rulesAfter].filter(
           ([id, rule]) => rulesBefore.get(id) !== rule,
         ).length;
+      }
+
+      // the line says it too: how many products the change took to another rule (none moved is no
+      // field of the line, the answer says 0)
+      if (changes.length && affectedProducts) {
+        changes.push({ field: 'affectedProducts', old: null, new: affectedProducts });
       }
 
       // write admin audit log when something actually changed

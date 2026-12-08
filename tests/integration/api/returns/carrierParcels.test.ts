@@ -225,7 +225,8 @@ describe('a statement of the buyer once the carrier took a parcel', () => {
     ]);
     expect(await stockOf(lamp.variantId)).toBe(lampStock + 1);
     expect(await stockOf(mug.variantId)).toBe(mugStock);
-    expect(await statusOf(orderId)).toBe('paid');
+    // shipped with its first parcel taken (decision 6 of the final check of the logic)
+    expect(await statusOf(orderId)).toBe('shipped');
   });
 
   it('only waits for an item on its way, and leaves the parcel not taken', async () => {
@@ -251,7 +252,7 @@ describe('a statement of the buyer once the carrier took a parcel', () => {
       results: [{ itemId: mugRow.id, quantity: 1, goods: 'to_stock' }],
     });
     expect(received.statusCode).toBe(200);
-    expect(await statusOf(orderId)).toBe('paid');
+    expect(await statusOf(orderId)).toBe('shipped');
 
     await refundReturn(admin.id, returnId);
 

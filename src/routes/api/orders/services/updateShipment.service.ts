@@ -12,6 +12,7 @@ import {
   isAppError,
 } from '@utils/errors.js';
 import {
+  cardFor,
   mapOrderRowToResponse,
   orderContextOf,
   readOrderResponse,
@@ -40,9 +41,9 @@ function nextText(
 }
 
 // an admin writes what the shop pays the carrier when the invoice comes, and corrects the carrier,
-// the number and the link of a send on its way. The details are changed only on the send of a
-// shipped order that was not taken back, and the buyer is mailed all of them; the cost is written
-// while the shop owes the carrier for the send, whatever became of the order, and is never mailed:
+// the number and the link of a send on its way. The details are changed only on a send of a
+// shipped order, and the buyer is mailed all of them; the cost is written for any send but a voided
+// parcel (the shop owes its carrier nothing), whatever became of the order, and is never mailed:
 // it is a line of the money journal, a correction a new line with the difference (a past period of
 // the reports does not change), in the same transaction. Every change goes to the admin log with
 // the old and the new value; a request that changes nothing writes no line and sends no mail
@@ -77,12 +78,11 @@ export async function updateShipment(
             carrier: string | null;
             trackingNumber: string | null;
             trackingUrl: string | null;
-            expense: boolean;
-            rolledBackAt: Date | null;
+            voided: boolean;
             providerParcelId: string | null;
           }[]
         >`select id, carrier, "trackingNumber", "trackingUrl", "providerParcelId",
-            (expense and state <> 'voided'::cartlify."ParcelState") as expense, "rolledBackAt"
+            state = 'voided'::cartlify."ParcelState" as voided
           from cartlify.order_shipments
           where id = ${shipmentId}::int and "orderId" = ${orderId}::int and "returnId" is null
           for update`;
@@ -135,8 +135,8 @@ export async function updateShipment(
 
         if (!details && !costChanged) return false;
 
-        // the details of a send that is on its way: the order is shipped and the send not taken back
-        if (details && (send.rolledBackAt !== null || order.status !== 'shipped')) {
+        // the details of a send that is on its way: the order is shipped
+        if (details && order.status !== 'shipped') {
           throw new ConflictError('SHIPMENT_NOT_EDITABLE', {
             orderId,
             shipmentId,
@@ -144,8 +144,8 @@ export async function updateShipment(
           });
         }
 
-        // the cost of a send the shop owes the carrier for
-        if (costChanged && !send.expense) {
+        // the cost of a send the shop owes the carrier for: not a voided parcel
+        if (costChanged && send.voided) {
           throw new ConflictError('SHIPMENT_COST_NOT_OWED', { orderId, shipmentId });
         }
 
@@ -191,13 +191,16 @@ export async function updateShipment(
       },
     );
 
-    const result = await tx(async (db) => {
-      await setUserContext(db, { userId: actorId, role: actorRole });
-      const row = await readOrderResponse(db, orderId);
-      if (!row) throw new InternalError({ reason: 'ORDER_NOT_FOUND_AFTER_SHIPMENT_UPDATE' });
+    const result = await cardFor(
+      { actorId, actorRole },
+      await tx(async (db) => {
+        await setUserContext(db, { userId: actorId, role: actorRole });
+        const row = await readOrderResponse(db, orderId);
+        if (!row) throw new InternalError({ reason: 'ORDER_NOT_FOUND_AFTER_SHIPMENT_UPDATE' });
 
-      return mapOrderRowToResponse(row, await orderContextOf(db, [row], 'admin'), 'admin');
-    });
+        return mapOrderRowToResponse(row, await orderContextOf(db, [row], 'admin'), 'admin');
+      }),
+    );
 
     // the change is committed; the mail never undoes it, a failure is only logged
     if (detailsChanged) await sendOrderNoticeEmail(orderId, 'shipment_changed', log);

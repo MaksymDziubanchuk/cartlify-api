@@ -1,5 +1,7 @@
 import {
+  inSpecialTerritory,
   isSupportedDeliveryCountry,
+  normalizePostalCode,
   SUPPORTED_DELIVERY_COUNTRIES,
 } from '@config/deliveryCountries.js';
 import { AVAILABLE_LOCALES, isAvailableLocale } from '@config/locales.js';
@@ -78,6 +80,15 @@ export function checkSettings(values: ShopSettingsValues, countries: ShopCountri
       throw new BadRequestError('DELIVERY_PROVIDER_NOT_CONFIGURED');
     }
     if (!values.deliverySender) throw new BadRequestError('DELIVERY_SENDER_REQUIRED');
+  }
+
+  // the parcels go from where the shop serves: not from a territory with another tax and customs
+  const sender = values.deliverySender;
+  if (sender && inSpecialTerritory(sender.country, sender.postalCode)) {
+    throw new BadRequestError('DELIVERY_REGION_NOT_SERVED', {
+      country: sender.country,
+      postalCode: normalizePostalCode(sender.country, sender.postalCode ?? ''),
+    });
   }
 
   // a country in one zone only, a name once (the database holds the same, the refusal here says
@@ -179,7 +190,8 @@ function checkTaxSettings(values: ShopSettingsValues, countries: ShopCountriesSt
     });
   }
 
-  if (values.vatPayer === true) {
+  // the value that waits for the orders that wait for their payment is the one the shop goes to
+  if ((values.vatPayerNext ?? values.vatPayer) === true) {
     const missing = (['sellerCountry', 'sellerTaxId', 'sellerTaxIdLabel'] as const).filter(
       (key) => !values[key],
     );

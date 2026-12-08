@@ -20,7 +20,7 @@ import { queueRefundOutcome, realStripe, refundsOf } from '../../../helpers/stri
 // the way back the shop pays a buyer, what the receipt of the parcel says: it goes with the transfer
 // that ends the money of the statement (POST /api/returns/:returnId/refund) when the payment holds
 // it, and outside the app otherwise (POST /api/returns/:returnId/refund/outside, the one step for
-// all a statement owes). The rules of the sums are the database's (db/returnMoney.test.ts); here the
+// all a statement owes). The rules of the sums are the database's (db/returnMoney.shopwide.test.ts); here the
 // answers, the movements the buyer sees and the mails
 
 let app: FastifyInstance;
@@ -297,7 +297,7 @@ describe('a way back left alone', () => {
       const failed = await app.inject({
         method: 'GET',
         url: `/api/payments/refunds?state=failed&orderId=${orderId}`,
-        headers: { cookie: accessCookie(admin) },
+        headers: { cookie: accessCookie(root) },
       });
       expect(failed.json().items).toEqual([
         expect.objectContaining({ purpose: 'return', returnId, amount: 6.5, state: 'failed' }),
@@ -308,7 +308,7 @@ describe('a way back left alone', () => {
       const after = await app.inject({
         method: 'GET',
         url: `/api/payments/refunds?state=failed&orderId=${orderId}`,
-        headers: { cookie: accessCookie(admin) },
+        headers: { cookie: accessCookie(root) },
       });
       expect(after.json().items).toEqual([]);
     },

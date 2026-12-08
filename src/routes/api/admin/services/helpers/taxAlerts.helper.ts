@@ -1,10 +1,8 @@
 import { getRedis, isRedisReady } from '@redis/client.js';
 import { redisKeys } from '@redis/keys.js';
 
-// What the alerts of the tax keep in redis (docs/taxes.md), shared by the server and its workers:
-// - the sales a threshold stopped: the first time an order to a country was refused for the threshold
-//   of its group in a period (a field a threshold, with the start of its period); a new period
-//   starts it again;
+// What the alerts of the tax keep in redis (docs/taxes.md), shared by the server and its workers (the
+// sales a threshold stopped are kept in the database: shop_countries.salesStoppedAt, note_sales_stopped):
 // - the orders refused within the limit of a parcel: a count a country a day of the shop, 30 days
 //   (the longest window), up to 1001 (more than 1000), counted only while a root follows the kind
 //   with both numbers (a mark the writes of its settings keep);
@@ -16,53 +14,11 @@ import { redisKeys } from '@redis/keys.js';
 const DAY_SECONDS = 24 * 3600;
 const PARCEL_TTL_SECONDS = 30 * DAY_SECONDS;
 const PARCEL_CAP = 1001;
-const STOPS_TTL_SECONDS = 400 * DAY_SECONDS;
 const SEEN_TTL_SECONDS = 400 * DAY_SECONDS;
 
 const parcelKey = (country: string, day: string) =>
   `${redisKeys.taxParcelRefusalsPrefix}${country}:${day}`;
 const seenKey = (userId: number) => `${redisKeys.adminAlertSeenPrefix}${userId}`;
-
-// an order to a country was refused for the threshold of its group: the first time of the period stays
-export async function noteSalesStopped(
-  threshold: string,
-  periodStart: Date | null,
-  at: Date,
-): Promise<void> {
-  if (!isRedisReady()) return;
-  try {
-    const redis = await getRedis();
-    const period = periodStart ? periodStart.toISOString() : '';
-    const raw = await redis.hGet(redisKeys.taxSalesStopped, threshold);
-    const kept = raw ? (JSON.parse(raw) as { period: string; at: string }) : null;
-    if (kept?.period === period) return;
-    await redis.hSet(
-      redisKeys.taxSalesStopped,
-      threshold,
-      JSON.stringify({ period, at: at.toISOString() }),
-    );
-    await redis.expire(redisKeys.taxSalesStopped, STOPS_TTL_SECONDS);
-  } catch {
-    // the alert waits for redis, the refusal goes on
-  }
-}
-
-// the thresholds that stopped sales, each with the start of its period and the time; empty when
-// redis cannot say. Never throws
-export async function readSalesStopped(): Promise<Map<string, { period: string; at: Date }>> {
-  const out = new Map<string, { period: string; at: Date }>();
-  if (!isRedisReady()) return out;
-  try {
-    const redis = await getRedis();
-    for (const [threshold, raw] of Object.entries(await redis.hGetAll(redisKeys.taxSalesStopped))) {
-      const kept = JSON.parse(String(raw)) as { period: string; at: string };
-      out.set(threshold, { period: kept.period, at: new Date(kept.at) });
-    }
-  } catch {
-    return new Map();
-  }
-  return out;
-}
 
 // an order to the country refused within the limit of a parcel, on the day of the shop; counted only
 // while a root follows the kind

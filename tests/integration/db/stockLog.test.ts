@@ -875,9 +875,34 @@ describe('the shape of a line', () => {
     });
 
     // the line of the goods that came back and went out at once comes with a statement whose goods
-    // are written off or lost, not with a cancel (db/returns.test.ts)
+    // are written off or lost, not with a cancel (db/returns.test.ts); the correction of a batch and
+    // the undo of a result of a statement have their own steps (api/admin/stockBatchCorrect.test.ts,
+    // api/returns/returns.test.ts)
+    const elsewhere = ['stock.return_write_off', 'stock.batch_correct', 'stock.return_undo'];
     expect([...new Set(events)].sort()).toEqual(
-      STOCK_LOG_EVENTS.filter((event) => event !== 'stock.return_write_off').sort(),
+      STOCK_LOG_EVENTS.filter((event) => !elsewhere.includes(event)).sort(),
     );
+  });
+});
+
+// the third check: root corrects a batch, and the line of the stock log it wrote is named by its
+// answer, so the line of the admin log never names another one
+describe('the stock log of the correction of a batch', () => {
+  it('names the line it wrote in its answer', async () => {
+    const { id, line } = await inRolledBackTx(async (db) => {
+      const batchId = await batchIdOf(db, asAdmin(), product.variantId, { quantity: 2 });
+      await db.as(asRoot());
+      const [answer] = await db.rows<{ id: number | null }>(
+        `select cartlify.correct_product_batch($1::int, 7.77::numeric, false, null, 'The invoice says 7.77.') as id`,
+        batchId,
+      );
+      const [written] = await db.rows<{ id: number }>(
+        `select max(id) as id from cartlify.stock_log where "variantId" = $1 and event = 'stock.batch_correct'`,
+        product.variantId,
+      );
+      return { id: answer!.id, line: written!.id };
+    });
+
+    expect(id).toEqual(line);
   });
 });

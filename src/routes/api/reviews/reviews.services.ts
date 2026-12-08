@@ -27,9 +27,10 @@ async function createVoteReview({
       // apply rls session context for vote operations
       await setUserContext(tx, { userId, role: actorRole });
 
-      // load review for 404 and response fields
-      const review = await tx.review.findUnique({
-        where: { id: reviewId },
+      // load review for 404 and response fields: a review of a product taken out of the catalog is
+      // gone for a buyer with its product (its card and its reviews are 404)
+      const review = await tx.review.findFirst({
+        where: { id: reviewId, product: { deletedAt: null } },
         select: { id: true, productId: true, userId: true, updatedAt: true },
       });
       if (!review) throw new NotFoundError('REVIEW_NOT_FOUND');

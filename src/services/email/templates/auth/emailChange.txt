@@ -1,0 +1,8 @@
+{{leadTxt}}
+
+{{button}}:
+{{linkUrl}}
+
+{{questionsIntro}}{{#supportEmail}} {{orTo}} {{supportEmail}}{{/supportEmail}}.{{#seller}}
+
+{{seller}}{{/seller}}

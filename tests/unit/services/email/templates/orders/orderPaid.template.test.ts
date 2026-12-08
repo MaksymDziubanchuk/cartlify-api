@@ -53,8 +53,8 @@ describe('buildOrderPaidTemplate', () => {
   it('says when the order was paid, in utc', () => {
     const { text, html } = buildOrderPaidTemplate(order());
 
-    expect(text).toContain('Paid on 17 October 2026 at 18:05 UTC.');
-    expect(html).toContain('Paid on 17 October 2026 at 18:05 UTC');
+    expect(text).toContain('Paid on 17 October 2026 at 20:05 (Europe/Madrid).');
+    expect(html).toContain('Paid on 17 October 2026 at 20:05 (Europe/Madrid)');
   });
 
   it('puts the order link into the text and the html versions', () => {

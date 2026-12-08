@@ -12,6 +12,7 @@ import {
 } from './helpers/accountingReport.helper.js';
 import {
   LOG_BATCHES,
+  PURCHASE_EVENTS,
   MONEY_SUMS,
   assertCategory,
   deliveryMoneyOf,
@@ -92,6 +93,7 @@ type ReturnKindRow = {
   kind: string;
   units: bigint;
   revenue: Prisma.Decimal;
+  tax: Prisma.Decimal;
   cost: Prisma.Decimal | null;
 };
 
@@ -119,7 +121,8 @@ async function returnsByKindOf(
     ${ctes}
     select ${KIND_OF_STATEMENT} as kind,
            sum(x.units)::bigint as units,
-           sum(x.revenue) as revenue
+           sum(x.revenue) as revenue,
+           sum(x.tax) as tax
     from returned_by_return as x
     left join cartlify.returns as r on r.id = x.rid
     group by 1
@@ -149,6 +152,7 @@ async function returnsByKindOf(
       kind,
       units: one?.units ?? 0n,
       revenue: one?.revenue ?? new Prisma.Decimal(0),
+      tax: one?.tax ?? new Prisma.Decimal(0),
       cost: costs.find((row) => row.kind === kind)?.cost ?? null,
     };
   });
@@ -231,11 +235,14 @@ export async function buildAccountingReport(
       >`
         ${scope}
         select b.source::text as source,
-               sum(b.quantity)::bigint as units,
-               sum(b.quantity * b."unitCost") as value
-        from cartlify.product_batches as b
-        where b."createdAt" >= ${utcTime(from)} and b."createdAt" < ${utcTime(to)}
-          and b."variantId" in (select id from scope)
+               sum((e->>'quantity')::int)::bigint as units,
+               sum((e->>'quantity')::int * (e->>'unitCost')::numeric) as value
+        from cartlify.stock_log as l
+        ${LOG_BATCHES}
+        join cartlify.product_batches as b on b.id = (e->>'batchId')::int
+        where ${PURCHASE_EVENTS}
+          and l."createdAt" >= ${utcTime(from)} and l."createdAt" < ${utcTime(to)}
+          and l."variantId" in (select id from scope)
         group by b.source
       `;
 
@@ -297,6 +304,7 @@ export async function buildAccountingReport(
         {
           units: Number(row?.units ?? 0),
           revenue: money(new Prisma.Decimal(row?.revenue ?? 0)),
+          tax: money(new Prisma.Decimal(row?.tax ?? 0)),
           cost: money(new Prisma.Decimal(row?.cost ?? 0)),
         },
       ];
@@ -332,4 +340,29 @@ export async function buildAccountingReport(
 function withoutPercent(sales: ReturnType<typeof moneyOf>['sales']) {
   const { marginPercent: _percent, ...rest } = sales;
   return rest;
+}
+
+// the revenue of the whole shop in a period without its tax, by the code of the report of the
+// accounting: the items sold and the delivery the buyers paid, the delivery alone, and what went
+// back (the items returned, every way their money went, and the delivery that went back less the
+// way back the buyers owed). The revenue less what went back is the income of the report
+// (summaryOf), so the statistics count it once, the same way
+export async function shopRevenueOf(
+  db: Prisma.TransactionClient,
+  period: Period,
+): Promise<{ revenue: number; deliveryRevenue: number; returned: number }> {
+  const totals = await totalsOf(db, { branch: true } satisfies ReportScope, period);
+  const [delivery] = await db.$queryRaw<DeliveryColumns[]>(
+    deliveryOfPeriodSql(period.from, period.to),
+  );
+  const paid = new Prisma.Decimal(delivery?.paid_revenue ?? 0);
+  const back = new Prisma.Decimal(delivery?.refunded_revenue ?? 0).minus(
+    delivery?.return_ship_deducted ?? 0,
+  );
+
+  return {
+    revenue: money(new Prisma.Decimal(totals.sold_revenue).plus(paid)),
+    deliveryRevenue: money(paid),
+    returned: money(new Prisma.Decimal(totals.returned_revenue).plus(back)),
+  };
 }

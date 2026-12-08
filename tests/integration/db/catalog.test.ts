@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { prisma } from '@db/client.js';
 
 import { inRolledBackTx, type Actor, type DbSession } from '../../helpers/db.js';
-import { cartOf, changedRows, pay, waitingOrderOf } from '../../helpers/dbOrders.js';
+import { cartOf, changedRows, pay, shipIn, waitingOrderOf } from '../../helpers/dbOrders.js';
 import {
   closeSessions,
   createProduct,
@@ -437,10 +437,7 @@ describe('the popularity of a product', () => {
       if (result !== 'PAID') throw new Error(`pay_order answered ${result}`);
       const before = await rowVersionOf(db, product.id);
       await db.as(asAdmin());
-      await db.rows(
-        `update cartlify.orders set status = 'shipped' where id = $1 returning id`,
-        orderId,
-      );
+      await shipIn(db, orderId);
       return { before, after: await rowVersionOf(db, product.id) };
     });
 

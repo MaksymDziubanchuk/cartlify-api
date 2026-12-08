@@ -18,11 +18,11 @@ describe('buildPasswordChangedTemplate', () => {
     expect(subject).toBe('Cartlify — Your password was changed');
   });
 
-  it('says when the password changed, in utc', () => {
+  it('says when the password changed, in the time zone of the shop, which it names', () => {
     const { text, html } = buildPasswordChangedTemplate(args);
 
-    expect(text).toContain('2026-10-23 09:05 UTC');
-    expect(html).toContain('2026-10-23 09:05 UTC');
+    expect(text).toContain('23 October 2026 at 11:05 (Europe/Madrid)');
+    expect(html).toContain('23 October 2026 at 11:05 (Europe/Madrid)');
   });
 
   // the person who did not change it has no session left but this one: the way back is the reset

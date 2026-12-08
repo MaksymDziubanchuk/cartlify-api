@@ -68,7 +68,6 @@ export async function readExportOrders(
       trackingNumber: true,
       trackingUrl: true,
       shippedAt: true,
-      rolledBackAt: true,
     },
   });
 

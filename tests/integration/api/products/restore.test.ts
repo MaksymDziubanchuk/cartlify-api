@@ -86,6 +86,26 @@ describe('POST /api/products/:productId/restore', () => {
     ]);
   });
 
+  // two admins put the product back at once: the row is locked before it is read, the second finds
+  // it in the catalog already, and the admin log has one line of it
+  it('puts the product back once when two requests come at once', async () => {
+    const product = await createProduct({ price: 10 });
+    await deleteProductFromCatalog(product.id);
+
+    const answers = await Promise.all([restore(product.id), restore(product.id)]);
+
+    expect(answers.map((res) => res.statusCode).sort()).toEqual([200, 409]);
+    expect(answers.find((res) => res.statusCode === 409)!.json()).toMatchObject({
+      errorCode: 'PRODUCT_NOT_DELETED',
+    });
+    const lines = await asAdmin((tx) =>
+      tx.adminAuditLog.count({
+        where: { entityType: 'product', entityId: product.id, action: 'PRODUCT_UPDATE' },
+      }),
+    );
+    expect(lines).toBe(1);
+  });
+
   it('answers 409 for a product of the catalog', async () => {
     const product = await createProduct({ price: 10 });
 

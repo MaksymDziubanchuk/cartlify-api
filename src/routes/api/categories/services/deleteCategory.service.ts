@@ -1,4 +1,5 @@
 import { tx } from '@db/client.js';
+import { withdrawalsOfBranch } from './helpers/categoryTree.helper.js';
 
 import { normalizeDeleteCategoryInput } from './helpers/categories.helper.js';
 import { setUserContext } from '@db/dbContext.service.js';
@@ -16,11 +17,11 @@ export async function deleteCategoryById(dto: {
   actorId: unknown;
   actorRole: Role;
   log?: Pick<FastifyBaseLogger, 'warn'>;
-}): Promise<MessageResponseDto> {
+}): Promise<MessageResponseDto & { affectedProducts: number }> {
   const { categoryId, actorId, actorRole } = normalizeDeleteCategoryInput(dto);
 
   try {
-    const imagePublicId = await tx(async (tx) => {
+    const { imagePublicId, affectedProducts } = await tx(async (tx) => {
       // set db session context for rls policies
       await setUserContext(tx, { userId: actorId, role: actorRole });
 
@@ -41,6 +42,8 @@ export async function deleteCategoryById(dto: {
         select: { id: true },
         orderBy: { id: 'asc' },
       });
+      // the rules the products of the branches below have now: the one of the category goes
+      const rulesBefore = await withdrawalsOfBranch(tx, categoryId);
       if (children.length) {
         await tx.category.updateMany({
           where: { parentId: categoryId },
@@ -59,6 +62,14 @@ export async function deleteCategoryById(dto: {
         }
       }
 
+      let affectedProducts = 0;
+      for (const child of children) {
+        const rulesAfter = await withdrawalsOfBranch(tx, child.id);
+        affectedProducts += [...rulesAfter].filter(
+          ([id, rule]) => rulesBefore.get(id) !== rule,
+        ).length;
+      }
+
       // hard delete category row
       await tx.category.delete({ where: { id: categoryId } });
 
@@ -70,10 +81,16 @@ export async function deleteCategoryById(dto: {
         entityId: before.id,
         action: 'OTHER',
         event: 'category.delete',
-        changes: [{ field: 'deleted', old: false, new: true }],
+        changes: [
+          { field: 'deleted', old: false, new: true },
+          // the products below whose rule of withdrawal went with the category
+          ...(affectedProducts
+            ? [{ field: 'affectedProducts', old: null, new: affectedProducts }]
+            : []),
+        ],
       });
 
-      return before.imagePublicId;
+      return { imagePublicId: before.imagePublicId, affectedProducts };
     });
 
     // the category is gone: so is its picture. A failure is only logged, the file of no one stays
@@ -88,7 +105,7 @@ export async function deleteCategoryById(dto: {
       }
     }
 
-    return { message: 'CATEGORY_DELETED' };
+    return { message: 'CATEGORY_DELETED', affectedProducts };
   } catch (err) {
     if (isAppError(err)) throw err;
 

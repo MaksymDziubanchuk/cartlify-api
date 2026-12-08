@@ -110,10 +110,7 @@ async function heldForCheck(
   expect(seen).toMatchObject({ status: 'paid', paymentCheck: true });
   expect(JSON.stringify(seen)).not.toMatch(/fraud/i);
 
-  const ship = await j.patch(admin, `/api/orders/${order.orderId}/status`, {
-    from: 'paid',
-    status: 'shipped',
-  });
+  const ship = await j.post(admin, `/api/orders/${order.orderId}/shipments`);
   expect(ship.statusCode).toBe(409);
   expect(ship.json()).toMatchObject({
     errorCode: 'ORDER_ON_HOLD',
@@ -150,9 +147,7 @@ describe('an early warning of fraud of an order not sent', () => {
 
     // the admin finds it among the paid orders to send
     expect(await listedIn(admin, 'paid_orders_waiting', buyer)).toEqual([orderId]);
-    const shipped = await j.patch(admin, `/api/orders/${orderId}/status`, {
-      from: 'paid',
-      status: 'shipped',
+    const shipped = await j.post(admin, `/api/orders/${orderId}/shipments`, {
       shipments: [{ carrier: 'Nova Poshta', trackingNumber: '20450000000031' }],
     });
     expect(shipped.statusCode).toBe(200);
@@ -196,10 +191,7 @@ describe('an early warning of fraud of an order already sent', () => {
   it('holds nothing and tells the buyer nothing; root finds the order marked among those warned after they went', async () => {
     const order = await paidOrder();
     const { buyer, orderId, paymentId } = order;
-    expect(
-      (await j.patch(admin, `/api/orders/${orderId}/status`, { from: 'paid', status: 'shipped' }))
-        .statusCode,
-    ).toBe(200);
+    expect((await j.post(admin, `/api/orders/${orderId}/shipments`)).statusCode).toBe(200);
     const mails = watchMail();
 
     await tell('radar.early_fraud_warning.created', await earlyFraudWarningOf(paymentId));
@@ -241,10 +233,7 @@ describeMock('a review of the payment by Stripe', () => {
     expect((await buyerCardOf(buyer, orderId)).paymentCheck).toBe(false);
     expect(await listedIn(root, 'payment_reviews', buyer)).toEqual([]);
     expect(await listedIn(admin, 'paid_orders_waiting', buyer)).toEqual([orderId]);
-    const shipped = await j.patch(admin, `/api/orders/${orderId}/status`, {
-      from: 'paid',
-      status: 'shipped',
-    });
+    const shipped = await j.post(admin, `/api/orders/${orderId}/shipments`);
     expect(shipped.statusCode).toBe(200);
     expect(toBuyer(mails, buyer).map((mail) => mail.subject)).toEqual([
       expect.stringContaining(`${CHECK}${orderId}`),

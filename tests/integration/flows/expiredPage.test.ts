@@ -21,6 +21,7 @@ import {
   payCheckoutSession,
   stripeEvent,
 } from '../../helpers/stripe.js';
+import { giveMoneyRight } from '../../helpers/moneyManager.js';
 
 // a payment page that runs out, through the routes of orders and payments with Stripe (its mock,
 // or the test sandbox with service:stripe): the page closes, its event comes after the grace window and gives the reserved units
@@ -103,6 +104,8 @@ describe('a payment page paid while its event never came', () => {
     const product = await createProduct({ price: 20, stock: 4 });
     const buyer = await createUser();
     const admin = await createUser({ role: 'ADMIN' });
+    // the money of the shop is for an admin root allowed to handle the money (decision 21)
+    await giveMoneyRight((await createUser({ role: 'ROOT' })).id, admin.id);
     userIds.push(buyer.id, admin.id);
     const mails = watchMail();
     const orderId = await placeOrder(app, csrf, buyer, product, 'waiting', 3);

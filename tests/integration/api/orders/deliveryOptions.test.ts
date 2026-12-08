@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/globals';
-import { seenItemsTotal } from '../../../helpers/orders.js';
+import { loseReservation, seenItemsTotal } from '../../../helpers/orders.js';
 
 import { accessCookie } from '../../../helpers/actors.js';
 import { startApp, stopApp } from '../../../helpers/app.js';
@@ -12,7 +12,7 @@ import {
   createUser,
   type TestUser,
 } from '../../../helpers/factories.js';
-import { CARRIERS } from '../../../helpers/carrierOrders.js';
+import { CARRIERS, CARRIER_SHOP, SIZED, carrierOrder } from '../../../helpers/carrierOrders.js';
 import { takeLogs } from '../../../helpers/logs.js';
 import { resetShopSettings, setShopSettings } from '../../../helpers/shopSettings.js';
 import { customsCountry, setShopCountries } from '../../../helpers/shopCountries.js';
@@ -241,6 +241,25 @@ describe('POST /api/orders/current/delivery-options', () => {
     ]);
     expect(paris.zone).toEqual({ name: 'Rest', freeFrom: null });
     expect(paris.options[0]).toMatchObject({ method: 'manual', price: 30 });
+  });
+
+  // the Canary Islands have the code of Spain and another tax (IGIC) and customs: not served
+  it('refuses an address in a special territory, the page before the confirmation', async () => {
+    setShopSettings(SHOP);
+    const mug = await createProduct({ price: 10, ...SHIPPING });
+    const { buyer, cartId } = await buyerWith([{ variantId: mug.variantId, quantity: 1 }]);
+    const canary = { ...MADRID, postalCode: '35001', city: 'Las Palmas' };
+
+    const listed = await options(buyer, canary);
+    const confirmed = await confirm(buyer, cartId, { method: 'manual', address: canary }, 5);
+
+    for (const res of [listed, confirmed]) {
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({
+        errorCode: 'DELIVERY_REGION_NOT_SERVED',
+        details: { country: 'ES', postalCode: '35001' },
+      });
+    }
   });
 
   it('refuses an address in a country of no zone', async () => {
@@ -607,5 +626,43 @@ describe('a variant the shop has nothing to send with', () => {
       errorCode: 'ORDER_ITEMS_NOT_DELIVERABLE',
       details: { items: [{ variantId: loose.variantId }] },
     });
+  });
+});
+
+// the price of a carrier comes with the carriers for the address: a cart by a carrier knows none
+// before the confirmation, never a 0 nor the price it was confirmed with before (fable-recheck4, 30)
+describe('a cart by a carrier', () => {
+  afterEach(() => resetShopSettings());
+
+  it('shows no price of the delivery, and a total of the items alone, until it is confirmed', async () => {
+    setShopSettings(CARRIER_SHOP);
+    const mug = await createProduct({ price: 10, stock: 5, ...SIZED });
+    const { buyer, orderId } = await carrierOrder(
+      app,
+      csrf,
+      [{ variantId: mug.variantId, quantity: 1 }],
+      { stage: 'waiting' },
+    );
+    userIds.push(buyer.id);
+    const confirmed = await app.inject({
+      method: 'GET',
+      url: `/api/orders/${orderId}`,
+      headers: { cookie: accessCookie(buyer) },
+    });
+    expect(confirmed.json().delivery.price).toBeGreaterThan(0);
+    await loseReservation(orderId);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/orders/${orderId}`,
+      headers: { cookie: accessCookie(buyer) },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      confirmed: false,
+      delivery: { method: 'carrier', price: null },
+    });
+    expect(res.json().total).toBe(res.json().itemsTotal);
   });
 });

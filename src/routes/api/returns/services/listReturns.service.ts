@@ -2,11 +2,12 @@ import { Prisma } from '@prisma/client';
 
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
+import { seesShopMoney } from '@db/moneyManager.helper.js';
 import { decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
 import { toCsv, type CsvColumn } from '@helpers/csv.js';
 import { decimalToNumber } from '@helpers/safeNormalizer.js';
 import { assertAdminActor } from '@helpers/roleGuard.js';
-import { BadRequestError } from '@utils/errors.js';
+import { BadRequestError, ForbiddenError } from '@utils/errors.js';
 
 import { REFUND_DAYS, returnCodeOf } from '@helpers/returns.js';
 
@@ -34,7 +35,10 @@ export type ListReturnsDto = ReturnFilters & {
 // the sums of its rows by what became of the goods and of the money, filtered by what waits for
 // the admin, sorted by the time it was stated, closed or changed or by its money, a page at a time
 // with a cursor and the total of the filter. The alerts of the admins name this list with the
-// filters of their cases (alertLists.helper.ts). format=csv gives every row of the filter.
+// filters of their cases (alertLists.helper.ts). format=csv gives every row of the filter. The sums
+// of the statements of the whole shop are money of the shop: an admin without the right of the
+// money reads them in the card of a statement only, the list gives them none and no order by them
+// (as the list of the orders: findOrders.service.ts).
 
 const DAY = 86_400_000;
 
@@ -268,15 +272,26 @@ async function readRows(args: ListReturnsDto, page: { limit?: number }) {
   );
 }
 
+// the sums of a line for an admin without the right of the money: none
+const withMoneyOf = (item: ReturnListItemDto, money: boolean): ReturnListItemDto =>
+  money ? item : { ...item, amount: null, refundedAmount: null, moneyLeft: null };
+
+async function moneyOf(args: ListReturnsDto): Promise<boolean> {
+  const money = await seesShopMoney({ actorId: Number(args.actorId), actorRole: args.actorRole });
+  if (!money && args.sortBy === 'amount') throw new ForbiddenError('MONEY_MANAGER_REQUIRED');
+  return money;
+}
+
 export async function listReturns(args: ListReturnsDto): Promise<GetReturnsResponseDto> {
   assertAdminActor(args.actorId, args.actorRole);
+  const money = await moneyOf(args);
 
   const { rows, total, now, left } = await readRows(args, { limit: args.limit });
   const hasNext = rows.length > args.limit;
   const page = hasNext ? rows.slice(0, args.limit) : rows;
 
   return {
-    items: page.map((row) => itemOf(row, now, left)),
+    items: page.map((row) => withMoneyOf(itemOf(row, now, left), money)),
     total,
     limit: args.limit,
     nextCursor: hasNext ? cursorOf(page.at(-1)!, args.sortBy, args.sortDir) : null,
@@ -319,6 +334,7 @@ const COLUMNS: CsvColumn<ReturnListItemDto>[] = [
 // every statement of the filter, in the order asked, as a file for the accountant
 export async function listReturnsCsv(args: ListReturnsDto) {
   assertAdminActor(args.actorId, args.actorRole);
+  const money = await moneyOf(args);
 
   const { rows, now, left } = await readRows({ ...args, cursor: undefined }, {});
   const day = new Date(now).toISOString().slice(0, 10);
@@ -327,7 +343,7 @@ export async function listReturnsCsv(args: ListReturnsDto) {
     fileName: `returns-${day}.csv`,
     body: toCsv(
       COLUMNS,
-      rows.map((row) => itemOf(row, now, left)),
+      rows.map((row) => withMoneyOf(itemOf(row, now, left), money)),
     ),
   };
 }

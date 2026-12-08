@@ -820,7 +820,7 @@ describe('when a campaign starts', () => {
     expect(ofCampaign(sent, id)).toEqual([]);
   });
 
-  it('takes the products once, at the start: later mails keep the cards of the start', async () => {
+  it('takes the products again at each pass: later mails have the cards as they are then', async () => {
     const now = dayOfTest();
     const product = await createProduct({ price: 40, name: 'Snapshot Shoe', stock: 10 });
     products.push(product);
@@ -849,15 +849,16 @@ describe('when a campaign starts', () => {
 
     await pass(nextDayOf(now), [id]);
 
-    // the reader of the second day got the card as it was at the start
+    // the reader of the second day gets the card as it is now: a pass takes the products again, a
+    // price or a product changed or gone since the start is no advert of what the shop no longer offers
     const late = gotBy(sent, id, last)[0]!;
-    expect(late.html).toContain('Snapshot Shoe');
-    expect(late.html).not.toContain('Renamed Shoe');
-    expect(late.text).toContain('Snapshot Shoe');
+    expect(late.html).toContain('Renamed Shoe');
+    expect(late.html).not.toContain('Snapshot Shoe');
+    expect(late.text).toContain('Renamed Shoe');
     const snapshot = (await campaignRowOf(id))!.productsSnapshot as {
       blocks: Array<{ items?: Array<{ name: string }> } | null>;
     };
-    expect(snapshot.blocks[1]!.items![0]!.name).toBe('Snapshot Shoe');
+    expect(snapshot.blocks[1]!.items![0]!.name).toBe('Renamed Shoe');
   });
 });
 
@@ -2445,13 +2446,15 @@ describe('what the pass logs', () => {
     const sound = await scheduled(now, { tag: 'S' });
     // both start, nothing goes out yet
     await pass(now, [broken, sound], { dailyLimit: 0 });
-    // the products of the start of one campaign in a form no mail is made of
+    // one campaign in a form no mail is made of: its products and its blocks (a pass takes the
+    // products again, the blocks still make no mail)
     await inRoleTx(
       'postgres',
       (db) =>
         db.rows(
           `update cartlify.newsletter_campaigns
-           set "productsSnapshot" = jsonb_set("productsSnapshot", '{currency}', '"X"')
+           set "productsSnapshot" = jsonb_set("productsSnapshot", '{currency}', '"X"'),
+               content = jsonb_set(content, '{blocks}', '"none"')
            where id = $1`,
           broken,
         ),

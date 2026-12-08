@@ -54,6 +54,24 @@ describe('POST /api/categories', () => {
     });
   });
 
+  // a name, a slug and a description go into the pages, the lists and the index of the slugs: each has
+  // its bounds (a slug past the index would be an error of the server)
+  it.each([
+    ['a name over 100 signs', { name: 'N'.repeat(101) }],
+    ['a slug over 100 signs', { slug: 's'.repeat(101) }],
+    ['a description over 5000 signs', { description: 'd'.repeat(5001) }],
+  ])('refuses %s with 400', async (_case, over) => {
+    const tag = uniqueTag();
+
+    const res = await send('POST', '/api/categories', {
+      name: `Bounds ${tag}`,
+      slug: `bounds-${tag}`,
+      ...over,
+    });
+
+    expect(res.statusCode).toBe(400);
+  });
+
   it('refuses a parent that does not exist with 422', async () => {
     const tag = uniqueTag();
 

@@ -36,6 +36,7 @@ import { deliveryDtoSchemas } from '@schemas/dto/delivery.dtoSchemas.js';
 import { shopSettingsDtoSchemas } from '@schemas/dto/shopSettings.dtoSchemas.js';
 import { taxesDtoSchemas } from '@schemas/dto/taxes.dtoSchemas.js';
 import { newslettersDtoSchemas } from '@schemas/dto/newsletters.dtoSchemas.js';
+import { mailDtoSchemas } from '@schemas/dto/mail.dtoSchemas.js';
 import { newslettersAdminDtoSchemas } from '@schemas/dto/newslettersAdmin.dtoSchemas.js';
 import { newslettersCampaignDtoSchemas } from '@schemas/dto/newslettersCampaign.dtoSchemas.js';
 import requestResponseLogger from '@middlewares/requestResponseLogger.js';
@@ -60,7 +61,9 @@ export const app = fastify({
 
   // coerce query/body types; multipleOf of money (0.01) is checked to 8 places, without it a
   // price like 10.01 divides by 0.01 into 1000.9999999999999 and is refused
-  ajv: { customOptions: { coerceTypes: true, multipleOfPrecision: 8 } },
+  // x-money: the kind of a field of money (shop, buyer, carrierQuote, none), a mark for the swagger
+  // and its guard test (tests/integration/api/system/moneyFields.test.ts), no rule of the values
+  ajv: { customOptions: { coerceTypes: true, multipleOfPrecision: 8, keywords: ['x-money'] } },
 
   // behind the proxy of the host: the address of a client is the one the proxy names
   // (x-forwarded-for), not the address of the proxy, so the limits count each client. The first
@@ -184,6 +187,7 @@ for (const schema of [
   ...newslettersDtoSchemas,
   ...newslettersAdminDtoSchemas,
   ...newslettersCampaignDtoSchemas,
+  ...mailDtoSchemas,
 ]) {
   // add schemas to ajv
   app.addSchema(schema);

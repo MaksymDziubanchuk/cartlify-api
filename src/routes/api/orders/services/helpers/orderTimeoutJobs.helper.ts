@@ -28,6 +28,10 @@ type WorkerLogger = {
 // treat a reservation as missed by redis when it expired this long ago
 const MISSED_RESERVATION_EXPIRY_MS = 300_000;
 
+// a reservation over this long whose payment page the provider still cannot close is released
+// without it (about 25 runs of the sweep, a minute apart)
+const PAGE_GIVE_UP_MS = 30 * 60_000;
+
 // how many times a job runs before the worker gives it up with an error
 export const ORDER_TIMEOUT_MAX_ATTEMPTS = 5;
 
@@ -238,7 +242,7 @@ export async function processMissedOrderReservationExpiries(
         status: 'waiting',
         reservationExpiresAt: { lt: expiredBefore },
       },
-      select: { id: true },
+      select: { id: true, reservationExpiresAt: true },
       orderBy: { reservationExpiresAt: 'asc' },
       take: batchSize,
     });
@@ -246,8 +250,44 @@ export async function processMissedOrderReservationExpiries(
 
   let processed = 0;
 
-  for (const { id: orderId } of orders) {
+  for (const { id: orderId, reservationExpiresAt } of orders) {
     try {
+      // the page first, the way the timer does it (Redis lost the timer and maybe the link: the
+      // order keeps it), so no payment comes for a reservation that is over
+      try {
+        await closePageOfExpiredReservation(orderId as OrderId, log);
+      } catch (err: unknown) {
+        // the provider still cannot close the page long after the reservation ended (it refuses
+        // it every time, or is out of reach): the reservation goes the way its timer releases it,
+        // so the units are not held for ever, and a payment that still comes is one the order can
+        // no longer take (pay_order gives it back); the journal of the system says the page was not
+        // closed (the alert automation_failed)
+        const over = reservationExpiresAt ? Date.now() - reservationExpiresAt.getTime() : 0;
+        if (over < PAGE_GIVE_UP_MS) throw err;
+        const released = await tx(async (db) => {
+          await setAdminContext(db);
+          return expireReservation(db, orderId);
+        });
+        if (released) processed += 1;
+        log.error(
+          { orderId, ...failureOf(err) },
+          'the payment page of a reservation over long ago was not closed, the reservation is released',
+        );
+        await writeSystemFailure(
+          {
+            entityType: 'order',
+            entityId: orderId,
+            action: 'ORDER_STATUS_CHANGE',
+            event: 'worker.failed',
+            changes: [{ field: 'job', old: null, new: 'payment page close' }],
+          },
+          failureCodeOf(err),
+        ).catch((logErr: unknown) =>
+          log.error(failureOf(logErr), 'the failure was not written to the system log'),
+        );
+        continue;
+      }
+
       // db function rechecks the order state under lock, so repeated calls are safe;
       // it accepts only the admin context
       const expired = await tx(async (db) => {

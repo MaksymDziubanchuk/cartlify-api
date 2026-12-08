@@ -62,9 +62,9 @@ const mockOnly = realStripe ? it.skip : it;
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
-  admin = await createUser({ role: 'ADMIN' });
+  admin = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
-  manager = await createUser({ role: 'ADMIN' });
+  manager = await createUser({ role: 'ADMIN', money: false });
   someone = await createUser();
   userIds.push(admin.id, root.id, someone.id, manager.id);
   await giveMoneyRight(root.id, manager.id);
@@ -502,7 +502,7 @@ describe('an order with two late payments', () => {
         await app.inject({
           method: 'GET',
           url: `/api/payments/refunds?state=failed&orderId=${orderId}`,
-          headers: { cookie: accessCookie(admin) },
+          headers: { cookie: accessCookie(root) },
         })
       )
         .json()

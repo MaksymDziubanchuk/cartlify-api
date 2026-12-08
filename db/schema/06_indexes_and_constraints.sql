@@ -195,7 +195,8 @@ BEGIN
 END $$;
 
 -- The texts of a category (its name, its description) and the description of a product are of
--- several languages too, with no limit of their length.
+-- several languages too; the name and the description of a category, its slug and the name of a
+-- product have bounds (categories_bounds_chk, products_name_chk).
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'categories_texts_chk') THEN
@@ -206,10 +207,35 @@ BEGIN
       );
   END IF;
 
+  -- the bounds of the name, the slug and the texts the pages, the lists, the mails and the index of
+  -- the slugs hold
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'categories_bounds_chk') THEN
+    ALTER TABLE cartlify.categories
+      ADD CONSTRAINT categories_bounds_chk
+      CHECK (
+        cartlify.texts_valid(name, 100)
+        AND char_length(slug) <= 100
+        AND (description IS NULL OR cartlify.texts_valid(description, 5000))
+      );
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'products_name_chk') THEN
+    ALTER TABLE cartlify.products
+      ADD CONSTRAINT products_name_chk
+      CHECK (char_length(name) <= 200);
+  END IF;
+
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'products_description_chk') THEN
     ALTER TABLE cartlify.products
       ADD CONSTRAINT products_description_chk
       CHECK (description IS NULL OR cartlify.texts_valid(description));
+  END IF;
+
+  -- the bound of a text of the description in a language, as the one of a category
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'products_description_bounds_chk') THEN
+    ALTER TABLE cartlify.products
+      ADD CONSTRAINT products_description_bounds_chk
+      CHECK (description IS NULL OR cartlify.texts_valid(description, 5000));
   END IF;
 END $$;
 
@@ -796,15 +822,34 @@ BEGIN
 END $$;
 
 ----------------------------------------
+-- ORDERS: the mails of the moves of an order
+----------------------------------------
+-- status_mails_chk: the mails the buyer is owed for the moves of the order by its parcels are a list
+--   of their kinds (follow_order_parcels, db/05).
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'orders_status_mails_chk'
+  ) THEN
+    ALTER TABLE cartlify.orders
+      DROP CONSTRAINT orders_status_mails_chk;
+  END IF;
+
+  ALTER TABLE cartlify.orders
+    ADD CONSTRAINT orders_status_mails_chk
+    CHECK (
+      jsonb_typeof("statusMails") = 'array'
+      AND "statusMails" <@ '["shipped", "delivered", "delivery_corrected"]'::jsonb
+    );
+END $$;
+
+----------------------------------------
 -- ORDER_SHIPMENTS: the parcels of an order (the sends of the order, the parcels of its statements)
 ----------------------------------------
 -- carrier_chk: a carrier, when given, is trimmed and not empty.
 -- tracking_chk: a tracking number and a link each need a carrier (the buyer sees whose tracking it
 --   is); a link may come without a number. A link is https and has no spaces.
--- rolled_back_chk: a send is rolled back at the time of the send or later (a parcel of the delivery
---   provider that was never sent has no time of its send).
--- parcel_chk: a parcel to the shop is a parcel of a statement; only a send of the order is rolled
---   back; a parcel is confirmed with who confirmed it, and only a parcel to the shop is confirmed or
+-- parcel_chk: a parcel to the shop is a parcel of a statement; a parcel is confirmed with who confirmed it, and only a parcel to the shop is confirmed or
 --   says what the buyer paid the carrier (0 or more).
 DO $$
 BEGIN
@@ -850,19 +895,6 @@ BEGIN
     );
 
   IF EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'order_shipments_rolled_back_chk'
-  ) THEN
-    ALTER TABLE cartlify.order_shipments
-      DROP CONSTRAINT order_shipments_rolled_back_chk;
-  END IF;
-
-  ALTER TABLE cartlify.order_shipments
-    ADD CONSTRAINT order_shipments_rolled_back_chk
-    CHECK (
-      "rolledBackAt" IS NULL OR "rolledBackAt" >= "shippedAt"
-    );
-
-  IF EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'order_shipments_parcel_chk'
   ) THEN
     ALTER TABLE cartlify.order_shipments
@@ -873,15 +905,18 @@ BEGIN
     ADD CONSTRAINT order_shipments_parcel_chk
     CHECK (
       (direction = 'to_buyer' OR "returnId" IS NOT NULL)
-      AND ("rolledBackAt" IS NULL OR "returnId" IS NULL)
       AND (("confirmedAt" IS NULL) = ("confirmedById" IS NULL))
       AND ("confirmedAt" IS NULL OR direction = 'to_shop')
       AND ("buyerPaid" IS NULL OR (direction = 'to_shop' AND "buyerPaid" >= 0))
     );
 
   -- state_chk: a parcel of the delivery provider (its id there) is a parcel to the buyer of the
-  --   order, and only such a parcel stands anywhere but sent; it has the time of its send exactly
-  --   while the carrier has it (not while it is made, waits for its void or was voided).
+  --   order, and only such a parcel stands anywhere but sent or delivered (a send by hand of the
+  --   order is sent, or delivered once an admin says so; a parcel of a statement is sent); it has
+  --   the time of its send exactly while the carrier has it (not while it is made, waits for its void
+  --   or was voided). Only a parcel to the buyer of the order that ended (delivered, back at the
+  --   shop, lost) is marked as ended by an admin (stateByHand), with the moment of that step
+  --   (stateByHandAt) exactly while it is marked.
   IF EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'order_shipments_state_chk'
   ) THEN
@@ -893,7 +928,13 @@ BEGIN
     ADD CONSTRAINT order_shipments_state_chk
     CHECK (
       ((state IN ('created', 'void_pending', 'voided')) = ("shippedAt" IS NULL))
-      AND (state = 'sent' OR "providerParcelId" IS NOT NULL)
+      AND (
+        state = 'sent'
+        OR (state = 'delivered' AND "returnId" IS NULL AND direction = 'to_buyer')
+        OR "providerParcelId" IS NOT NULL
+      )
+      AND (NOT "stateByHand" OR (state IN ('delivered', 'returned', 'lost') AND "returnId" IS NULL))
+      AND ("stateByHand" = ("stateByHandAt" IS NOT NULL))
       AND (
         "providerParcelId" IS NULL
         OR (
@@ -934,8 +975,9 @@ BEGIN
     CHECK ("customsInvoice" IS NULL OR "providerParcelId" IS NOT NULL);
 
   -- moments_chk: a parcel has the moment of its delivery exactly while it stands delivered (a
-  --   parcel of the delivery provider, state_chk), and is marked taken from its void (revivedAt)
-  --   only while the carrier has or had it; the trigger of the updates writes both (db/05).
+  --   parcel to the buyer of the order, state_chk), and is marked taken from its void (revivedAt)
+  --   only while the carrier has or had it, or once it is voided and the carrier took it after all;
+  --   the trigger of the updates writes both (db/05).
   IF EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'order_shipments_moments_chk'
   ) THEN
@@ -947,7 +989,7 @@ BEGIN
     ADD CONSTRAINT order_shipments_moments_chk
     CHECK (
       (("deliveredAt" IS NOT NULL) = (state = 'delivered'))
-      AND ("revivedAt" IS NULL OR state NOT IN ('created', 'void_pending', 'voided'))
+      AND ("revivedAt" IS NULL OR state NOT IN ('created', 'void_pending'))
     );
 END $$;
 
@@ -1397,6 +1439,24 @@ BEGIN
     ADD CONSTRAINT admin_alert_settings_threshold_chk
     CHECK (threshold IS NULL OR threshold >= 1);
 
+  -- the mail of a kind: none, now or digest; the count its last mail told is never below 0
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'admin_alert_settings_mail_chk') THEN
+    ALTER TABLE cartlify.admin_alert_settings DROP CONSTRAINT admin_alert_settings_mail_chk;
+  END IF;
+
+  ALTER TABLE cartlify.admin_alert_settings
+    ADD CONSTRAINT admin_alert_settings_mail_chk
+    CHECK (mail IN ('none', 'now', 'digest') AND "mailedCount" >= 0);
+
+  -- the hours of the digest of the alerts of a person: from 1 to a week
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_alert_digest_chk') THEN
+    ALTER TABLE cartlify.users DROP CONSTRAINT users_alert_digest_chk;
+  END IF;
+
+  ALTER TABLE cartlify.users
+    ADD CONSTRAINT users_alert_digest_chk
+    CHECK ("alertDigestHours" IS NULL OR "alertDigestHours" BETWEEN 1 AND 168);
+
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'admin_alert_settings_window_chk') THEN
     ALTER TABLE cartlify.admin_alert_settings
       ADD CONSTRAINT admin_alert_settings_window_chk
@@ -1491,10 +1551,11 @@ END $$;
 ----------------------------------------
 -- The contract has the days a buyer has to withdraw after the delivery (14 to 36500), the address
 -- the goods go back to (trimmed, 1-500 characters) and who pays the carrier for it. The privacy
--- policy has the eight terms of keeping personal data, each 1 to 36500 days (six for the logins,
+-- policy has the eleven terms of keeping personal data, each 1 to 36500 days (six for the logins,
 -- the guests, the chats, the statements of return and the recipients of the orders; two for the
 -- newsletters: the proof of the consent of an ended subscription and the rows of the recipients of
--- a campaign; one for the copy of the buyer in the tax documents). The terms have none of them, and no kind has the fields of another. Each test
+-- a campaign; one for the copy of the buyer in the tax documents; one for the accounts whose email
+-- was never confirmed; one for the hash of the address of a blocked account). The terms have none of them, and no kind has the fields of another. Each test
 -- starts with IS NOT NULL: a check that reads NULL passes.
 -- A version published before these columns existed has none of them and breaks the check: clear
 -- those rows (and the consents to them) before the script runs.
@@ -1527,6 +1588,8 @@ BEGIN
           AND "retentionNewsletterConsentDays" IS NULL
           AND "retentionNewsletterRecipientsDays" IS NULL
           AND "retentionTaxDocumentsDays" IS NULL
+          AND "retentionUnverifiedAccountsDays" IS NULL
+          AND "retentionBlockedEmailsDays" IS NULL
         WHEN 'privacy' THEN
           "retentionLoginAddressesDays" IS NOT NULL
           AND "retentionLoginAddressesDays" >= 1 AND "retentionLoginAddressesDays" <= 36500
@@ -1546,6 +1609,10 @@ BEGIN
           AND "retentionNewsletterRecipientsDays" >= 1 AND "retentionNewsletterRecipientsDays" <= 36500
           AND "retentionTaxDocumentsDays" IS NOT NULL
           AND "retentionTaxDocumentsDays" >= 1 AND "retentionTaxDocumentsDays" <= 36500
+          AND "retentionUnverifiedAccountsDays" IS NOT NULL
+          AND "retentionUnverifiedAccountsDays" >= 1 AND "retentionUnverifiedAccountsDays" <= 36500
+          AND "retentionBlockedEmailsDays" IS NOT NULL
+          AND "retentionBlockedEmailsDays" >= 1 AND "retentionBlockedEmailsDays" <= 36500
           AND "withdrawalDays" IS NULL
           AND "returnAddress" IS NULL
           AND "returnShippingPaidBy" IS NULL
@@ -1562,6 +1629,8 @@ BEGIN
           AND "retentionNewsletterConsentDays" IS NULL
           AND "retentionNewsletterRecipientsDays" IS NULL
           AND "retentionTaxDocumentsDays" IS NULL
+          AND "retentionUnverifiedAccountsDays" IS NULL
+          AND "retentionBlockedEmailsDays" IS NULL
       END
     );
 END $$;
@@ -1758,7 +1827,7 @@ BEGIN
   ALTER TABLE cartlify.stock_log
     ADD CONSTRAINT stock_log_return_item_chk
     CHECK (
-      (event IN ('stock.return', 'stock.return_write_off')) = ("returnItemId" IS NOT NULL)
+      (event IN ('stock.return', 'stock.return_write_off', 'stock.return_undo')) = ("returnItemId" IS NOT NULL)
       AND ("returnItemId" IS NULL OR "orderId" IS NOT NULL)
     );
 END $$;
@@ -1824,7 +1893,10 @@ END $$;
 -- STOCK_LOG: the actor, the change, the operation, the changes, the indexes of the operations
 ----------------------------------------
 -- stock_log_actor_chk: a line has an actor and a role together, or none of them (the system).
--- stock_log_change_chk: a line is a change (not 0) and the stock after it is not below 0.
+-- users_block_chk: a blocked account has its reason of the list, one not blocked has none; the hash
+--   of the address is kept only by a blocked account, deleted or not (64 hex characters).
+-- stock_log_change_chk: a line is a change (not 0; a correction of a batch moves no units) and the
+--   stock after it is not below 0.
 -- stock_log_operation_chk: a line belongs to one operation at most: a delivery, a write-off or an
 --   order.
 -- stock_log_meta_chk: the changes are a list of {field, old, new}.
@@ -1838,11 +1910,31 @@ BEGIN
       CHECK (("actorId" IS NULL) = ("actorRole" IS NULL));
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'stock_log_change_chk') THEN
-    ALTER TABLE cartlify.stock_log
-      ADD CONSTRAINT stock_log_change_chk
-      CHECK ("quantityChange" <> 0 AND "stockAfter" >= 0);
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_block_chk') THEN
+    ALTER TABLE cartlify.users DROP CONSTRAINT users_block_chk;
   END IF;
+
+  ALTER TABLE cartlify.users
+    ADD CONSTRAINT users_block_chk
+    CHECK (
+      ("blockedAt" IS NULL) = ("blockReason" IS NULL)
+      AND ("blockReason" IS NULL OR "blockReason" IN (
+        'payment_fraud', 'dispute_abuse', 'return_abuse', 'chat_abuse', 'terms_breach'
+      ))
+      AND ("blockedAt" IS NOT NULL OR "blockNote" IS NULL)
+      AND (
+        "blockedEmailHash" IS NULL
+        OR ("blockedAt" IS NOT NULL AND "blockedEmailHash" ~ '^[0-9a-f]{64}$')
+      )
+    );
+
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'stock_log_change_chk') THEN
+    ALTER TABLE cartlify.stock_log DROP CONSTRAINT stock_log_change_chk;
+  END IF;
+
+  ALTER TABLE cartlify.stock_log
+    ADD CONSTRAINT stock_log_change_chk
+    CHECK (("quantityChange" <> 0 OR event = 'stock.batch_correct') AND "stockAfter" >= 0);
 
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'stock_log_operation_chk') THEN
     ALTER TABLE cartlify.stock_log
@@ -2174,6 +2266,65 @@ BEGIN
       ADD CONSTRAINT orders_fraud_decided_chk CHECK (jsonb_typeof("fraudDecided") = 'array');
   END IF;
 END $$;
+
+-- bouncedMails of an order and of a statement: the mails of the buyer that did not arrive, each an
+-- object with its kind (mail), when (at, text) and the text of the provider (reason, text or null)
+-- (apply_buyer_mail_event, db/05)
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'orders_bounced_mails_chk') THEN
+    ALTER TABLE cartlify.orders
+      ADD CONSTRAINT orders_bounced_mails_chk
+      CHECK (
+        jsonb_typeof("bouncedMails") = 'array'
+        AND NOT jsonb_path_exists(
+          "bouncedMails",
+          '$[*] ? (@.type() != "object" || !exists(@.mail) || !exists(@.at) || @.mail.type() != "string" || @.at.type() != "string" || (exists(@.reason) && @.reason.type() != "string" && @.reason.type() != "null"))'
+        )
+      );
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'returns_bounced_mails_chk') THEN
+    ALTER TABLE cartlify.returns
+      ADD CONSTRAINT returns_bounced_mails_chk
+      CHECK (
+        jsonb_typeof("bouncedMails") = 'array'
+        AND NOT jsonb_path_exists(
+          "bouncedMails",
+          '$[*] ? (@.type() != "object" || !exists(@.mail) || !exists(@.at) || @.mail.type() != "string" || @.at.type() != "string" || (exists(@.reason) && @.reason.type() != "string" && @.reason.type() != "null"))'
+        )
+      );
+  END IF;
+END $$;
+
+-- when the mails of the buyer are known to have arrived (orders.mailsReached, returns.mailsReached):
+-- an object of moments, each as text, by kind of mail and "*" (apply_buyer_mail_event, db/05)
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'orders_mails_reached_chk') THEN
+    ALTER TABLE cartlify.orders
+      ADD CONSTRAINT orders_mails_reached_chk
+      CHECK (
+        jsonb_typeof("mailsReached") = 'object'
+        AND NOT jsonb_path_exists("mailsReached", '$.* ? (@.type() != "string")')
+      );
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'returns_mails_reached_chk') THEN
+    ALTER TABLE cartlify.returns
+      ADD CONSTRAINT returns_mails_reached_chk
+      CHECK (
+        jsonb_typeof("mailsReached") = 'object'
+        AND NOT jsonb_path_exists("mailsReached", '$.* ? (@.type() != "string")')
+      );
+  END IF;
+END $$;
+
+-- the orders and the statements with a mail that did not arrive, few among all: the alert of the
+-- admins and its list read only them
+CREATE INDEX IF NOT EXISTS orders_bounced_mails_idx ON cartlify.orders (id)
+WHERE "bouncedMails" <> '[]'::jsonb;
+
+CREATE INDEX IF NOT EXISTS returns_bounced_mails_idx ON cartlify.returns (id)
+WHERE "bouncedMails" <> '[]'::jsonb;
 
 ----------------------------------------
 -- USERS: the form of a language code
@@ -2873,3 +3024,17 @@ BEGIN
       CHECK ("stepBackAt" IS NULL OR "paidAt" IS NOT NULL);
   END IF;
 END $$;
+
+----------------------------------------
+-- USERS: the addresses kept from a registration
+----------------------------------------
+-- A registration and a change of an email ask whether the address is kept for someone (email_held):
+-- the address before a change of another account, and the hash of the address of a blocked account
+-- (deleted or not). Few rows have either, so the indexes hold only those.
+CREATE INDEX IF NOT EXISTS users_previous_email_idx
+  ON cartlify.users ("previousEmail")
+  WHERE "previousEmail" IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS users_blocked_email_hash_idx
+  ON cartlify.users ("blockedEmailHash")
+  WHERE "blockedEmailHash" IS NOT NULL;

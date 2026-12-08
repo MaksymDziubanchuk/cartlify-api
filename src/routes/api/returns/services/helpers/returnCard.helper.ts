@@ -1,5 +1,6 @@
+import { askMoneyManager } from '@db/moneyManager.helper.js';
 import { returnCodeOf } from '@helpers/returns.js';
-import { HIDDEN_ID, hiddenText } from '@helpers/rootHidden.js';
+import { hiddenText } from '@helpers/rootHidden.js';
 import { decimalToNumber } from '@helpers/safeNormalizer.js';
 import { itemNameOf } from '@routes/api/orders/services/helpers/itemName.helper.js';
 
@@ -62,7 +63,7 @@ type CardPerson = {
   deletedAt: Date | null;
 };
 
-// root, as the journals show it to an admin: the id 0 and the texts hidden
+// root, as the journals show it to an admin: its id, its name and email hidden
 const personAsSeenBy =
   (viewer: Role, people: readonly CardPerson[]) =>
   (id: number | null): ReturnPersonDto | null => {
@@ -70,7 +71,7 @@ const personAsSeenBy =
     const person = people.find((one) => one.id === id);
     if (!person) return null;
     if (viewer !== 'ROOT' && person.role === 'ROOT') {
-      return { id: HIDDEN_ID, name: hiddenText(person.name), email: hiddenText(person.email)! };
+      return { id: person.id, name: hiddenText(person.name), email: hiddenText(person.email)! };
     }
     return { id: person.id, name: person.name, email: person.email };
   };
@@ -178,6 +179,7 @@ export async function readReturnCard(
       closeCode: true,
       closeNote: true,
       refundedTotal: true,
+      bouncedMails: true,
       createdAt: true,
       updatedAt: true,
     },
@@ -201,6 +203,7 @@ export async function readReturnCard(
       refusedCode: true,
       goodsSetAt: true,
       goodsSetById: true,
+      moneyAwaitsManager: true,
       orderItem: {
         select: {
           productId: true,
@@ -303,6 +306,10 @@ export async function readReturnCard(
     rows.map((item) => item.orderItemId),
   );
   const paidOfRow = paidOfRowBy(lines);
+  // what the parcels back cost the shop and the lines of the money journal are money of the shop:
+  // an admin without the right of the money reads none (the sums of the statement the buyer sees
+  // stay). Every caller reads the card in the context of its actor
+  const shopMoney = viewer !== 'ADMIN' || (await askMoneyManager(db));
 
   return {
     id: row.id,
@@ -329,9 +336,10 @@ export async function readReturnCard(
     refundedTotal: decimalToNumber(row.refundedTotal),
     disputeOpen,
     handRefundPending,
+    bouncedMails: row.bouncedMails as unknown as ReturnDto['bouncedMails'],
     bankMoneyPending,
     moneyLeft,
-    money: lines.map((line) => ({
+    money: (shopMoney ? lines : []).map((line) => ({
       id: line.id,
       event: line.event,
       purpose: line.purpose,
@@ -368,7 +376,7 @@ export async function readReturnCard(
       confirmedAt: iso(parcel.confirmedAt),
       confirmedBy: personOf(parcel.confirmedById),
       buyerPaid: parcel.buyerPaid === null ? null : decimalToNumber(parcel.buyerPaid),
-      cost: shipmentCostOf(lines, parcel.id),
+      cost: shopMoney ? shipmentCostOf(lines, parcel.id) : null,
       itemIds: sentBack.filter((one) => one.backShipmentId === parcel.id).map((one) => one.id),
       createdAt: parcel.createdAt.toISOString(),
     })),
@@ -405,6 +413,7 @@ export async function readReturnCard(
         return failed?.failure ? { code: failed.failure, text: failed.failureText } : null;
       })(),
       refusedCode: item.refusedCode,
+      moneyAwaitsManager: item.moneyAwaitsManager,
     })),
   };
 }

@@ -87,7 +87,11 @@ describe('DELETE /api/products/:productId/variants/:variantId', () => {
     const res = await removeVariant(product.id, product.variantId);
 
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ id: product.variantId, deletedAt: expect.any(String) });
+    expect(res.json()).toEqual({
+      id: product.variantId,
+      deletedAt: expect.any(String),
+      waitingOrderIds: [],
+    });
     expect((await deletedAtOf(product.variantId))?.toISOString()).toBe(res.json().deletedAt);
     expect((await variantRowsOf(product.id)).map((row) => [row.id, row.position])).toEqual([
       [product.variantId, 1],

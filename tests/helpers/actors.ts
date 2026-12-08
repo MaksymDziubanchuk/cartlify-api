@@ -16,7 +16,7 @@ export type Session = { accessToken: string; refreshToken: string };
 export function logIn(
   app: FastifyInstance,
   csrf: Csrf,
-  body: { email: string; password: string; rememberMe?: boolean },
+  body: { email: string; password: string; rememberMe?: boolean; acceptedDocumentIds?: number[] },
   opts: { cookie?: string; userAgent?: string } = {},
 ) {
   return app.inject({
@@ -38,11 +38,19 @@ export async function signIn(
   user: TestUser,
   opts: { rememberMe?: boolean } = {},
 ): Promise<Session> {
-  const res = await logIn(app, csrf, {
+  const body = {
     email: user.email,
     password: user.password,
     ...(opts.rememberMe !== undefined ? { rememberMe: opts.rememberMe } : {}),
-  });
+  };
+  let res = await logIn(app, csrf, body);
+  // versions of the terms or the contract that came in force since the person last accepted (a
+  // file before this one published them, and no version is ever taken back): the page shows the
+  // ones the refusal names, the person accepts them and logs in again
+  if (res.statusCode === 409 && res.json().errorCode === 'LEGAL_ACCEPTANCE_REQUIRED') {
+    const current = (res.json().details.current as { id: number }[]).map((version) => version.id);
+    res = await logIn(app, csrf, { ...body, acceptedDocumentIds: current });
+  }
   const done = await finishLogin(app, csrf, user, res);
   if (done.statusCode !== 200) {
     throw new Error(`login of ${user.email} answered ${done.statusCode}`);

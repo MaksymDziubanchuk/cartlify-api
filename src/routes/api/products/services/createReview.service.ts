@@ -20,7 +20,13 @@ import {
   reviewAuthorSelect,
 } from './helpers/index.js';
 
+import { visibleVariantWhere } from './helpers/variant.helper.js';
+
 import type { CreateReviewDto, CreateReviewResultDto } from 'types/dto/products.dto.js';
+
+// a product a buyer finds: in the catalog, with a variant a buyer sees (a picture); a hidden one is
+// 404 like its card and its reviews
+const productOnSale = { deletedAt: null, variants: { some: visibleVariantWhere } } as const;
 
 export async function createReview(dto: CreateReviewDto): Promise<CreateReviewResultDto> {
   const { productId, userId, rating, comment, actorRole } = normalizeCreateReviewInput(dto);
@@ -34,7 +40,7 @@ export async function createReview(dto: CreateReviewDto): Promise<CreateReviewRe
         await setUserContext(tx, { userId, role: actorRole });
 
         const product = await tx.product.findFirst({
-          where: { id: productId, deletedAt: null },
+          where: { id: productId, ...productOnSale },
           select: { name: true, categoryId: true, category: { select: { name: true } } },
         });
         if (!product) return null;
@@ -67,7 +73,7 @@ export async function createReview(dto: CreateReviewDto): Promise<CreateReviewRe
 
       // ensure product is in the catalog for 404: the database refuses a review of a removed one
       const product = await tx.product.findFirst({
-        where: { id: productId, deletedAt: null },
+        where: { id: productId, ...productOnSale },
         select: { id: true },
       });
       if (!product) throw new NotFoundError('PRODUCT_NOT_FOUND');

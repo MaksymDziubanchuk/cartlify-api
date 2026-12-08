@@ -67,6 +67,17 @@ export default async function rootRouter(app: FastifyInstance) {
     rootAdminsController.deleteAdminTwoFactor,
   );
 
+  // root erases the data of a person without an account on their word, before the terms of the
+  // privacy policy end (docs/returns.md)
+  app.post(
+    '/person-erasure',
+    {
+      preHandler: [authGuard, requireRole(['ROOT'])],
+      schema: rootAdminsSchemas.postRootPersonErasureSchema,
+    },
+    rootAdminsController.postPersonErasure,
+  );
+
   // the versions of the terms and of the contract
   app.post(
     '/legal-documents',

@@ -1,4 +1,5 @@
 import { failureCodeOf, failureOf } from '@helpers/failureOf.js';
+import { markWorkerBeat, markWorkerStarted, markWorkerStopped } from '@redis/workerBeats.js';
 import { asAutomation, writeSystemFailure } from '@db/systemLog.helper.js';
 
 import { issuePendingReceipts } from '../routes/api/orders/services/receipts.service.js';
@@ -25,6 +26,7 @@ async function sweep(log: WorkerLogger): Promise<void> {
   try {
     const sent = await asAutomation('worker.receipts', () => issuePendingReceipts(log));
     if (sent > 0) log.info({ sent }, 'receipts worker sent receipts');
+    await markWorkerBeat('receipts');
   } catch (err: unknown) {
     // a failure of the sweep is logged and the next run tries again; the receipts keep waiting
     log.error(failureOf(err), 'receipts worker failed');
@@ -46,6 +48,7 @@ async function sweep(log: WorkerLogger): Promise<void> {
 
 export function startReceiptsWorker(log: WorkerLogger): void {
   if (timer) return;
+  markWorkerStarted('receipts');
 
   timer = setInterval(() => {
     if (currentRun) return;
@@ -60,6 +63,7 @@ export function startReceiptsWorker(log: WorkerLogger): void {
 }
 
 export async function stopReceiptsWorker(): Promise<void> {
+  markWorkerStopped('receipts');
   if (timer) {
     clearInterval(timer);
     timer = null;

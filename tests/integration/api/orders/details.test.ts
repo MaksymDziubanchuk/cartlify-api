@@ -18,14 +18,16 @@ import {
   type TestUser,
 } from '../../../helpers/factories.js';
 import {
+  deliverOrder,
+  deliveryAnswer,
   loseReservation,
   orderRowOf,
   placeOrder,
   placeOrderOf,
   placeUnconfirmedOrder,
-  deliveryAnswer,
-  shippingData,
   seenItemsTotal,
+  shipOrder,
+  shippingData,
 } from '../../../helpers/orders.js';
 import { markVariantDeleted, stripVariantImages } from '../../../helpers/variants.js';
 
@@ -142,7 +144,7 @@ describe('GET /api/orders/:orderId', () => {
     const orderId = await placeOrder(app, csrf, user, await newProduct(), 'paid');
     const paid = (await getOrder(user, orderId)).json();
 
-    await asAdmin((tx) => tx.order.update({ where: { id: orderId }, data: { status: 'shipped' } }));
+    await shipOrder(orderId);
     const shipped = (await getOrder(user, orderId)).json();
 
     expect(paid.paidAt).toEqual(expect.any(String));
@@ -362,9 +364,7 @@ describe('GET /api/orders/:orderId', () => {
       const user = await newUser();
       const product = await newProduct();
       const orderId = await placeOrder(app, csrf, user, product, 'shipped');
-      await asAdmin((tx) =>
-        tx.order.update({ where: { id: orderId }, data: { status: 'delivered' } }),
-      );
+      await deliverOrder(orderId);
       if (how === 'pictures') await stripVariantImages(product.variantId);
       else await deleteProductFromCatalog(product.id);
 

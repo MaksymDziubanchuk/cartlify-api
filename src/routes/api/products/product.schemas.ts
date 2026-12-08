@@ -303,10 +303,6 @@ const deleteProductReviewParamsExample = {
   reviewId: '1',
 };
 
-const messageResponseExample = {
-  message: 'Operation completed successfully.',
-};
-
 // Schema for catalog product listing
 const getAllProductsRouterSchema = {
   operationId: 'getProducts',
@@ -677,7 +673,8 @@ const postProductRouterSchema = {
       description:
         'Invalid product form: not a form (MULTIPART_REQUIRED), no images ' +
         '(PRODUCT_IMAGES_REQUIRED), a missing field (BODY_NOT_FULL), a wrong name or category id ' +
-        '(PRODUCT_NAME_INVALID, CATEGORY_ID_INVALID), a stock (PRODUCT_STOCK_NOT_ALLOWED), ' +
+        '(PRODUCT_NAME_INVALID, CATEGORY_ID_INVALID), a text of the description longer than 5000 ' +
+        '(PRODUCT_DESCRIPTION_TOO_LONG), a stock (PRODUCT_STOCK_NOT_ALLOWED), ' +
         'no manufacturer (MANUFACTURER_REQUIRED), a party named by its id and by its values at once ' +
         '(PARTY_CHOICE_AMBIGUOUS, `details.field`), an id that is not a whole number ' +
         '(PARTY_ID_INVALID, `details.field`), the values of a new party missing ' +
@@ -873,6 +870,7 @@ const updateProductByIdRouterSchema = {
       description:
         'Invalid product update request: nothing to change (NO_FIELDS_TO_UPDATE), a wrong field ' +
         '(VALIDATION_ERROR for a JSON body, PRODUCT_NAME_INVALID, CATEGORY_ID_INVALID, ' +
+        'PRODUCT_DESCRIPTION_TOO_LONG for a text of the description of a form longer than 5000, ' +
         'POPULARITY_OVERRIDE_INVALID, an id of a party that is not a whole number ' +
         '(PARTY_ID_INVALID, `details.field`), warnings over 2000 signs (PRODUCT_WARNINGS_TOO_LONG, ' +
         '`details.max`), a customs code that is not 6 to 10 digits (PRODUCT_HS_CODE_INVALID), a ' +
@@ -1006,7 +1004,10 @@ const patchProductSaleRouterSchema = {
     'cart, the confirm and its smallest payment, the sort and the price filters of the catalog take ' +
     'it, and every answer with the variant shows `salePrice` and `saleEndsAt` next to the usual ' +
     '`price`. A sale past its end is left out of the answers. A new sale writes over the one there ' +
-    'is. `sale: null` takes the sales off. A price changed down to the sale price or below ends the ' +
+    'is. `sale: null` takes the sales off, of the variants taken out of sale too (named, or every ' +
+    'variant of the product): a sale left on one would be on again when it comes back. A variant ' +
+    'taken out of sale while the request waited for it gets no new sale (VARIANT_NOT_FOUND). A ' +
+    'price changed down to the sale price or below ends the ' +
     'sale. The log of prices gets the start of a sale (mode `percent` or `fixed` as the discount ' +
     'was given, the value negative: the percent, or the amount it came to in cents; the end in ' +
     '`endsAt`) and a sale taken off while it was on (`fixed`, from the sale price back to the ' +
@@ -1110,6 +1111,7 @@ const patchProductsTaxRouterSchema = {
           categoryId: { type: 'integer', minimum: 1, maximum: 2147483647 },
           taxGroupId: {
             type: ['integer', 'null'],
+            'x-money': 'none',
             minimum: 1,
             maximum: 2147483647,
             description: 'The products in this group; null: the products without a group.',
@@ -1129,6 +1131,7 @@ const patchProductsTaxRouterSchema = {
       },
       taxGroupId: {
         type: ['integer', 'null'],
+        'x-money': 'shop',
         minimum: 1,
         maximum: 2147483647,
         description: 'The group of the products; null: the main rate.',
@@ -1168,10 +1171,10 @@ const patchProductsTaxRouterSchema = {
             properties: {
               id: { type: 'integer' },
               name: { type: 'string' },
-              taxGroupId: { type: ['integer', 'null'] },
+              taxGroupId: { type: ['integer', 'null'], 'x-money': 'none' },
               taxExceptions: {
                 type: 'object',
-                additionalProperties: { type: ['integer', 'null'] },
+                additionalProperties: { type: ['integer', 'null'], 'x-money': 'none' },
               },
             },
           },
@@ -1271,8 +1274,8 @@ const deleteProductByIdRouterSchema = {
   response: {
     200: {
       description: 'Product was deleted successfully.',
-      $ref: 'messageResponseSchema#',
-      examples: [messageResponseExample],
+      $ref: 'deleteProductResponseSchema#',
+      examples: [{ message: 'PRODUCT_DELETED', waitingOrderIds: [512] }],
     },
 
     400: {

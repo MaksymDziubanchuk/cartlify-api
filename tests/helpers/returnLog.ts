@@ -90,6 +90,7 @@ const STEP_FIELDS: Record<string, string[]> = {
   'return.proof_provide': ['shipmentId', 'carrier'],
   'return.proof_confirm': ['shipmentId', 'buyerPaid', 'moneyLogIds'],
   'return.receive': ['results'],
+  'return.result_undo': ['itemId', 'goods', 'notAcceptedReason', 'quantity'],
   'return.split': ['items', 'toReturnId'],
   'return.split_from': ['items', 'fromReturnId'],
   'return.shipment_record': ['direction', 'shipmentId', 'items', 'moneyLogIds'],

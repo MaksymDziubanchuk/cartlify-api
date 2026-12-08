@@ -15,7 +15,6 @@ import {
 } from '../../../helpers/factories.js';
 import { placePaidOrder } from '../../../helpers/payments.js';
 import { closeOpenSessions } from '../../../helpers/stripe.js';
-import { seenStatusOf } from '../../../helpers/orders.js';
 
 // POST /api/orders/:orderId/shipments/:shipmentId/carrier-money: root (or a money admin) records
 // money a carrier paid the shop outside the app for a send of the order it lost or damaged:
@@ -32,7 +31,7 @@ const products: TestProduct[] = [];
 beforeAll(async () => {
   app = await startApp();
   csrf = await getCsrf(app);
-  admin = await createUser({ role: 'ADMIN' });
+  admin = await createUser({ role: 'ADMIN', money: false });
   root = await createUser({ role: 'ROOT' });
   userIds.push(admin.id, root.id);
 });
@@ -58,14 +57,11 @@ async function sentOrder() {
   products.push(product);
   const { orderId } = await placePaidOrder(app, csrf, buyer, product, { quantity: 1 });
   const shipped = await send(
-    'PATCH',
-    `/api/orders/${orderId}/status`,
-    {
-      from: await seenStatusOf(orderId),
-      status: 'shipped',
-      shipments: [{ carrier: 'DHL', cost: 6 }],
-    },
-    admin,
+    'POST',
+    `/api/orders/${orderId}/shipments`,
+    { shipments: [{ carrier: 'DHL', cost: 6 }] },
+    // the cost of a send is a sum: root writes it (CLAUDE.md, the right of the money, 2)
+    root,
   );
   expect(shipped.statusCode).toBe(200);
   const [shipment] = shipped.json().shipments as { id: number }[];

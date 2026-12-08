@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 
 import { tx } from '@db/client.js';
 import { setUserContext } from '@db/dbContext.service.js';
+import { seesShopMoney } from '@db/moneyManager.helper.js';
 import { decodeCursor, encodeCursor } from '@helpers/codeCursor.js';
 import { toCsv, type CsvColumn } from '@helpers/csv.js';
 import { likePattern } from '@helpers/likePattern.js';
@@ -58,7 +59,53 @@ export type JournalDef<Row extends { id: number }, Item extends Record<string, u
   rootLine?: Prisma.Sql;
   // the sums of the lines of the filters the page gives with them, from the condition of the filters
   sums?: { sql: (where: Prisma.Sql) => Prisma.Sql; of: (raw: unknown) => unknown };
+  // the names in the changes of a line that hold money of the shop (the cost of a unit, a sum), by
+  // the event of the line (the same name is a sum in one line and none in another): an admin
+  // without the right of the money (seesShopMoney) reads them empty in the list and the csv, as in
+  // the other lists of the shop; the card of what the line is about keeps them. A change named in
+  // PUBLIC_CHANGES (the discount of a sale, a price a buyer sees) is never emptied
+  moneyFields?: (event: string) => readonly string[];
 };
+
+// the changes a buyer sees the money of: the discount of a sale of a product
+const PUBLIC_CHANGES = ['discount'];
+
+// the changes of a line without the money named: a change of that name keeps its name with nothing
+// old or new, a value of that name inside one (the batches of a line of the stock) is null
+export function withoutMoney(changes: unknown, fields: readonly string[]): unknown {
+  if (Array.isArray(changes)) return changes.map((one) => withoutMoney(one, fields));
+  if (!changes || typeof changes !== 'object') return changes;
+  const entry = changes as Record<string, unknown>;
+  if (typeof entry.field === 'string' && PUBLIC_CHANGES.includes(entry.field)) return entry;
+  if (typeof entry.field === 'string' && fields.includes(entry.field)) {
+    return { ...entry, old: null, new: null };
+  }
+  return Object.fromEntries(
+    Object.entries(entry).map(([key, value]) => [
+      key,
+      fields.includes(key) ? null : withoutMoney(value, fields),
+    ]),
+  );
+}
+
+// an item as the reader may see it: the money of the changes for the right of the money only
+async function moneyViewOf<Row extends { id: number }, Item extends Record<string, unknown>>(
+  def: JournalDef<Row, Item>,
+  args: JournalArgs,
+): Promise<(item: Item) => Item> {
+  const fieldsOf = def.moneyFields;
+  if (!fieldsOf) return (item) => item;
+  if (await seesShopMoney({ actorId: Number(args.actorId), actorRole: args.actorRole })) {
+    return (item) => item;
+  }
+  // the changes of a line: changes in most journals, meta in the one of the system
+  return (item) => {
+    const fields = fieldsOf(String(item.event ?? ''));
+    if ('changes' in item) return { ...item, changes: withoutMoney(item.changes, fields) };
+    if ('meta' in item) return { ...item, meta: withoutMoney(item.meta, fields) };
+    return item;
+  };
+}
 
 export type JournalQuery = {
   sortBy?: string | undefined;
@@ -228,9 +275,10 @@ export async function listJournal<Row extends { id: number }, Item extends Recor
 
     const page = rows.slice(0, args.limit);
     const last = page[page.length - 1];
+    const seen = await moneyViewOf(def, args);
 
     return {
-      items: page.map((row) => itemOfColumns(def.itemOf(row, args.actorRole), args.columns)),
+      items: page.map((row) => itemOfColumns(seen(def.itemOf(row, args.actorRole)), args.columns)),
       limit: args.limit,
       total,
       nextCursor:
@@ -266,12 +314,13 @@ export async function journalCsv<Row extends { id: number }, Item extends Record
     });
 
     const columns = args.columns.flatMap((column) => def.csv[column] ?? []);
+    const seen = await moneyViewOf(def, args);
 
     return {
       fileName: `cartlify-${def.fileName}-${new Date().toISOString().slice(0, 10)}.csv`,
       body: toCsv(
         columns,
-        rows.map((row) => def.itemOf(row, args.actorRole)),
+        rows.map((row) => seen(def.itemOf(row, args.actorRole))),
       ),
     };
   } catch (err) {
@@ -305,11 +354,10 @@ export function filterValuesOf(
   );
 }
 
-// A filter of a person (who did it, whose line it is, a role, an email) picks none of the lines of
-// root for anyone but root: an admin sees them in the lists and the sorts, who root is hidden, but
-// cannot single them out. picked: the request names such a
-// filter; rootLine: the line is of root; allowed: the sql of a viewer who may pick them all the same
-// (an admin with the right of the money, in the journal of the money)
+// A filter by what an admin does not see of root (its email) picks none of the lines of root for
+// anyone but root: an admin picks them by the id and the role, as root does, never by the person.
+// picked: the request names such a filter; rootLine: the line is of root; allowed: the sql of a
+// viewer who may pick them all the same
 export function rootNotPickedSql(
   viewer: Role,
   picked: boolean,
@@ -355,7 +403,7 @@ export function columnFiltersSql<Row extends { id: number }, Item extends Record
             : Prisma.sql`${filter.sql} ILIKE ${likePattern(String(value))}`;
         parts.push(
           filter.rootHidden && viewer !== 'ROOT' && def.rootLine
-            ? Prisma.sql`(${match} AND NOT (${def.rootLine}))`
+            ? Prisma.sql`(${match} AND NOT COALESCE(${def.rootLine}, false))`
             : match,
         );
         break;

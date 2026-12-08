@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 
 import { PRICE_LOG_EVENTS } from '@config/journalEvents.js';
-import { HIDDEN_ID, hiddenAccount } from '@helpers/rootHidden.js';
+import { hiddenAccount } from '@helpers/rootHidden.js';
 import { textInSql } from '@helpers/texts.js';
 
 import {
@@ -14,7 +14,6 @@ import {
   type JournalDef,
   type JournalQuery,
   listJournal,
-  rootNotPickedSql,
 } from './helpers/journal.helper.js';
 
 import type {
@@ -134,9 +133,9 @@ const PRICE_DEF: JournalDef<PriceRow, PriceItem> = {
         name: row.variantName,
         sku: row.variantSku,
       },
-      actorId: hide ? HIDDEN_ID : (row.actorId as UserId),
+      actorId: row.actorId as UserId,
       actor: hide
-        ? hiddenAccount(row.actorName, row.actorDeleted ? null : row.actorEmail)
+        ? hiddenAccount(row.actorId, row.actorName, row.actorDeleted ? null : row.actorEmail)
         : {
             id: row.actorId as UserId,
             name: row.actorName,
@@ -230,14 +229,6 @@ function filtersOf(args: PriceLogArgs): Prisma.Sql[] {
     parts.push(Prisma.sql`l.mode = ${args.mode}::cartlify."PriceChangeMode"`);
 
   parts.push(...columnFiltersSql(PRICE_DEF, PRICE_FILTERS, args.filterValues, args.actorRole));
-  // a filter of a person picks none of the lines of root for an admin (journal.helper.ts)
-  parts.push(
-    ...rootNotPickedSql(
-      args.actorRole,
-      args.filterActorId !== undefined,
-      Prisma.sql`a.role = 'ROOT'::cartlify."Role"`,
-    ),
-  );
   return parts;
 }
 
