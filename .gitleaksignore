@@ -13,6 +13,10 @@ d97805df013bf84f6acc607ba483a2208b3c9e2e:src/routes/api/auth/auth.services.ts:li
 2b526441a05bec4e4d553b9dc6ba5312cda814d1:src/routes/api/newsletters/newsletters.schemas.ts:generic-api-key:11
 2b526441a05bec4e4d553b9dc6ba5312cda814d1:tests/unit/schemas/dto/newsletters.dtoSchemas.test.ts:generic-api-key:37
 
+# a made-up password of a buyer of the tests
+7414e2ed936402ffaa210c46481d599b428ddc92:tests/integration/api/payments/moneyMailRetry.shopwide.test.ts:generic-api-key:348
+7414e2ed936402ffaa210c46481d599b428ddc92:tests/integration/api/payments/moneyMailRetry.shopwide.test.ts:generic-api-key:383
+
 # a made-up key of the tests
 d34176d95bc687717b5386dd69c50f6c927312ec:tests/setup/isolateEnv.ts:stripe-access-token:14
 c57241811865e0501b872bee05569dd3a832f57b:tests/setup/isolateEnv.ts:stripe-access-token:9
