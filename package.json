@@ -59,7 +59,7 @@
     "dotenv": "^18.0.10",
     "fastify": "^5.12.8",
     "fastify-plugin": "^6.0.1",
-    "i18next": "^26.7.1",
+    "i18next": "^27.2.10",
     "jsonwebtoken": "^9.0.3",
     "pdfkit": "^0.21.0",
     "pg": "^8.23.1",
